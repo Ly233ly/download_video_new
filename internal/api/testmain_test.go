@@ -68,6 +68,7 @@ type stubService struct {
 	settingErr   error
 
 	healthErr    error
+	healthView   service.HealthView
 	planView     service.PlanView
 	planErr      error
 	page         service.Paged[service.PlanView]
@@ -92,7 +93,7 @@ func (s *stubService) Health(context.Context) (service.HealthView, error) {
 	if s.healthErr != nil {
 		return service.HealthView{}, s.healthErr
 	}
-	return service.HealthView{}, nil
+	return s.healthView, nil
 }
 
 func (s *stubService) PlanCreate(context.Context, service.CreatePlanRequest) (service.PlanView, error) {

@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Ly233ly/download_video_new/internal/service"
 )
 
 // 本文件覆盖 [12 §5] 要求的"必须覆盖"清单里与**认证、跨源、载荷上限、消息净化**
@@ -156,6 +158,56 @@ func TestHealth_NoOriginRequired(t *testing.T) {
 	// 它的值由 Service 判定，本包只转发，因此这里只断言字段存在性这一层契约。
 	if _, ok := view["eagleAvailable"]; !ok {
 		t.Fatalf("health 的 data 必须含 eagleAvailable 字段，实际 %q", data)
+	}
+}
+
+// TestHealth_PublishesContractFieldSet：[04 §2.3.2] 的表格就是 `data` 的**全部**字段。
+//
+// 这条用例抓的是一个真实缺陷：Go 侧曾经发的是 `ok / databaseOk / ffmpegAvailable /
+// ffprobeAvailable / eagleAvailable / browserDownloadMode / activePlans`，而扩展的判据是
+// `data.service === "liudi-desktop"`——桌面端明明在跑，扩展也只会报"未连接"。
+// 字段名对不上，别的门禁全绿也照样失效，所以这里把字段**集合**钉死。
+func TestHealth_PublishesContractFieldSet(t *testing.T) {
+	_, handler := newServer(t, &stubService{healthView: service.HealthView{
+		Service:         service.HealthServiceID,
+		Version:         "2.0.0",
+		APIProtocol:     service.HealthAPIProtocol,
+		EagleAvailable:  false,
+		MediaToolsReady: true,
+	}})
+
+	res, payload := doRequest(t, handler, http.MethodGet, PathHealth, "", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /health 必须 200，实际 %d：%s", res.StatusCode, payload)
+	}
+	data := decodeSuccess(t, payload)
+
+	var view map[string]json.RawMessage
+	if err := json.Unmarshal(data, &view); err != nil {
+		t.Fatalf("data 应是 JSON 对象: %v（原文 %q）", err, data)
+	}
+
+	want := []string{"service", "version", "apiProtocol", "eagleAvailable", "mediaToolsReady"}
+	for _, key := range want {
+		if _, ok := view[key]; !ok {
+			t.Errorf("health 的 data 缺少契约字段 %q，实际 %q", key, data)
+		}
+	}
+	if len(view) != len(want) {
+		t.Errorf("health 的 data 字段数 = %d，期望 %d（[04 §2.3.2] 的表格即字段全集）：%q",
+			len(view), len(want), data)
+	}
+	// [04 §2.5]：浏览器下载模式的取值一律走 `/api/mode`，健康响应**不得**出现同名字段。
+	if _, ok := view["browserDownloadMode"]; ok {
+		t.Error("health 不得发布 browserDownloadMode（[04 §2.5]）")
+	}
+
+	// [04 §2.3.2] 的"始终成功"：能力为 false 也要 `ok:true`（B-502、B-503）。
+	var envelope struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil || !envelope.OK {
+		t.Errorf("health 必须始终 ok:true（B-502、B-503），实际 %q（err=%v）", payload, err)
 	}
 }
 

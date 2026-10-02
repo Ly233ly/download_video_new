@@ -151,7 +151,7 @@ go test -tags integration ./internal/media/ -run TestIntegration -v -timeout 30m
 
 1. **`RouteMismatch` 是控制信号，不是失败** —— 返回它时**保证尚未写入任何字节**（[05 §4.0](05-DOWNLOAD.md)），因此调用方可以在同一次执行内换路。它的 `Address` 字段**不进 `Error()`、不进日志**：地址可能带一次性签名参数（[03 §6](03-DATA.md)、B-722）。
 2. **`attempt_count` 只在"转回重试"时写**（[`internal/service/plans_scheduler.go`](../internal/service/plans_scheduler.go) 的 `handleFailure`）——成功完成不写。判"改道不消耗重试预算"要用**两次都失败**的场景：`TestRunPlan_FallsBackOnlyOnce` 断言 `attempt_count == 1`（两次引擎调用、一次尝试）。
-3. **`runOnce` 不能用来判断"执行结束"** —— 它等的是"计划不再是 `queued`"，而计划一被取走状态立刻变 `running`，因此它会在执行**中途**返回。改路场景下会读到只有 1 次调用。判定要用"引擎被调用了第 N 次"或"计划到达终态"这类确定信号。
+3. **等待类助手判"执行结束"必须用确定信号，超时不许沉默** —— [`internal/service/plans_scheduler_test.go`](../internal/service/plans_scheduler_test.go) 的 `runOnce` 原先等的是"计划不再是 `queued` **或** 执行位空闲"：前者在计划刚被标记 `running` 时就满足，后者只在"离开 queued"这一条上更早成立；加上 `waitForCondition` 超时只返回 `false` 而被忽略，于是全量并行跑时偶发 `状态 = running，期望 completed`（[`plans_scheduler_test.go`](../internal/service/plans_scheduler_test.go) 的 `TestRunPlan_ReleasesSourceAfterCompletion`）。现在它等的是"执行位已释放 **且** 不再是 `running`"（`tryActivate` 在派发前同步占位、执行 goroutine 在 `runPlan` 返回后释放，两者构成可判定边界），超时 `t.Fatalf` 并打出状态与在跑数，预算 15 s（`busy_timeout` 本身就是 5 s）。判"引擎被调用了第 N 次"仍用 `waitForCalls`。
 4. **`scriptedRunner.ffmpegCalls()` 的判据是"不是 FFprobe"** —— 引入 yt-dlp 后，它会把 yt-dlp 调用算成 FFmpeg，产生"合并调用了两次 FFmpeg"这类**假失败**。测 yt-dlp 的替身必须覆写 `ffmpegCalls()`，同时排除 `isProbeCall` 与 `isYtDlpCall`。
 5. **`-J` 的输出远超默认工具输出上限** —— `DefaultOutputLimit = 256 KiB` 会截断 info JSON，而截断的 JSON 必然解析失败。P4 单独用 8 MiB。
 6. **凭据不能走命令行** —— [`internal/media/page.go`](../internal/media/page.go) 把请求头写成 `yt-dlp.conf` 再经 `--config-locations` 传入（`--add-headers` 是 yt-dlp 读请求头的唯一入口），用完即删；命令行上不出现任何凭据。
@@ -159,7 +159,8 @@ go test -tags integration ./internal/media/ -run TestIntegration -v -timeout 30m
 8. **刻意不加 `--ignore-config`** —— 用户机器上的 yt-dlp 配置（尤其 `--proxy`）可能正是访问某些站点所必需的。（本机实测 `%APPDATA%\yt-dlp\config` 不存在，因此当前不引入任何用户配置。）
 9. **PowerShell 文本改写会毁掉 Go 源码** —— `(Get-Content -Raw) -replace ... | Set-Content -NoNewline` 的编码转换会破坏中文（后续 grep 报 `line is not valid UTF-8`）。**教训：源码编辑一律用编辑工具，批量改写必须显式 `[System.IO.File]::ReadAllText/WriteAllText` + UTF-8 无 BOM，并且先备份。** 本次因 `git checkout --` 恢复而丢失了若干**未提交**的测试改动，已重写。
 10. **`probe.ProbeInfo` 的 `Type` 字段** 已预留 `subtitle`（[05 §4.3](05-DOWNLOAD.md) 落地时不用改结构）。
-11. **测试日志里可核对的顶层用例数**：`go test ./internal/... -v -count=1` 实测 **331 个顶层 `--- PASS`**、0 `FAIL`。
+11. **测试日志里可核对的顶层用例数**：`go test ./internal/... ./ -v -count=1` 实测 **373 个顶层 `--- PASS`**、0 `FAIL`（阶段 3 收尾复测；10 个包全 `ok`）。
+12. **契约字段集必须两端同时锁，否则"装上了却认不出"** —— [04 §2.3.2](04-INTERFACES.md) 定稿的 `/health` 字段全集是 `service` / `version` / `apiProtocol` / `eagleAvailable` / `mediaToolsReady`，但桌面端实现当初按"先落地已经确定要求存在的那些"发了一组自造字段（`databaseOk` / `ffmpegAvailable` / `ffprobeAvailable` / `browserDownloadMode` / `activePlans`），且**缺 `service`**、`version` 还是空串（`internal/app/app.go` 构造 `service.Deps` 时没注入 `Version`）。扩展的判据是 `extension/js/eagle-bridge-auth-logic.js` 的 `isDesktopHealth`（`data.service === "liudi-desktop"`），于是**桌面端一切正常、门禁全绿，扩展却显示"未连接桌面端"**——两侧都没有断言过字段名（`frontend/src` 也完全没消费这些字段）。现已在两端各加一条锁定用例：桌面端 `TestHealth_PublishesContractFieldSet`（`internal/api/middleware_test.go`）、扩展 `tests/js/test_auth_race.js` 的能力快照用例。
 
 ---
 

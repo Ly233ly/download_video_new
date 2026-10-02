@@ -169,6 +169,9 @@ func Bootstrap(opts Options) (*Core, error) {
 		Tools:     core.tools,
 		Publisher: events,
 		Runner:    runner,
+		// 版本必须注入：`/health` 的 `version` 与前端显示都取自这里，
+		// 而 [12 §8.1] 规定产品版本只有一个来源（本包的 Version 常量）。
+		Version: Version,
 	})
 	if err != nil {
 		core.closeResources()

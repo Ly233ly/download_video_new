@@ -90,7 +90,9 @@ async function eagleBridgeUpdateState(changes) {
  * `chrome.runtime.getURL()` 只能取包内资源，`file://` 需要用户在扩展详情页
  * 单独开启"允许访问文件网址"，且宿主尚未给该路径放行。因此本阶段实现为：
  *   1. 声明式候选端口清单：`47652` 优先，其后是紧随其后的备用端口；
- *   2. 逐个 `GET /health` 探测，取第一个 `service === "idm-eagle"` 的端口；
+ *   2. 逐个 `GET /health` 探测，取第一个 `service === "liudi-desktop"` 的端口
+ *      （判据的唯一实现在 `eagle-bridge-auth-logic.js` 的 `isDesktopHealth`，
+ *      与 docs/04-INTERFACES.md §2.3.2 的扩展侧判据一致）；
  *   3. 全部失败 → `connection = "offline"`，弹窗显示启动引导（AD-2）。
  *
  * `api-port.json` 的读取被收敛到 `eagleBridgeApiPortHint()` 一个函数：一旦

@@ -48,17 +48,30 @@ func TestRetryBackoff_MatchesFormula(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // runOnce 走一遍真实的执行路径（dispatchDue → runPlan），并等待它结束。
+//
+// **"结束"的判据必须是确定的**：执行位已释放（`tryActivate` 在派发前同步占位、
+// 由执行 goroutine 在 `runPlan` 返回后释放）且计划不再处于 `running`。
+// 只看"离开 queued"会踩两个坑：计划刚被标记 `running` 时就会满足，
+// 而超时返回 false 若被忽略，断言读到的就是执行中途的状态（曾因此偶发
+// "状态 = running，期望 completed"）。所以这里超时**必须报错**，不许继续跑。
 func runOnce(t *testing.T, env *planTestEnv, id string) {
 	t.Helper()
 	ctx := context.Background()
 	env.svc.dispatchDue(ctx)
-	waitForCondition(t, 3*time.Second, func() bool {
+
+	settled := func() bool {
 		plan, err := env.db.GetPlan(ctx, id)
 		if err != nil {
 			return false
 		}
-		return plan.Status != store.PlanStatusQueued || env.svc.plan.activeCount() == 0
-	})
+		return env.svc.plan.activeCount() == 0 && plan.Status != store.PlanStatusRunning
+	}
+	// 预算比"一次执行"宽得多：本包与其他包并行跑时，落库可能排在别人的锁后面
+	// （`busy_timeout` 就是 5 s），3 s 曾在全量并行跑里偶发超时。
+	if !waitForCondition(t, 15*time.Second, settled) {
+		row, _ := env.db.GetPlan(ctx, id)
+		t.Fatalf("等待计划执行结束超时：id=%s 状态=%s 在跑=%d", id, row.Status, env.svc.plan.activeCount())
+	}
 }
 
 func TestRunPlan_CompletesAndWritesFinalPath(t *testing.T) {

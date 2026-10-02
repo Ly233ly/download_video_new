@@ -201,6 +201,7 @@ UI / Extension ─┤
 | 始终成功 | **必须**返回 `200` + `ok: true`：某个能力为 `false` 只表示该项当前不可用，**不得**让整个响应失败（B-502、B-503） |
 | 不含路径 | 响应里**不得**出现路径、URL、Cookie 或任何环境细节（B-722、[12 §4.3](12-CONVENTIONS.md)）；工具缺失只报 `false`，不报是哪个路径缺 |
 | single-flight | 探测必须复用同一轮结果（B-307），**不得**让每个请求各自等一次外部连接 |
+| 字段全集 | 上表就是**全部**字段：增删字段都属于不兼容变更（`apiProtocol` 需 `+1`）。两端各锁一遍——桌面端 [`internal/api/middleware_test.go`](../internal/api/middleware_test.go) 的 `TestHealth_PublishesContractFieldSet`，扩展 `tests/js/test_auth_race.js` 的能力快照用例。**扩展的判据是 `service`，不是"端口上有人应答"**：桌面端曾发出一组自造字段而缺 `service`，扩展即判"未连接桌面端"（阶段 3 收尾实测，见 [phase3-report](phase3-report.md) §5） |
 | 扩展侧判据 | `ok === true && data.service === "liudi-desktop"` → 视为已连接；`data.apiProtocol` 与扩展内的期望值不等 → **提示**版本不匹配并禁用依赖新协议的动作，**不得静默** |
 | 不含 P6 | 浏览器下载模式的可用性与取值一律走 `/api/mode`（§2.5）——**不**在健康响应里放同名字段（否则"能力"与"设置值"两义） |
 

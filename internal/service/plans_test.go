@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ly233ly/download_video_new/internal/media"
 	"github.com/Ly233ly/download_video_new/internal/store"
 )
 
@@ -919,26 +920,69 @@ func TestHealth_ReportsCapabilities(t *testing.T) {
 	env := newPlanTestEnv(t, func(deps *Deps) { deps.Eagle = &fakeEagle{ok: true} })
 	ctx := context.Background()
 
-	// 原始 JSON 数字，见 TestPlanCreate_BrowserModeSelectsMediaKind 的说明。
-	if err := env.db.SetSetting(ctx, settingBrowserDownloadMode, "1"); err != nil {
-		t.Fatalf("写配置失败: %v", err)
-	}
-
 	view, err := env.svc.Health(ctx)
 	if err != nil {
 		t.Fatalf("Health 失败: %v", err)
 	}
-	if !view.OK || !view.DatabaseOK {
-		t.Errorf("健康结果 = %+v，期望数据库可读", view)
+
+	// [04 §2.3.2]：`service` 与 `apiProtocol` 是协议的一部分，扩展据此确认
+	// 对端是本软件（[07 AD-2]）以及自己的动作还安不安全。
+	if view.Service != HealthServiceID {
+		t.Errorf("service = %q，期望 %q", view.Service, HealthServiceID)
+	}
+	if view.APIProtocol != HealthAPIProtocol {
+		t.Errorf("apiProtocol = %d，期望 %d", view.APIProtocol, HealthAPIProtocol)
+	}
+	if view.Version != "test" {
+		t.Errorf("版本 = %q，期望注入值", view.Version)
 	}
 	if !view.EagleAvailable {
 		t.Error("B-503：健康接口必须发布 eagleAvailable")
 	}
-	if !view.BrowserDownloadMode {
-		t.Error("浏览器下载模式未如实反映")
+
+	// 本环境没有注入 Tools（[05 §5.1] 的工具全缺），因此能力项必须是 false——
+	// 而**响应本身照样成功**：能力为 false 不代表请求失败（B-502、B-503）。
+	if view.MediaToolsReady {
+		t.Error("没有媒体工具时 mediaToolsReady 必须为 false")
 	}
-	if view.Version != "test" {
-		t.Errorf("版本 = %q，期望注入值", view.Version)
+}
+
+// [05 §5.1]：四个外部工具**全部**解析成功才算 `mediaToolsReady`。
+func TestHealth_MediaToolsReadyNeedsAllTools(t *testing.T) {
+	full := func() *media.Toolset {
+		return &media.Toolset{
+			FFmpeg:  media.Tool{Name: media.ToolFFmpeg, Path: `C:\x\ffmpeg.exe`},
+			FFprobe: media.Tool{Name: media.ToolFFprobe, Path: `C:\x\ffprobe.exe`},
+			YtDlp:   media.Tool{Name: media.ToolYtDlp, Path: `C:\x\yt-dlp.exe`},
+			Deno:    media.Tool{Name: media.ToolDeno, Path: `C:\x\deno.exe`},
+		}
+	}
+
+	env := newPlanTestEnv(t, func(deps *Deps) { deps.Tools = full() })
+	view, err := env.svc.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health 失败: %v", err)
+	}
+	if !view.MediaToolsReady {
+		t.Errorf("四个工具齐备时 mediaToolsReady 应为 true，实际 %+v", view)
+	}
+
+	// 缺一个（这里是 yt-dlp）：仍然 false——"全部解析成功"是硬判据。
+	env = newPlanTestEnv(t, func(deps *Deps) {
+		set := full()
+		set.YtDlp.Path = ""
+		deps.Tools = set
+	})
+	view, err = env.svc.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health 失败: %v", err)
+	}
+	if view.MediaToolsReady {
+		t.Errorf("缺 yt-dlp 时 mediaToolsReady 应为 false，实际 %+v", view)
+	}
+	// B-722：不得报是哪个工具/哪条路径缺，只报能力。
+	if strings.Contains(view.Version+view.Service, `\x\`) {
+		t.Error("健康响应不得出现路径")
 	}
 }
 

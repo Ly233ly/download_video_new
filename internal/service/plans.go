@@ -83,24 +83,40 @@ type Paged[T any] struct {
 	Limit  int `json:"limit"`
 }
 
-// HealthView 是健康与能力快照（[04 §2.3] 的 `/health`）。
+// 健康接口的两个固定值（[04 §2.3.2]）。
 //
-// 字段集由 [04 §7] 的 I5 定稿（阶段 2）；这里先落地**已经确定要求存在的**那些：
-// B-503 要求发布 `eagleAvailable`，B-220 的模式读取要能被界面看到。
+// 它们是**协议的一部分**，不是实现细节：扩展靠 `service` 确认对端是本软件、而不是
+// 占用同一端口的其他进程（[07 AD-2]），靠 `apiProtocol` 判断自己的动作还安全不安全。
+// 不兼容变更（增删端点、改字段语义、改取值域）时 `HealthAPIProtocol` **必须** +1。
+const (
+	HealthServiceID   = "liudi-desktop"
+	HealthAPIProtocol = 1
+)
+
+// HealthView 是健康与能力快照（[04 §2.3.2] 的 `GET /health`）。
+//
+// **[04 §2.3.2] 的表格就是这个结构体的全部字段**（即 [04 §7] 的 I5 定稿的能力字段全集）。
+// 因此这里刻意不放内部诊断量（主库是否可读、在途计划数），也**不放**
+// `browserDownloadMode`——浏览器下载模式的取值一律走 `/api/mode`（[04 §2.5]），
+// 健康响应里出现同名字段会把"能力"与"设置值"混成两义。
+//
+// 结构体里**没有** `ok` 字段：外层 `Result<T>` 已经承担了它（[04 §2.3.1]），
+// 而 [04 §2.3.2] 要求这个端点**始终** `200 + ok:true`——某项能力为 false
+// 只表示该项当前不可用，不代表请求失败（B-502、B-503）。
+//
+// 同样不得出现路径、URL 与 Cookie（B-722）：工具缺失只报 `mediaToolsReady = false`，
+// 不报是哪个路径缺（[04 §2.3.2] 的"不含路径"行）。
 type HealthView struct {
-	OK      bool   `json:"ok"`
+	// Service 固定为 HealthServiceID。
+	Service string `json:"service"`
+	// Version 是产品版本；取值来源唯一（[12 §8.1]），只用于显示与一致性核对（B-104）。
 	Version string `json:"version"`
-	// DatabaseOK 表示主库可读。
-	DatabaseOK bool `json:"databaseOk"`
-	// FFmpegAvailable / FFprobeAvailable 反映 [05 §5.1] 的工具解析结果。
-	FFmpegAvailable  bool `json:"ffmpegAvailable"`
-	FFprobeAvailable bool `json:"ffprobeAvailable"`
+	// APIProtocol 固定为 HealthAPIProtocol。
+	APIProtocol int `json:"apiProtocol"`
 	// EagleAvailable 是 [02 B-503] 要求健康接口必须发布的字段。
 	EagleAvailable bool `json:"eagleAvailable"`
-	// BrowserDownloadMode 反映 [03 §2.4] 的 browser_download_mode。
-	BrowserDownloadMode bool `json:"browserDownloadMode"`
-	// ActivePlans 是当前正在执行的计划数，用于核对 `download_concurrency` 是否被遵守。
-	ActivePlans int `json:"activePlans"`
+	// MediaToolsReady 表示 [05 §5.1] 的外部工具是否**全部**解析成功。
+	MediaToolsReady bool `json:"mediaToolsReady"`
 }
 
 // PlanCreate 创建下载计划（[05 §3]、[04 §3.2]）。
@@ -330,31 +346,35 @@ func (s *Service) Health(ctx context.Context) (HealthView, error) {
 }
 
 // probeHealth 执行一轮真实探测。**它只在 single-flight 的临界区里被调用一次**。
+//
+// 这里**不能**失败：[04 §2.3.2] 要求 `/health` 始终 `200 + ok:true`。某项能力取不到
+// 就如实报 false（B-502、B-503），**不得**把探测错误抛给调用方——它是免 Origin 端点，
+// 语义是"报告能力"，不是"健康检查失败就报错"（[12 §3.3] 的 E2）。
 func (s *Service) probeHealth(ctx context.Context) (HealthView, error) {
-	view := HealthView{Version: s.plan.version}
+	view := HealthView{
+		Service:     HealthServiceID,
+		Version:     s.plan.version,
+		APIProtocol: HealthAPIProtocol,
+	}
 
-	// 主库可读是最基本的能力：失败时 Health 仍然要返回一个**如实**的结果，
-	// 而不是把原始错误抛给界面（[12 §3.3] 的 E2）。[04 §2.3] 的 /health 是免 Origin 端点，
-	// 它的语义是"报告能力"，不是"健康检查失败就报错"。
+	// [05 §5.1]：四个外部工具**全部**解析成功才算就绪；缺哪个不在这里点名（B-722）。
+	if s.tools != nil {
+		view.MediaToolsReady = true
+		for _, tool := range s.tools.All() {
+			if tool.Path == "" {
+				view.MediaToolsReady = false
+				break
+			}
+		}
+	}
+
+	// Eagle 探测可能真的去读磁盘上的一份大索引，因此给它一个预算；
+	// 超时只让这一项为 false，不影响响应的成功语义。
 	probeCtx, cancel := context.WithTimeout(ctx, healthProbeTimeout)
 	defer cancel()
-	var one int
-	err := s.store.SQL().QueryRowContext(probeCtx, `SELECT 1`).Scan(&one)
-	view.DatabaseOK = err == nil && one == 1
-
-	if s.tools != nil {
-		view.FFmpegAvailable = s.tools.FFmpeg.Path != ""
-		view.FFprobeAvailable = s.tools.FFprobe.Path != ""
-	}
 	if s.plan.eagle != nil {
-		view.EagleAvailable = s.plan.eagle.Available(ctx)
+		view.EagleAvailable = s.plan.eagle.Available(probeCtx)
 	}
-	mode, modeErr := s.settingInt(ctx, settingBrowserDownloadMode, 0)
-	if modeErr == nil {
-		view.BrowserDownloadMode = mode != 0
-	}
-	view.ActivePlans = s.plan.activeCount()
-	view.OK = view.DatabaseOK
 	return view, nil
 }
 
