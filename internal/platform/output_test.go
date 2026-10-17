@@ -1,22 +1,33 @@
 package platform
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestResolveOutputDirs_EmptyRootUsesDefault(t *testing.T) {
+// stubSystemDownloadDir 替换"系统下载文件夹"探测，返回给定的路径/错误。
+// 测试不能依赖开发机上的下载文件夹重定向配置。
+func stubSystemDownloadDir(t *testing.T, dir string, err error) {
+	t.Helper()
+	original := systemDownloadDir
+	systemDownloadDir = func() (string, error) { return dir, err }
+	t.Cleanup(func() { systemDownloadDir = original })
+}
+
+// 默认根目录必须取**系统下载文件夹**（[01 §8] 的"下载"目录），这样下载文件
+// 被用户重定向到别的盘时成品仍然落在资源管理器里看得到的位置。
+func TestResolveOutputDirs_EmptyRootUsesSystemDownloadDir(t *testing.T) {
+	downloads := filepath.Join(t.TempDir(), "重定向下载")
+	stubSystemDownloadDir(t, downloads, nil)
+
 	dirs, err := ResolveOutputDirs("")
 	if err != nil {
 		t.Fatalf("解析默认输出目录失败: %v", err)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("取用户主目录失败: %v", err)
-	}
-	want := filepath.Join(home, "Downloads", OutputDirName)
+	want := filepath.Join(downloads, OutputDirName)
 	if dirs.Root != want {
 		t.Fatalf("默认根目录 = %q，期望 %q", dirs.Root, want)
 	}
@@ -29,6 +40,38 @@ func TestResolveOutputDirs_EmptyRootUsesDefault(t *testing.T) {
 		if item.got != item.want {
 			t.Errorf("子目录 = %q，期望 %q", item.got, item.want)
 		}
+	}
+}
+
+// 已知文件夹 API 失败时退回 [01 §8] 的书面默认值，而不是让下载链路整体失败。
+func TestDefaultOutputRoot_FallsBackToUserProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	stubSystemDownloadDir(t, "", errors.New("已知文件夹不可用"))
+
+	got, err := DefaultOutputRoot()
+	if err != nil {
+		t.Fatalf("回退默认值不应报错: %v", err)
+	}
+	want := filepath.Join(home, "Downloads", OutputDirName)
+	if got != want {
+		t.Fatalf("回退后的默认根目录 = %q，期望 %q", got, want)
+	}
+}
+
+// 已知文件夹 API 返回空白路径（异常实现/异常会话）同样要回退，不能拼出相对路径。
+func TestDefaultOutputRoot_FallsBackWhenKnownFolderEmpty(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	stubSystemDownloadDir(t, "   ", nil)
+
+	got, err := DefaultOutputRoot()
+	if err != nil {
+		t.Fatalf("回退默认值不应报错: %v", err)
+	}
+	want := filepath.Join(home, "Downloads", OutputDirName)
+	if got != want {
+		t.Fatalf("回退后的默认根目录 = %q，期望 %q", got, want)
 	}
 }
 

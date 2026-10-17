@@ -1,0 +1,66 @@
+{
+  "note": "老页面兜底流夹具：只有 `data.durl[]`（整段 FLV，dash 缺失）的形态。**未核对**——2026-10-08 抓的 https://www.bilibili.com/video/BV1GJ411x7h7 页面 `data.durl` 为 undefined，本文件按 `pageData.streams` 里 `data.durl[]` 那条声明的取值顺序构造（`url` → `backup_url[0]`），只用于离线覆盖该路径，不声称已在真实页面复验。地址全部 example.invalid、无签名参数。",
+  "pageUrl": "https://www.bilibili.com/video/BV1GJ411x7h7",
+  "declaredNames": ["__playinfo__", "__INITIAL_STATE__"],
+  "root": {
+    "__playinfo__": {
+      "code": 0,
+      "message": "OK",
+      "data": {
+        "from": "local",
+        "quality": 32,
+        "format": "flv480",
+        "timelength": 213000,
+        "accept_quality": [32, 16],
+        "durl": [
+          {
+            "order": 1,
+            "length": 213000,
+            "size": 12345678,
+            "url": "https://example.invalid/durl/segment-1.flv",
+            "backup_url": ["https://example.invalid/durl/segment-1.bak.flv"]
+          },
+          {
+            "order": 2,
+            "length": 60000,
+            "size": 3456789,
+            "backup_url": ["https://example.invalid/durl/segment-2.bak.flv"]
+          }
+        ]
+      },
+      "session": "REDACTED"
+    },
+    "__INITIAL_STATE__": {
+      "aid": 80433022,
+      "bvid": "BV1GJ411x7h7",
+      "cid": 137649199,
+      "videoData": {
+        "bvid": "BV1GJ411x7h7",
+        "title": "【示例】脱敏后的视频标题",
+        "pic": "https://example.invalid/archive/cover.jpg"
+      }
+    }
+  },
+  "expect": {
+    "title": "【示例】脱敏后的视频标题",
+    "cover": "https://example.invalid/archive/cover.jpg",
+    "groupKey": "BV1GJ411x7h7",
+    "separateAv": false,
+    "candidates": [
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "flv",
+        "streamId": "BV1GJ411x7h7:video:1",
+        "url": "https://example.invalid/durl/segment-1.flv"
+      },
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "flv",
+        "streamId": "BV1GJ411x7h7:video:2",
+        "url": "https://example.invalid/durl/segment-2.bak.flv"
+      }
+    ]
+  }
+}

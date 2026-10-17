@@ -12,8 +12,12 @@
  * 扩展包里已没有任何站点专用注入脚本。
  *
  * 本文件保留**全部原断言**，只在目标缺失时输出 SKIP 并以退出码 0 结束——
- * 既不虚报通过，也不删掉断言。等 bilibili 适配器落地后，按 14 §8 把断言迁到
- * `tests/js/test_adapter_bilibili.js`（07 §8：原断言数量全部保留、不得降低覆盖）。
+ * 既不虚报通过，也不删掉断言。bilibili 适配器已于 2026-10-08 落地（`adapters/bilibili/`，
+ * L1 声明），原断言已按 14 §8 迁到 `tests/js/test_adapter_bilibili.js` 并恢复为真实门禁
+ * （该文件头部有逐条对应表；`width` / `estimatedSize` 与通道形状三项无法等值迁移，
+ * 原因写在那一侧）。
+ *
+ * 因此本文件现在只作为**历史占位**保留，避免"删掉文件＝悄悄降低覆盖"。
  */
 
 const fs = require("fs");
@@ -25,8 +29,8 @@ if (!fs.existsSync(scriptPath)) {
     process.stdout.write(
         "SKIP test_bilibili: extension/catch-script/bilibili.js 不存在"
         + "（07 §2 已取消 catch-script/，站点逻辑归 adapters/<site>/，见 14 §6/§10）；"
-        + "本文件的全部断言原样保留，待 bilibili 适配器落地后迁到"
-        + " tests/js/test_adapter_bilibili.js 恢复为真实门禁\n"
+        + "原断言已迁到 tests/js/test_adapter_bilibili.js 并作为真实门禁运行"
+        + "（2026-10-08 适配器落地后完成迁移）\n"
     );
     process.exit(0);
 }

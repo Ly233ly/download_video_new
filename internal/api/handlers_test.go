@@ -276,20 +276,20 @@ func TestSource_NotImplemented(t *testing.T) {
 
 // TestUnimplementedEndpoints_Return501：[13 §5.1] 与 [13 §6] 把其余端点划在
 // 阶段 2.5/3/4，它们必须注册并返回 501（而不是 404）。
+//
+// `/api/sites` 与 `/api/mode` **不在**本表内：前者是"扩展能不能上报候选"的唯一
+// 开关，后者是"浏览器下载模式"的读写路径（缺写路径会让开关静默失效）。两者返回
+// 501 都会掐断扩展的正常工作流，因此已提前接线（见 sites_test.go / mode_test.go）。
+//
+// `/api/upload` 的三种方法同样不在表内：P6 浏览器中转已实现（[04 §2.5]），
+// 行为见 upload_test.go——这里只保留仍与扩展约定为"暂不可用"的端点。
 func TestUnimplementedEndpoints_Return501(t *testing.T) {
 	_, handler := newServer(t, &stubService{})
 
 	endpoints := []struct{ method, path string }{
 		{http.MethodGet, PathJobs},
-		{http.MethodGet, PathSites},
-		{http.MethodPost, PathSites},
 		{http.MethodGet, PathPreview},
-		{http.MethodGet, PathMode},
-		{http.MethodPost, PathMode},
 		{http.MethodPost, PathPlanImport},
-		{http.MethodPut, PathUpload},
-		{http.MethodPost, PathUpload},
-		{http.MethodDelete, PathUpload},
 	}
 	for _, ep := range endpoints {
 		t.Run(ep.method+" "+ep.path, func(t *testing.T) {

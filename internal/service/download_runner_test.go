@@ -19,7 +19,7 @@ func TestToEngineRequest_MapsEveryField(t *testing.T) {
 		MediaURL:        "https://cdn.example.com/a.mp4?sign=x",
 		Headers:         map[string]string{"Cookie": "session=abc"},
 		MediaKind:       "direct",
-		OutputName:      "示例",
+		OutputName:      "示例.mp4",
 		OutputContainer: "mp4",
 		MergeMode:       "single",
 		TempDir:         `C:\out\临时`,
@@ -136,5 +136,111 @@ func TestTranslateEngineError_PassesSiteDeclarationThrough(t *testing.T) {
 	// 重试一次还是同样的会话问题，只会让用户多等一轮。
 	if IsRetryableCode(downloadErr.Code) {
 		t.Errorf("站点声明的码 %q 不应被判为可自动重试", downloadErr.Code)
+	}
+}
+
+// EngineRequest 是装配层（`internal/app` 的 planRunner）复用同一份映射的入口。
+//
+// 它存在的原因是一次真实事故：装配层曾自己拼 `media.Request` 只搬 URL，
+// 于是 P3 的两条轨从未到达引擎——B 站 DASH 双轨计划被当成单轨直链，
+// 下载 10,067,551 B 的产物只有视频流（2026-10-17 实测，用户听到的是"没声音"）。
+// 这里锁定两条契约：**带地址的轨道必须进 Tracks**、**提示与长度必须搬运**。
+func TestEngineRequest_CarriesTracksAndHints(t *testing.T) {
+	req := DownloadRequest{
+		PlanID:          "p_av",
+		MediaURL:        "https://cdn.example.com/video.m4s",
+		MediaKind:       "direct",
+		OutputName:      "双轨",
+		OutputContainer: "mp4",
+		MergeMode:       "av",
+		TempDir:         `C:\out\临时`,
+		OutputDir:       `C:\out\已完成`,
+		KnownTotalBytes: 4096,
+		StreamPlan: []StreamTrack{
+			{Track: "video", Kind: "video", URL: "https://cdn.example.com/video.m4s", Bytes: 3000},
+			{Track: "audio", Kind: "audio", URL: "https://cdn.example.com/audio.m4s", Bytes: 1096},
+		},
+	}
+
+	got := EngineRequest(req, `E:\自定义\临时`)
+	if got.TempDir != `E:\自定义\临时` {
+		t.Errorf("临时目录应被参数覆盖，实得 %q", got.TempDir)
+	}
+	if got.Kind != media.KindDirect {
+		t.Errorf("媒体类型提示 = %q，期望 %q", got.Kind, media.KindDirect)
+	}
+	if got.TotalBytes != req.KnownTotalBytes {
+		t.Errorf("已知总长度 = %d，期望 %d", got.TotalBytes, req.KnownTotalBytes)
+	}
+	if got.Subtitles {
+		t.Error("merge_mode = av 不应设置字幕开关")
+	}
+	if len(got.Tracks) != 2 {
+		t.Fatalf("轨道数 = %d，期望 2（两条带地址的独立轨必须进 Tracks）", len(got.Tracks))
+	}
+	for i, want := range []struct {
+		kind, address string
+		bytes         int64
+	}{
+		{"video", "https://cdn.example.com/video.m4s", 3000},
+		{"audio", "https://cdn.example.com/audio.m4s", 1096},
+	} {
+		if got.Tracks[i].Kind != want.kind || got.Tracks[i].URL != want.address ||
+			got.Tracks[i].TotalBytes != want.bytes {
+			t.Errorf("第 %d 条轨 = %+v，期望 (%s, %s, %d)",
+				i, got.Tracks[i], want.kind, want.address, want.bytes)
+		}
+		if got.Tracks[i].Headers.Get("Cookie") != "" {
+			t.Error("没有会话头时轨道不应凭空带上 Cookie")
+		}
+	}
+}
+
+// 一条带地址的轨**不构成 P3**（[05 §4.6] 判定表）：它的地址就是整条计划的地址，
+// 交给引擎时 Tracks 必须为空，除非轨道数凑够两条。
+func TestEngineRequest_OneTrackIsNotP3(t *testing.T) {
+	req := DownloadRequest{
+		MediaURL: "https://cdn.example.com/only.mp4",
+		StreamPlan: []StreamTrack{
+			{Track: "main", Kind: "video", URL: "https://cdn.example.com/only.mp4"},
+			// 第二条没有地址：落库投影里常见，它描述"选了哪些轨"，但取不了字节。
+			{Track: "audio", Kind: "audio"},
+		},
+	}
+	if got := EngineRequest(req, ""); got.Tracks != nil {
+		t.Errorf("只有一条带地址的轨不该走 P3，实得 %+v", got.Tracks)
+	}
+}
+
+// 传空串表示沿用请求里的临时目录（service 自己的 runner 就是这样调用）。
+func TestEngineRequest_EmptyTempKeepsRequestTemp(t *testing.T) {
+	req := DownloadRequest{TempDir: `C:\out\临时`}
+	if got := EngineRequest(req, ""); got.TempDir != `C:\out\临时` {
+		t.Errorf("临时目录 = %q，期望沿用请求里的值", got.TempDir)
+	}
+}
+
+// 输出名没有后缀时必须补容器后缀（[05 §11]）：交付目录里的文件靠后缀被系统识别。
+// 实测两次真实交付都踩到：B 站标题名与端到端脚本名都没有后缀。
+func TestEngineRequest_AddsContainerExtensionWhenMissing(t *testing.T) {
+	cases := []struct {
+		name      string
+		output    string
+		container string
+		want      string
+	}{
+		{"仅有标题", "原创动态-「ONE PLUS - ACE 6」_哔哩哔哩_bilibili", "mp4", "原创动态-「ONE PLUS - ACE 6」_哔哩哔哩_bilibili.mp4"},
+		{"显式后缀尊重", "movie.mkv", "mp4", "movie.mkv"},
+		{"容器带点", "clip", ".mp4", "clip.mp4"},
+		{"容器为空不补", "clip", "", "clip"},
+		{"名字为空不补", "   ", "mp4", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := DownloadRequest{OutputName: tc.output, OutputContainer: tc.container}
+			if got := EngineRequest(req, "").OutputName; got != tc.want {
+				t.Errorf("OutputName = %q，期望 %q", got, tc.want)
+			}
+		})
 	}
 }

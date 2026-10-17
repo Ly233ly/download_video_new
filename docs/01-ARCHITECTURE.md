@@ -338,15 +338,20 @@ download_refactor/
 ├── data.db                      SQLite 主库
 ├── data.db-wal / data.db-shm    WAL
 ├── logs\                        结构化日志（按大小轮转）
+├── debug\                       开发者调试采集（JSONL，2026-10-17 增补；见 [04 §2.7](04-INTERFACES.md)）
 ├── proxy-restore.json           代理恢复凭据（存在即表示程序可能改写过代理）
 ├── certs\                       捕获根证书与私钥（权限收紧到当前用户）
 └── inbox\                       IDM hook 投递目录
 
-%USERPROFILE%\Downloads\留底下载器\
+<系统 Downloads>\留底下载器\       见下方说明
 ├── 临时\<plan_id>\              程序临时文件（有任务归属）
 ├── 预览\                        任务预览
 └── 已完成\                      最终交付副本
 ```
+
+**下载根目录**：**首选 Windows 已知文件夹** `FOLDERID_Downloads`（`SHGetKnownFolderPath`），而不是硬拼 `%USERPROFILE%\Downloads`——用户的下载目录可能被重定向到别的盘（实测本机即 `E:\Users\MSI\Downloads`）。已知文件夹取不到时才回退 `%USERPROFILE%\Downloads\留底下载器`。
+
+**`debug\` 的边界**：`capture-YYYYMMDD.jsonl`，单条 ≤ **1 MB**（完整采集，见 [04 §2.7](04-INTERFACES.md)）、单文件 8 MB 轮转、保留 7 天、目录最多 12 个文件；目录 0700 / 文件 0600。它是**本地排错素材**，不是产品数据：不参与任何业务状态机，清理日志时不会连带删除，用户可整目录删除。**文件含完整 Cookie / `Authorization` / 签名 URL**——这是 [12 §4.3](12-CONVENTIONS.md) 的唯一显式例外，只允许本地排障、不要分享或提交。
 
 **约束**：日志、数据库、恢复文件中不得出现 Cookie、`Authorization`、完整签名 URL、`decode_key`、解密键。
 

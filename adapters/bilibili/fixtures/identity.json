@@ -1,0 +1,70 @@
+{
+  "note": "页面地址 → 视频 ID 的离线用例（[14 §8]、A-112）。`url` 是扩展看到的页面地址或 `identity.domSignals` 收集到的信号值，`id` 是 `identity.urlRules` 的解析结果（空串＝取不到 ID，`requireId: true` 时该页不产生候选）。canonical 规则见 `identity.canonical`＝https://www.bilibili.com/video/{id}（`$1` 原样填进去）。全部离线，不访问站点。核对时间 2026-10-08（见 README「最后核对」）。",
+  "cases": [
+    {
+      "url": "https://www.bilibili.com/video/BV1GJ411x7h7",
+      "id": "BV1GJ411x7h7",
+      "why": "主形态：`/video/BV…` 路径规则；canonical 解析为 https://www.bilibili.com/video/BV1GJ411x7h7"
+    },
+    {
+      "url": "https://www.bilibili.com/video/BV1GJ411x7h7/",
+      "id": "BV1GJ411x7h7",
+      "why": "带尾斜杠——真实页面的 og:url 就带尾斜杠（2026-10-08 实测）"
+    },
+    {
+      "url": "https://www.bilibili.com/video/av80433022",
+      "id": "av80433022",
+      "why": "旧 av 号形态：`^/video/(av[0-9]+)/?$`，`$1` 连前缀一起保留（canonical 里仍是 av 号）"
+    },
+    {
+      "url": "https://www.bilibili.com/video/av80433022/?p=2",
+      "id": "av80433022",
+      "why": "带分 P 查询参数：path 规则只看 pathname，`?p=` 不参与"
+    },
+    {
+      "url": "https://www.bilibili.com/video/BV1GJ411x7h7/?spm_id_from=333.999.0.0&vd_source=0",
+      "id": "BV1GJ411x7h7",
+      "why": "带站内埋点参数（真实点击常见形态）"
+    },
+    {
+      "url": "https://m.bilibili.com/video/BV1GJ411x7h7",
+      "id": "BV1GJ411x7h7",
+      "why": "移动端域名：路径规则不关心主机名，`match.hosts` 已含 `*.bilibili.com`"
+    },
+    {
+      "url": "BV1GJ411x7h7",
+      "id": "BV1GJ411x7h7",
+      "why": "DOM 信号值形态：类名/属性里直接带 bvid 时走文本规则 `(BV[0-9A-Za-z]{10})`"
+    },
+    {
+      "url": "https://www.bilibili.com/list/watchlater?bvid=BV1GJ411x7h7",
+      "id": "BV1GJ411x7h7",
+      "why": "非 `/video/` 路径但带 bvid 的站内地址：`av`/`BV` 解析不到，最终由文本规则兜底"
+    },
+    {
+      "url": "https://www.bilibili.com/video/BV1GJ411x7h",
+      "id": "",
+      "why": "负例：`BV` 后不足 10 位，两条规则都不命中"
+    },
+    {
+      "url": "https://live.bilibili.com/12345",
+      "id": "",
+      "why": "负例：直播间地址不可下载（见 README「已知限制」），解析不出 ID，`requireId: true` 直接丢弃"
+    },
+    {
+      "url": "https://www.bilibili.com/bangumi/play/ep123456",
+      "id": "",
+      "why": "负例：番剧播放页是 `/bangumi/play/ep…` 形态，不产生 bvid 候选"
+    },
+    {
+      "url": "https://space.bilibili.com/486906719",
+      "id": "",
+      "why": "负例：UP 主空间页"
+    },
+    {
+      "url": "https://www.bilibili.com/",
+      "id": "",
+      "why": "负例：首页"
+    }
+  ]
+}

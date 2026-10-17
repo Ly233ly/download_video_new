@@ -62,7 +62,7 @@ foreach ($dir in $dirs) {
         exit 2
     }
 
-    # 只抽取扩展需要的四组字段（[14 §4] 的字段分配表）：
+    # 只抽取扩展需要的字段（[14 §4] 的字段分配表）：
     # match / identity / capture / title。resolve 与 errors 只有桌面端用。
     $entry = [ordered]@{
         id         = $adapter.id
@@ -74,6 +74,17 @@ foreach ($dir in $dirs) {
         capture    = $adapter.capture
         title      = $adapter.title
     }
+
+    # [14 §5.5] 阶段 3 增补：metadata 与 pageData 同样是扩展侧要消费的声明，
+    # 一并透传。只透传**源文件里确实写了且非 null** 的键——没写就是"没有这段声明"
+    # （A-122），产物里不该凭空多出 null 字段，否则 -Check 会与实际声明脱节。
+    $declared = @($adapter.PSObject.Properties.Name)
+    foreach ($optional in @('metadata', 'pageData')) {
+        if (($declared -contains $optional) -and ($null -ne $adapter.$optional)) {
+            $entry[$optional] = $adapter.$optional
+        }
+    }
+
     [void]$entries.Add([pscustomobject]$entry)
 }
 

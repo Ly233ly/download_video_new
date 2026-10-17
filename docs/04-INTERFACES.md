@@ -71,13 +71,15 @@ UI / Extension ─┤
 
 ```text
 读请求 Origin 头
-  → 等于 settings.extension_origin  → 放行
-  → 其他值或不带 Origin             → 403
+  → 等于 settings.extension_origin          → 放行
+  → 空（缺头）且带 X-Liudi-Client: 1        → 放行（扩展的 CORS-exempt 请求）
+  → 其他值，或空且没有该头                   → 403
 ```
 
 - 白名单值默认来自**编译常量**（见 [01 §2.1](01-ARCHITECTURE.md)）；`settings.extension_origin` 仅作为开发调试的**覆盖值**。**安装器不写入任何 Origin。**
 - **无配对码、无令牌、无恢复流程**（B-105、B-212）。
 - 除 `GET /health` 外全部端点都需要 Origin 校验。
+- **`X-Liudi-Client: 1` 这一条例外是实测倒逼出来的**（2026-10-16）：扩展 manifest 声明了 `host_permissions`，Chrome 因此把它的跨源请求当 **CORS-exempt**——既**不带 `Origin`**，也不要求 CORS 响应头。实测现象：扩展确实在跑、请求路径也对，桌面端日志里却全是 `origin_present=false` 的 403。它不放宽攻击面：自定义头会让请求变成非简单请求，预检一定带 `Origin` 并在白名单处被拦下；`<img>` / `<form>` 这类标签也设不了自定义头。两端常量分别落在 `internal/api/constants.go` 的 `ClientHeaderName`/`ClientHeaderValue` 与 `extension/js/eagle-bridge.js` 的 `EAGLE_BRIDGE_CLIENT_HEADER`，改名必须同步两处。
 
 ### 2.3 端点
 
@@ -89,9 +91,9 @@ UI / Extension ─┤
 | `/api/plans` | 计划列表 | **§2.3.2（阶段 2）** |
 | `/api/plan` | 单个计划详情 | **§2.3.2（阶段 2）** |
 | `/api/jobs` | 导入任务列表 | 阶段 4 回填 |
-| `/api/sites` | 站点规则列表 | 阶段 3 回填 |
+| `/api/sites` | 站点规则列表 | **已实现（§2.6）** |
 | `/api/preview` | 任务预览图 | 阶段 6 回填（受 §7 的 `I7` 约束） |
-| `/api/mode` | 读取浏览器下载模式（§2.5） | 阶段 2.5 回填（当前概要见 §2.5） |
+| `/api/mode` | 读取浏览器下载模式（§2.5） | **已实现（§2.5）** |
 
 **POST**
 
@@ -101,19 +103,22 @@ UI / Extension ─┤
 | `/api/plan/retry` | 重试 | **§2.3.2（阶段 2）** |
 | `/api/plan/stop` | 停止 | **§2.3.2（阶段 2）** |
 | `/api/plan/remove` | 删除记录 | **§2.3.2（阶段 2）** |
-| `/api/plan/open` | 打开文件或所在目录 | **§2.3.2（阶段 2）** |
+| `/api/plan/open` | 打开文件或所在目录 | **§2.3.2（阶段 2）**；HTTP 侧仍 `501`（绑定方法 `PlanOpenOutput` 可用，见 §3.2） |
 | `/api/plan/import` | 补导 Eagle | 阶段 4 回填 |
-| `/api/sites` | 设置站点规则 | 阶段 3 回填 |
+| `/api/sites` | 设置站点规则 | **已实现（§2.6）** |
 | `/api/source` | 上报来源事件 | **§2.3.2（阶段 2）** |
-| `/api/mode` | 设置浏览器下载模式（§2.5） | 阶段 2.5 回填（当前概要见 §2.5） |
+| `/api/mode` | 设置浏览器下载模式（§2.5） | **已实现（§2.5）** |
+| `/api/debug/capture` | 采集一次调试快照（旁路排错，§2.7） | **已实现（§2.7）** |
 
 **PUT / DELETE**
 
 | 方法 | 端点 | 用途 | schema 落点 |
 | --- | --- | --- | --- |
-| PUT / POST / DELETE | `/api/upload` | 中转上传的开始与结束（§2.5） | 阶段 2.5 回填（当前概要见 §2.5） |
+| PUT / POST / DELETE | `/api/upload` | 中转上传的开始与结束（§2.5） | **已实现（§2.5）** |
 
 > **本表是端点清单的唯一出处**：新增端点必须先改本表，并同步 [07 AD-3](07-EXTENSION.md)——不得只改实现。完整 schema 按上表的「schema 落点」在对应阶段回填，阶段 2 的部分见 §2.3.2。
+>
+> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：已实现 = §2.3.2 的端点（**`/api/source` 除外**，见下）+ §2.5 的 `/api/mode` 与 `/api/upload`（三种方法）+ §2.6 的 `/api/sites` + §2.7 的 `/api/debug/capture`；仍返回 `501` 的是 **`/api/source`**、`/api/jobs`、`/api/preview`、`/api/plan/import`（`handleSource` 与 `handlePlanOpen` 一样是 `writeNotImplemented` 占位）。**端点从 `501` 变为已实现时必须同时更新本表与 [13 §5.1](13-ROADMAP.md)**——扩展在 `501` 上的行为是**静默放弃**（见 §2.6 的实测证据），只改实现会让这条差异长期不可见。
 
 **两条边界**：
 
@@ -235,7 +240,10 @@ UI / Extension ─┤
 | --- | --- |
 | 校验 | 入参与创建期校验**必须**走 [05 §3](05-DOWNLOAD.md)，本接口不另定一套 |
 | 地址只在内存 | 请求体里的媒体地址由 Service 持在**内存**，**不落库**（[03 §2.1](03-DATA.md)）；落库的 `source_url` 是**页面地址**（按 [03 §4.1](03-DATA.md) 归一化） |
-| 阶段 2 的收窄 | 只接受 `mediaKind = direct` 且 `streams` 恰为一个 `main` 轨道；其余取值**拒绝且不落库**（[05 §3.2](05-DOWNLOAD.md)） |
+| 阶段 2 的收窄 | ~~只接受 `mediaKind = direct` 且 `streams` 恰为一个 `main` 轨道~~ **已在阶段 3 放宽**：路径取值与轨道数按 [05 §3](05-DOWNLOAD.md) 判定，本接口不再另设更窄的门 |
+| 两套字段名并存 | 请求体同时接受**扩展形态**（`pageUrl` / `pageTitle` / `streams[]` / `runtimeHeaders[]` / `mergeMode` / `outputName`，即 [07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan` 载荷）与**文档形态**（`url` / `sourceUrl` / `sourceTitle` / `mediaKind`）。归一只落在 [`internal/api/data.go`](../internal/api/data.go)：`pageUrl`→落库的 `source_url`、`streams[].url`→只进内存的媒体地址（[03 §6](03-DATA.md)）、`streams[].role`→轨道 `kind`（`subtitle` 记成 `audio`，[03 §2.1.1](03-DATA.md)）、`mergeMode` 的扩展词表（`direct` / `local_streamcopy`）**按轨道数**译为 [03 §3.3](03-DATA.md) 的枚举 |
+| `mediaKind` 可省 | 扩展形态不带它：有 `streams` 时按流的 mime 与地址推断 `hls` / `dash`，否则按 `direct`；实际路径仍由 [05 §4.0](05-DOWNLOAD.md) 在执行时改写 `resolved_kind`。**不声明 ≠ 拒绝**——实测：扩展原样载荷（不含 `mediaKind`）能建出计划 |
+| 多余字段忽略 | `thumbnailUrl`（封面只用于来源展示，[03 §2.1](03-DATA.md) 无此列）、`route`、`tabId`、`browserDownloadMode` 一律不落库、不进计划。请求体解析**容忍未知字段**：服务端先行、扩展随后跟进是常态，字段名的严格性由契约测试兜，而不是由运行时严格模式兜（§1.2：Handler 只做参数解析） |
 | 导入意图 | `importToEagle = false` 时 `deleteAfterImport` **必须**落库为 0；Eagle 不可用时两者都落库为 0（B-504、[08 §3.1](08-EAGLE-IDM.md)）——请求里的 `true` 不得被采纳 |
 | 不去重 | 重复提交由前端避免（§3.2 幂等性）；本接口**不**引入幂等键 |
 
@@ -370,14 +378,63 @@ UI / Extension ─┤
 | 超时 | 每次分片请求读写超时有界；会话本身不设总时长上限 |
 | 内存 | 桌面端**不得**把单个分片以上的内容驻留内存 |
 | 降级 | 扩展 `ReadableStream` 请求体不可用时，上限降到 **64 MB**，超限提示改用软件下载 |
+| 落库编码 | `browser_download_mode` 是 **int 键**（[03 §2.4](03-DATA.md)）：写入**必须**落裸数字 `1`/`0`（写入器 `Service.SetSettingInt`），读取走 `Settings` 视图里的 `decodeBoolSetting`（int ↔ bool 的唯一转换点，[03 §2.4](03-DATA.md)）。写成带引号的 `"1"` 会让创建计划热路径上的 `settingInt` 解析失败、模式**静默失效**——实测症状是 `GET /api/mode` 答 `true`、建出来的计划仍是 `direct` |
 
 > `sourceUrl` 仅用于来源展示与站点规则判定，**不落盘为可点击链接以外的形式**，且不得进入日志（B-303）。
+
+**实现状态**（2026-10-17，P6 完成）
+
+| 层 | 落点 | 说明 |
+| --- | --- | --- |
+| 会话管理 | [`internal/service/upload.go`](../internal/service/upload.go) | `uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 是 Service 方法（HTTP 层只搬参数）；会话空闲 10 分钟、或执行等待上传 5 分钟无进展，分别按 `upload_abandoned` 收场（[05 §4.4.3](05-DOWNLOAD.md)） |
+| 调度 | [`internal/service/plans_scheduler.go`](../internal/service/plans_scheduler.go) 的 `executeBrowserPlan` | `media_kind = browser` 的计划**不进改路循环**（[05 §4.0](05-DOWNLOAD.md) 的"没有备胎"）；调度侧只等上传、不取字节 |
+| 引擎 | [`internal/media/upload.go`](../internal/media/upload.go) | `Request.BrowserMode` + `Track.LocalPath`：字节已在盘上，只做合并（与 P3 共用 `mergeTracks`）、FFprobe 校验与原子交付；**不出站** |
+| 体积上限 | `media.UploadChunkLimit`（1 MB）/ `UploadTrackLimit`（2.0 GiB）/ `UploadPlanLimit`（8.0 GiB） | [03 §4.6](03-DATA.md) 的数字只在这里定义一次；API 层的 1 MB 请求体例外直接引用它 |
+| 鉴权与限流 | [`internal/api/upload.go`](../internal/api/upload.go) | 走既有 `originGate`；`offset` 不匹配的响应体带 `received`（§2.4 的可选错误字段） |
+
+> 与本文的一处细化：`upload_offset_mismatch` 的**当前偏移**放在错误对象的 `received` 字段（§2.4 的错误响应体允许该可选字段），不另起响应形状。
+
+### 2.6 `GET/POST /api/sites`（阶段 3 第一段）
+
+**为什么先做它**：扩展在**每一次候选上报之前**都会问一次站点状态——[07 §6.3](07-EXTENSION.md) 的候选链路里 `const state = await eagleBridgeSiteStatus(domain)` 之后紧跟 `if (!state?.enabled) return;`。该调用在 `501` 时抛错、被同一函数的 `try/catch` **静默吞掉** → 候选永不入队 → 界面里一个可下载的媒体都没有。实测证据（2026-10-08，`%LOCALAPPDATA%\LiudiDownloader\logs\liudi.log`）：连续 **214 条** `POST /api/sites status=501 code=not_implemented origin_present=true`。
+
+| 方法 | 入参 | 返回 |
+| --- | --- | --- |
+| GET | `domain`（查询参数） | `{ enabled: bool, domain: string }` |
+| POST | `{ domain, enabled?, includeSubdomains? }` | 同 GET（回显本次 `enabled`） |
+
+| 规则 | 说明 |
+| --- | --- |
+| 恒允许 | GET **恒**答 `enabled: true`：本阶段没有"按域名禁用"的持久化需求（[03 §2.5](03-DATA.md) 的 `site_rules` 仍是后续阶段的落点），而答 `false` 会让扩展把每次候选都标成 `site_disabled` 丢弃——与修复前的 `501` 是同一个后果 |
+| 只回显不落盘 | POST **不写任何持久状态**（因此不需要 Origin 之外的校验、也没有并发写竞态）；扩展在 POST 后会自行清掉本地站点缓存。**已知缺口**：`enabled=false` 重启后回到"全部允许"，补法是给 Service 加一对站点开关读写、由本包转发（§1.2 的 G5：Handler 不自己存状态） |
+| 域名归一 | 去空白、去协议与路径、去端口（IPv6 按 `]` 切）、转小写；超 **253** 字符按"未给域名"处理（**不截断**——截断出来的域名会匹配到别的站点）。**不做** IDNA 与主机名校验：站点状态是只读问答，非法域名由 [05 §3.2](05-DOWNLOAD.md) 的地址校验拦住，在这里复制一份校验就会变成第二处事实 |
+| 载荷形状 | `includeSubdomains` 目前**不参与判定**（没有规则表，就没有"子域是否被覆盖"这个事实），保留字段只为让扩展的载荷能被完整解析 |
+
+### 2.7 `POST /api/debug/capture`（开发者调试采集）
+
+**用途**：开发者调试模式下，扩展把当前页面的**完整诊断快照**写到本机 JSONL 文件，用于回答"为什么页面没有候选""为什么这次下载失败"。快照包含：页面（完整 URL、`document.cookie`、localStorage / sessionStorage、HTML 快照、`script[src]` / `iframe[src]`、常见数据全局量、performance resource 条目）、`video` 元素全字段、meta 标签、适配器命中、pageData 形状、最近 60 条网络请求（完整 URL、请求头 / 响应头、请求体摘要、重定向链）、候选摘要。**旁路端点**：不参与任何业务状态机，不读写 `plans` / `jobs` / `settings`。
+
+| 项 | 规定 |
+| --- | --- |
+| 开关 | 只在扩展侧（`chrome.storage.local.liudiDebugCapture`，兼容 `true` 与 `{enabled:true}`）；桌面端不持久化、不设开关 |
+| 请求体 | 单个 JSON 对象；`schema: 2`、`captureMode: "full"`，由扩展侧完整采集（用户显式开启调试模式后） |
+| 网络字段 | `network[]`（每标签页最近 **60** 条，静态资源 `stylesheet/script/image/font/ping/csp_report` 不入环）：完整 URL（签名 query 原样）、`method`、`type`、`status`/`statusLine`、`fromCache`、`initiator`、`frameId`、`timeStamp`、`requestHeaders[{name,value}]`、`responseHeaders[{name,value}]`（`onHeadersReceived`）、`requestBody`（formData 或 raw 摘要，≤ 8 KB）、`redirects[]`（`onBeforeRedirect`，≤ 10 段）、`error` |
+| 页面字段 | `page.{url,cookie,title,referrer,userAgent,readyState,visibilityState,html,htmlLength,htmlTruncated,scripts,iframes,globals,storage,performance}`：URL 不脱敏；HTML ≤ 256 KB；storage 每值 ≤ 8 KB、共 ≤ 200 条；performance ≤ 100 条；meta 每条 content ≤ 4 KB；`video` 含 `currentSrc/src/poster/readyState/duration/videoWidth/videoHeight/paused/muted/ended/errorCode/errorMessage/hasSrcObject/srcObjectType/currentTime/buffered/networkState/playbackRate/crossOrigin/autoplay/loop/controls` |
+| 上限 | 单条 **1 MB**；扩展侧裁剪到 960 KB（UTF-8 字节），超限分级降级后仍超则 `413 request_too_large`。`POST /api/debug/capture` 由 `bodyLimitMiddleware` 按路径放行 1 MB，不改通用 256 KB |
+| 响应 | `ok: true` 时 `data = { accepted, bytes, file }`（`file` 为 `debug/capture-YYYYMMDD.jsonl`） |
+| 落盘 | [01 §8](01-ARCHITECTURE.md) 的 `debug/` 目录：单条 ≤ 1 MB、单文件 8 MB 轮转、保留 7 天、最多 12 个文件 |
+| **敏感性** | 调试文件包含**完整** Cookie、`Authorization`、Referer、签名 / 令牌 URL、页面 HTML、localStorage 等敏感信息。它是**本地排障文件**：不要分享、不要提交仓库、不要贴到 issue/聊天；排障结束后可删除整个 `debug/` 目录 |
+| 失败 | 非 JSON / 非对象 / 空体 → `400 invalid_request`；目录不可用 → `500 internal_error`（只记日志，不回显路径） |
+
+> 这是**排错通道**不是产品功能：开关关闭后不再自动采集；"采集当前页"按钮在开关关闭时同样不可用。完整采集是用户显式开启调试模式后的**刻意例外**（[12 §4.3](12-CONVENTIONS.md)）；"仅开关开启时采集""快照不写 `chrome.storage`""Service Worker 休眠丢内存环"这三条边界不变。
 
 ### 2.4 错误响应
 
 ```json
 { "ok": false, "error": { "code": "plan_not_found", "message": "任务不存在" } }
 ```
+
+可选的 `error.received`（int64）**只在** `upload_offset_mismatch` 时出现：表示桌面端已接收的字节数，扩展从该偏移续传（§2.5）。
 
 `message` 必须可直接展示，**不含路径、堆栈或秘密**。
 
@@ -401,6 +458,7 @@ type Result<T> =
 | B2 | 不得返回秘密字段 |
 | B3 | 列表方法必须有分页或硬上限 |
 | B4 | 前端不得通过绑定层直接访问文件系统、进程或注册表 |
+| B5 | **绑定方法不得声明 `context.Context` 形参**。Wails v2 按 `reflect.NumIn()` 逐个生成入参、**不跳过 ctx**（依赖 `github.com/wailsapp/wails/v2@v2.16.0` 的 `internal/binding/reflect.go` 与 `boundMethod.go`），因此 `PlansList(ctx, req)` 在前端看来要传 2 个实参，而前端只传 1 个 → 运行时 `error parsing arguments: received 1 arguments to method 'ui.UI.PlansList', expected 2`，界面顶部出现"任务列表未能从桌面端读取"横幅。需要 context 时在方法内部自取：`context.Background()`，或由调用点限时（§1.1 的 G1） |
 
 ### 3.2 方法清单
 
@@ -541,16 +599,23 @@ type Result<T> =
 
 | 字段 | 类型 | 必填 | 说明与落点 |
 | --- | --- | --- | --- |
-| `mediaKind` | string | 是 | **路径提示**，不是命令：实际路径由桌面端在执行时确定并落库到 `plans.resolved_kind`（[05 §4.0](05-DOWNLOAD.md)、B-316）；取值域见 [03 §3.3](03-DATA.md)。**阶段 2 只接受 `direct`**，阶段 3 起接受全部取值 |
+| `mediaKind` | string | 否 | **路径提示**，不是命令：实际路径由桌面端在执行时确定并落库到 `plans.resolved_kind`（[05 §4.0](05-DOWNLOAD.md)、B-316）；取值域见 [03 §3.3](03-DATA.md)。**阶段 2 只接受 `direct`**，阶段 3 起接受全部取值。**扩展形态不提供它**（前端不知道服务端枚举）：有 `streams` 时按流的 mime 与地址推断 `hls` / `dash`，否则按 `direct`——见 §2.3.2 的 `POST /api/plan` |
 | `pageUrl` | string | 否 | 页面地址；按 [03 §4.1](03-DATA.md) 归一化后 → `plans.source_url`。**扩展创建时必须提供**（否则界面上没有来源可显示，B-203）；缺失时落库为空字符串 |
 | `pageTitle` | string | 否 | → `plans.source_title`；上限见 [03 §4.5](03-DATA.md) |
 | `outputName` | string | 是 | 服务端**必须**按 [03 §4.4](03-DATA.md) 再清洗一次（不信任调用方）→ `plans.output_name` |
 | `outputContainer` | string | 是 | 取值域见 [03 §3.3](03-DATA.md)；不支持 → `invalid_container`（[05 §3.2](05-DOWNLOAD.md)） |
-| `mergeMode` | string | 是 | 取值域与语义见 [03 §3.3](03-DATA.md)；不支持 → `invalid_merge_mode`（[05 §3.2](05-DOWNLOAD.md)）；**阶段 2 必须为 `single`**，阶段 3 起接受全部取值（与路径的关系见 [05 §4.6](05-DOWNLOAD.md)） |
+| `mergeMode` | string | 是 | 取值域与语义见 [03 §3.3](03-DATA.md)；不支持 → `invalid_merge_mode`（[05 §3.2](05-DOWNLOAD.md)）；**阶段 2 必须为 `single`**，阶段 3 起接受全部取值（与路径的关系见 [05 §4.6](05-DOWNLOAD.md)）。**扩展词表不同**（`direct` / `local_streamcopy`，描述"用什么方式取字节"）：归一在 [`internal/api/data.go`](../internal/api/data.go)，依据是**轨道数**而不是扩展的词——≥2 轨 → `av`、唯一字幕轨 → `subtitles`、其余 → `single`。不信扩展的词是因为它决定引擎走哪条路径，硬译会得到"轨道给了却被忽略"的静默错误 |
 | `streams` | array | 是 | 轨道选择（[05 §3.1](05-DOWNLOAD.md) 的「轨道选择」）；元素见下表。**阶段 2 恰好一个 `main` 轨道**；阶段 3 起按路径取值（[03 §2.1.1](03-DATA.md)、[05 §4.6](05-DOWNLOAD.md)） |
 | `qualityLabel` | string | 否 | 可读画质档位（[05 §3.1](05-DOWNLOAD.md) 的「画质档位」）→ `plans.quality_label`；无档位时为空字符串 |
 | `importToEagle` | bool | 否 | → `plans.import_to_eagle`；缺省 `false`（[05 §3.1](05-DOWNLOAD.md) 的默认 0） |
 | `deleteAfterImport` | bool | 否 | → `plans.delete_after_import`；缺省 `false`。`importToEagle = false` 或 Eagle 不可用时**必须**落库为 0（[05 §3.1](05-DOWNLOAD.md)、B-504） |
+
+**扩展实际发送的字段**（[07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan`）：`pageUrl` / `pageTitle` / `thumbnailUrl` / `outputName` / `outputContainer` / `mergeMode` / `route` / `importToEagle` / `deleteAfterImport` / `tabId` / `browserDownloadMode` / `streams[]` / `runtimeHeaders[]`。要点：
+
+- **来源地址有两套字段名**：扩展发 `pageUrl`，桌面端形态发 `sourceUrl`，两者同义（优先 `sourceUrl`）；标题同理（`sourceTitle` 优先于 `pageTitle`）；
+- `thumbnailUrl` / `route` / `tabId` / `browserDownloadMode` **不属于**本类型：封面不进 `plans`（[03 §2.1](03-DATA.md) 没有这一列）；`route` 与 `browserDownloadMode` 的判定归 §2.5 的模式逻辑（路线最终由 Service 按 `mediaKind = browser` 定）；`tabId` 是浏览器侧的一次性句柄，只用于把日志对上"哪一次点击"；
+- `runtimeHeaders[]` 是"每条流一组会话头"的数组形态，合并成每个计划一组（[05 §4.2](05-DOWNLOAD.md)）；
+- 请求体解析**容忍未知字段**，因此"扩展先行、文档随后跟进"不会互相阻塞（§2.3.2）。
 
 **`streams` 元素**
 
@@ -763,7 +828,7 @@ IdmEagleHook.exe <文件路径...>
 
 | # | 项 | 何时确认 |
 | --- | --- | --- |
-| ~~I1~~ | ~~每端点的请求/响应 schema~~ **已定**：阶段 2 端点的完整 schema 见 **§2.3.2**；其余端点按 §2.3 的「schema 落点」列在对应阶段回填；通用约定（响应外壳、时间、状态码）见 **§2.3.1** | 已解决（阶段 2 开工前） |
+| ~~I1~~ | ~~每端点的请求/响应 schema~~ **已定**：阶段 2 端点的完整 schema 见 **§2.3.2**；其余端点按 §2.3 的「schema 落点」列在对应阶段回填；通用约定（响应外壳、时间、状态码）见 **§2.3.1**。**已回填的还有 §2.5（`/api/mode`）与 §2.6（`/api/sites`）**；`POST /api/plan` 的两套字段名（扩展形态 / 文档形态）见 §2.3.2 与 §3.3.3 | 已解决（阶段 2 开工前） |
 | ~~I2~~ | ~~`PlanView` / `JobView` / `SettingsView` 字段~~ **已定**：三者与 `Paged<T>`、`CreatePlanRequest` 见 **§3.3** | 已解决（阶段 2 开工前） |
 | ~~I3~~ | ~~端口发现与备用端口的具体机制~~ **已定**：主端口 `47652`；被占用时回退临时端口；实际端口写入 `%LOCALAPPDATA%\LiudiDownloader\api-port.json`（内容含 `port` 与 `pid`，扩展按 `pid` 校验进程仍在再用）——权威定义见 [01 §2.1.1](01-ARCHITECTURE.md) 的 `S4`，本文不复制 | 已解决（阶段 1 提前） |
 | ~~I4~~ | ~~`/api/source` 的事件类型全集~~ **已定**：取值、含义与抑制语义见 **§2.3.2** 的 `/api/source` | 已解决（阶段 2 开工前） |

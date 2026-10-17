@@ -20,6 +20,12 @@ if (typeof EagleBridgeAuthLogic === 'undefined') {
 if (typeof eagleBridgeCandidate === 'undefined') {
     importScripts("/js/eagle-bridge.js");
 }
+if (typeof LiudiDebugCaptureLogic === 'undefined' || typeof LiudiDebugCaptureRuntime === 'undefined') {
+    // 开发者调试模式（默认关闭）：只有用户在设置页打开开关后才采集。
+    // 它是旁路，不参与正常抓取链路；logic 是纯函数（完整组装/裁剪），runtime
+    // 才注册 webRequest / tabs 监听器（见 js/debug-capture.js）。
+    importScripts("/js/debug-capture-logic.js", "/js/debug-capture.js");
+}
 
 // Service Worker 5分钟后会强制终止扩展
 // https://bugs.chromium.org/p/chromium/issues/detail?id=1271154
@@ -671,6 +677,11 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
         const visualContext = await getMediaVisualContext(data.tabId, data.frameId, data.url);
         if ((captureGenerationByTab.get(data.tabId) || 0) !== captureGeneration) return;
         data.requestHeaders = getRequestHeaders(data);
+        // 页面上下文兜底（见 pageRequestContext）：Chrome 对 media 请求常常
+        // 不给 requestHeaders，而桌面端下载时**必须**带齐浏览器发过的头。
+        if (!data.requestHeaders || Object.keys(data.requestHeaders).length === 0) {
+            data.requestHeaders = await pageRequestContext(webInfo, data.url);
+        }
         // 通用 `page` 解析器：复用同一标签、同一主机的第一方请求上下文。
         // 站点专用的会话请求筛选已按 07 §2 移出扩展包（阶段 3 的适配器）。
         if (data.mediaMeta?.resolver === "page") {
@@ -708,8 +719,15 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
             ? `frame-${Number.isInteger(data.frameId) ? data.frameId : 0}:${visualContext.groupKey}`
             : "";
         const trustedVisualContext = visualContext.visualMatch === "exact";
+        // 页面级封面/标题：即使这次请求没能与播放器一一对上（`visualMatch` 不是 exact），
+        // 页面自己的封面（声明封面 → `og:image`/JSON-LD）与标题（`og:title`）也属于这一页，
+        // 可以兜底，避免"抓到了候选却连封面都没有"（14 §5.5）。
+        const pageArtwork = typeof visualContext.pageArtwork === "string" ? visualContext.pageArtwork.slice(0, 4096) : "";
+        const pageTitle = typeof visualContext.pageTitle === "string" ? visualContext.pageTitle.trim().slice(0, 220) : "";
         if (trustedVisualContext && typeof visualContext.thumbnailUrl === "string") {
             info.thumbnailUrl = visualContext.thumbnailUrl.slice(0, 4096);
+        } else if (pageArtwork) {
+            info.thumbnailUrl = pageArtwork;
         }
         if (trustedVisualContext && visualGroupKey) info.groupKey = visualGroupKey;
         if (trustedVisualContext && Number.isFinite(Number(visualContext.duration)) && Number(visualContext.duration) > 0) info.duration = Number(visualContext.duration);
@@ -753,6 +771,22 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
                 info.size = Number(meta.estimatedSize);
             }
         }
+        // 固定字节区间的 CDN 地址（Instagram / Facebook：`bytestart` + `byteend`）抓到的只是
+        // **一段**视频，必须还原成完整文件地址再交给下载器；`efg` 里带着资产 ID、编码与轨道
+        // 类型，用来把同一资产的音/视频归到一组（旧版同款处理，14 §5.5）。
+        const mediaRequest = globalThis.EagleBridgeCandidateLogic?.normalizeMediaRequestUrl?.(data.url);
+        if (mediaRequest && mediaRequest.ranged) {
+            info.sourceUrl = data.url;
+            info.url = mediaRequest.url;
+            info.reconstructedRange = true;
+            const requestIdentity = mediaRequest.identity;
+            if (requestIdentity) {
+                if (!info.groupKey) info.groupKey = `asset:${requestIdentity.groupKey}`;
+                if (!info.role) info.role = requestIdentity.role;
+                if (requestIdentity.quality && !info.label) info.label = requestIdentity.quality;
+                info.separateAv = true;
+            }
+        }
         // 不存在扩展使用类型
         if (info.ext === undefined && info.type !== undefined) {
             info.ext = info.type.split("/")[1];
@@ -769,13 +803,28 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
         info.title = info.title || webInfo?.title || "NULL";
         info.favIconUrl = webInfo?.favIconUrl;
         info.webUrl = webInfo?.url;
-        // 无法归属到页面播放器的裸媒体请求：只作为技术资源分区处理（B-205）。
+        // 无法归属到页面播放器的裸媒体请求：默认只作为技术资源分区处理（B-205）。
         // 旧版此处先按站点域名（`douyin.com`）判断是否打标；站点判定已按 07 §2
         // 移出扩展包，这里只保留"是否绑定到播放器"这一站点无关的条件。
         // 阶段 3 由适配器补充站点条件。
-        info.unboundPageMedia = !data.mediaMeta
+        // 裸流的响应 MIME 不可信（B 站 PCDN 把音频轨也回成 `video/mp4`）：站点声明
+        // `capture.unboundStreamRoles` 时先按媒体地址匹配角色，命中即以声明为准，
+        // 未命中才回退 MIME 推断（[14 §5.6]）。
+        const declaredRole = siteUnboundStreamRole(webInfo?.url, info.url);
+        const unboundPageMedia = !data.mediaMeta
             && !trustedVisualContext
-            && /^(?:video|audio)\//i.test(String(info.type || ""));
+            && (Boolean(declaredRole) || /^(?:video|audio)\//i.test(String(info.type || "")));
+        // 站点声明 `capture.allowUnboundStream` 时（[14 §5.6]），这些裸请求就是本站
+        // **唯一**的媒体来源（B 站实测：`__playinfo__` 不再内联、DOM 只有 blob），
+        // 再按 B-205 隐藏等于永远零候选。补上最小可用的轨道身份——`role` 优先用
+        // 声明命中，其次按 MIME 推断；`groupKey` 把同标签页同站点的音/视频轨归到一组。
+        const unboundDeclared = unboundPageMedia && siteAllowsUnboundStream(webInfo?.url);
+        if (unboundDeclared) {
+            info.role = info.role || declaredRole || (/^audio\//i.test(String(info.type || "")) ? "audio" : "video");
+            info.groupKey = info.groupKey
+                || `network:${Number.isInteger(data.tabId) ? data.tabId : 0}:${siteHostOf(webInfo?.url)}`;
+        }
+        info.unboundPageMedia = unboundPageMedia && !unboundDeclared;
         await enrichManifestQualities(info);
         if ((captureGenerationByTab.get(data.tabId) || 0) !== captureGeneration) return;
         if (typeof eagleBridgeCandidate === "function") {
@@ -851,6 +900,8 @@ function save(tabId) {
  * **不得**让候选发现整体失效。
  */
 let siteAdaptersPromise = null;
+// 解析完成后的同步快照：`findMedia` 是同步路径，只能读这里，不能 await。
+let siteAdaptersCache = [];
 
 function loadSiteAdapters() {
     if (!siteAdaptersPromise) {
@@ -861,7 +912,9 @@ function loadSiteAdapters() {
             })
             .then(text => {
                 const parsed = JSON.parse(text);
-                return Array.isArray(parsed && parsed.adapters) ? parsed.adapters : [];
+                const adapters = Array.isArray(parsed && parsed.adapters) ? parsed.adapters : [];
+                siteAdaptersCache = adapters;
+                return adapters;
             })
             .catch(error => {
                 console.warn("[留底] 站点适配器声明不可用，退化为通用发现行为：", (error && error.message) || error);
@@ -871,8 +924,183 @@ function loadSiteAdapters() {
     return siteAdaptersPromise;
 }
 
+/** 页面地址的域名（组键用；解析失败退化成 `page`，绝不抛错）。 */
+function siteHostOf(pageUrl) {
+    try { return new URL(String(pageUrl || "")).hostname.slice(0, 120) || "page"; } catch (_error) { return "page"; }
+}
+
+/**
+ * 站点是否声明 `capture.allowUnboundStream`（[14 §5.6]）。
+ *
+ * 读的是 `loadSiteAdapters()` 的同步快照：适配器还没读好时**保守返回 false**
+ * （维持 B-205 的原行为），读好之后按声明放行。
+ */
+function siteAllowsUnboundStream(pageUrl) {
+    if (!siteAdaptersCache.length) return false;
+    const hostname = siteHostOf(pageUrl);
+    if (!hostname || hostname === "page") return false;
+    const match = globalThis.EagleBridgeCandidateLogic?.matchAdapter?.(siteAdaptersCache, hostname);
+    return match?.capture?.allowUnboundStream === true;
+}
+
+/**
+ * 裸流分轨：站点声明 `capture.unboundStreamRoles` 时按媒体地址匹配轨道角色
+ * （[14 §5.6]）。命中返回 `"video"` / `"audio"`，未命中或适配器还没读好返回空串。
+ *
+ * 之所以要覆盖 MIME 推断：部分 CDN 把音频轨也回成 `video/mp4`（B 站 PCDN 实测），
+ * 只按 MIME 会把音频当视频提交，产物因此 `output_no_video`。
+ */
+function siteUnboundStreamRole(pageUrl, mediaUrl) {
+    if (!siteAdaptersCache.length) return "";
+    const hostname = siteHostOf(pageUrl);
+    if (!hostname || hostname === "page") return "";
+    const logic = globalThis.EagleBridgeCandidateLogic;
+    const match = logic?.matchAdapter?.(siteAdaptersCache, hostname);
+    if (!match || typeof logic?.unboundStreamRoleOf !== "function") return "";
+    return String(logic.unboundStreamRoleOf(match, mediaUrl) || "");
+}
+
 // 启动时预热一次：内容脚本在页面一开始就会问，提前读好可以少等一轮。
 loadSiteAdapters();
+
+/**
+ * 页面内联数据只读采集（14 §5.5 / A-121）。
+ *
+ * 注入函数在主世界执行，**只做**"读声明指定的全局量 + 内联脚本里按标记做括号配平取
+ * JSON"，不 eval、不 new Function、不执行页面字符串、不调用页面函数；结果只做一次
+ * 结构化克隆后立刻回传，不在这里缓存（A-121 要求对象不得跨消息长期驻留）。
+ * 超过字节上限时**逐项**丢弃超限的那一项，绝不截断半个 JSON；全都超限才整体失败。
+ * 取不到就如实回报失败，由内容脚本降级。
+ */
+const PAGE_DATA_BYTE_LIMIT = 1 << 20;
+const PAGE_DATA_GLOBAL_LIMIT = 8;
+const PAGE_DATA_MARKER_LIMIT = 8;
+
+function readPageDataInMainWorld(globals, scriptMarkers, byteLimit) {
+    const clone = value => {
+        try { return JSON.parse(JSON.stringify(value)); } catch (_error) { return undefined; }
+    };
+    const readGlobal = name => {
+        try { return globalThis[name]; } catch (_error) { return undefined; }
+    };
+    // `window.__playinfo__ = {...}` 这类内联赋值：从标记之后找第一个 `{`，做括号配平。
+    const extractByMarker = marker => {
+        for (const script of document.querySelectorAll("script:not([src])")) {
+            const text = script.textContent || "";
+            const at = text.indexOf(marker);
+            if (at < 0) continue;
+            const start = text.indexOf("{", at + marker.length);
+            if (start < 0) continue;
+            let depth = 0;
+            let quote = "";
+            let escaped = false;
+            for (let index = start; index < text.length; index += 1) {
+                const char = text[index];
+                if (quote) {
+                    if (escaped) escaped = false;
+                    else if (char === "\\") escaped = true;
+                    else if (char === quote) quote = "";
+                    continue;
+                }
+                if (char === '"' || char === "'") { quote = char; continue; }
+                if (char === "{") depth += 1;
+                else if (char === "}") {
+                    depth -= 1;
+                    if (depth === 0) {
+                        try { return JSON.parse(text.slice(start, index + 1)); } catch (_error) { return undefined; }
+                    }
+                }
+            }
+        }
+        return undefined;
+    };
+    const data = {};
+    let found = false;
+    for (const name of globals) {
+        const key = String(name || "").trim();
+        if (!key || Object.prototype.hasOwnProperty.call(data, key)) continue;
+        const value = clone(readGlobal(key));
+        if (value === undefined) continue;
+        data[key] = value;
+        found = true;
+    }
+    for (const marker of scriptMarkers) {
+        const key = String(marker || "").trim();
+        if (!key) continue;
+        const value = clone(extractByMarker(key));
+        if (value === undefined) continue;
+        data[key] = value;
+        found = true;
+    }
+    if (!found) return { ok: false, reason: "not_found" };
+    let serialized = "";
+    try { serialized = JSON.stringify(data); } catch (_error) { return { ok: false, reason: "not_serializable" }; }
+    if (serialized.length > byteLimit) {
+        // 逐项判限额：超限的那一项丢掉，其余照常回传。整批判定会让一个巨大的
+        // global（B 站的 `__INITIAL_STATE__` 可达数 MB）把同批里可用的
+        // `__playinfo__` 一起拖没 —— 实测该站候选为零就是这条整批判定造成的。
+        // "绝不截断半个 JSON" 仍然成立：被丢的是整整一项，不是半截对象。
+        const kept = {};
+        for (const key of Object.keys(data)) {
+            let text = "";
+            try { text = JSON.stringify(data[key]); } catch (_error) { continue; }
+            if (text.length > byteLimit) continue;
+            kept[key] = data[key];
+        }
+        if (Object.keys(kept).length === 0) return { ok: false, reason: "too_large" };
+        return { ok: true, data: kept };
+    }
+    return { ok: true, data };
+}
+
+/**
+ * 采集结果的键归一化（[14 §5.5]）。
+ *
+ * `globals` 的名字原样保留；内联标记命中的结果按标记里**最后一个标识符**改名
+ * （`window.__playinfo__=` → `__playinfo__`），这样声明里的同一条点路径对两个
+ * 来源都成立。同名时 `globals` 的值优先，标记只补空缺。
+ */
+function normalizeDeclaredPageData(data, globals, scriptMarkers) {
+    const source = data && typeof data === "object" ? data : {};
+    const result = {};
+    for (const name of Array.isArray(globals) ? globals : []) {
+        const key = String(name || "").trim();
+        if (!key || Object.prototype.hasOwnProperty.call(result, key)) continue;
+        if (Object.prototype.hasOwnProperty.call(source, key)) result[key] = source[key];
+    }
+    const markerKey = globalThis.EagleBridgeCandidateLogic?.pageDataMarkerKey;
+    for (const marker of Array.isArray(scriptMarkers) ? scriptMarkers : []) {
+        const raw = String(marker === undefined || marker === null ? "" : marker);
+        if (!raw || !Object.prototype.hasOwnProperty.call(source, raw)) continue;
+        const key = typeof markerKey === "function" ? markerKey(raw) : "";
+        if (!key || Object.prototype.hasOwnProperty.call(result, key)) continue;
+        result[key] = source[raw];
+    }
+    return result;
+}
+
+async function collectDeclaredPageData(tabId, frameId, message) {
+    const globals = Array.isArray(message.globals) ? message.globals.slice(0, PAGE_DATA_GLOBAL_LIMIT) : [];
+    const scriptMarkers = Array.isArray(message.scriptMarkers) ? message.scriptMarkers.slice(0, PAGE_DATA_MARKER_LIMIT) : [];
+    if (!globals.length && !scriptMarkers.length) return { ok: false, reason: "empty_declaration" };
+    const target = { tabId };
+    if (Number.isInteger(frameId)) target.frameIds = [frameId];
+    try {
+        const results = await chrome.scripting.executeScript({
+            target,
+            world: "MAIN",
+            args: [globals, scriptMarkers, PAGE_DATA_BYTE_LIMIT],
+            func: readPageDataInMainWorld
+        });
+        const payload = results && results[0] ? results[0].result : null;
+        if (!payload || payload.ok !== true) {
+            return { ok: false, reason: (payload && payload.reason) || "no_result" };
+        }
+        return { ok: true, data: normalizeDeclaredPageData(payload.data, globals, scriptMarkers) };
+    } catch (error) {
+        return { ok: false, reason: String((error && error.message) || "injection_failed") };
+    }
+}
 
 /**
  * 监听 扩展 message 事件
@@ -886,8 +1114,10 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
     if (Message?.eagleBridge) { return false; }
     // Restoring session media is asynchronous. Keep the response channel
     // open until the authoritative snapshot exists so the popup does not
-    // paint an empty list on its first open.
-    if (Message.Message == "getAllData") {
+    // paint an empty list on its first open. 应答的是**原始快照** `cacheData`
+    // （没有 `{ok,data}` 外壳），弹窗那侧必须用 `send` 读取；通道名与弹窗
+    // 共用 `EagleBridgeUILogic.CANDIDATE_SNAPSHOT_MESSAGE` 一处定义。
+    if (Message.Message == globalThis.EagleBridgeUILogic.CANDIDATE_SNAPSHOT_MESSAGE) {
         globalThis.EagleBridgeCandidateLogic.waitForSnapshot(
             () => Boolean(G.initMediaComplete),
             () => cacheData
@@ -919,6 +1149,12 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
                 ? { ok: true, adapters }
                 : { ok: false, reason: "unavailable", adapters: [] });
         });
+        return true;
+    }
+    // 页面内联数据只读采集（14 §5.5）：内容脚本只知道"读哪些全局 / 哪种脚本标记"，
+    // 真正的取值在页面主世界做一次。与初始化缓存无关，同样放在那道门之前。
+    if (Message.Message == "collectPageData" && Number.isInteger(sender?.tab?.id)) {
+        collectDeclaredPageData(sender.tab.id, sender.frameId, Message).then(sendResponse);
         return true;
     }
     if (!G.initLocalComplete || !G.initSyncComplete) {
@@ -1292,6 +1528,49 @@ function getResponseHeadersValue(data) {
  * @param {Object} data 
  * @returns {Object|Boolean}
  */
+// pageRequestContext 按**浏览器的实际行为**补齐一次页面内媒体请求的请求头。
+//
+// Chrome 对 `<video>` 发起的 media 请求常常不在 `onSendHeaders` 里给
+// `requestHeaders`（实测新片场直链为空），扩展因此上报空的运行时头，
+// 桌面端下载时拿不到页面凭据，CDN 直接 403。这里只补浏览器**本来就会带**的头：
+//   - Referer：同站给完整页面地址，跨域只给 origin（strict-origin-when-cross-origin，
+//     浏览器的默认策略）；
+//   - Origin：跨域媒体请求会带；
+//   - User-Agent：浏览器自己的 UA；
+//   - Cookie：**只取媒体地址所在域**的 Cookie——浏览器不会把页面 Cookie 发给
+//     第三方 CDN，这里也不这么做。
+async function pageRequestContext(webInfo, mediaURL) {
+    const context = {};
+    try {
+        const media = new URL(mediaURL);
+        const page = webInfo?.url ? new URL(webInfo.url) : null;
+        if (page) {
+            if (media.origin === page.origin) {
+                context.referer = `${page.origin}${page.pathname}${page.search}`;
+            } else {
+                context.referer = `${page.origin}/`;
+                context.origin = page.origin;
+            }
+        }
+        if (typeof navigator !== "undefined" && navigator.userAgent) {
+            context["user-agent"] = navigator.userAgent;
+        }
+    } catch (_error) {
+        return context;
+    }
+    try {
+        if (chrome.cookies?.getAll) {
+            const cookies = await chrome.cookies.getAll({ url: mediaURL });
+            if (cookies.length) {
+                context.cookie = cookies.map(cookie => `${cookie.name}=${cookie.value}`).join("; ");
+            }
+        }
+    } catch (_error) {
+        // 没有 cookies 权限或 URL 不允许时静默跳过：补齐是尽力而为，不阻塞抓取。
+    }
+    return context;
+}
+
 function getRequestHeaders(data) {
     const allowedNames = new Set(["referer", "origin", "authorization", "cookie", "user-agent"]);
     const result = {};

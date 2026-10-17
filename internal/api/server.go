@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Ly233ly/download_video_new/internal/debug"
 	"github.com/Ly233ly/download_video_new/internal/platform"
 )
 
@@ -49,6 +50,17 @@ type Options struct {
 	// 0 表示使用编译常量 `MainPort`——生产路径**永远**走默认值。
 	MainPort int
 
+	// DebugCaptureDir 覆盖"开发者调试模式"的落盘目录，**仅供测试注入**。
+	//
+	// 为空时使用 platform.DebugCaptureDir()（%LOCALAPPDATA%\LiudiDownloader\debug）。
+	// 该目录只在用户显式打开扩展设置页的开关后才有写入；内容是扩展侧完整采集的
+	// 快照（含完整 URL / Cookie / 请求头值），落盘文件因此是**本地敏感文件**
+	// （[04 §2.7]、[12 §4.3] 的唯一显式例外；B-722 的单条上限仍由 Service 保证）。
+	//
+	// 与 MainPort 同理：生产路径永远走默认值。它注入的意义是让 `/api/debug/capture`
+	// 的落盘行为可以在 `t.TempDir()` 里被测到，而不污染用户数据目录（[12 §5]）。
+	DebugCaptureDir string
+
 	// Logger 允许注入 logger（[12 §4] 的字段约定由本包保证）。
 	// 为空时使用 `slog.Default()`——正常路径下由 internal/logging 在启动期装好。
 	Logger *slog.Logger
@@ -64,7 +76,10 @@ type Server struct {
 	origin   string
 	mainPort int
 	logger   *slog.Logger
-	handler  http.Handler
+	// debug 是开发者调试快照的落盘器（见 debug.go）。装配期创建一次，
+	// 不随 Start/Stop 变化：它只写文件、不依赖监听状态，也不进关闭预算。
+	debug   *debug.Store
+	handler http.Handler
 	// routeMethods 是"路径 → 该路径接受的方法集合"，由路由表构建一次
 	// （见 routes.go）。它服务两件事：日志用的路径白名单，以及 405 的
 	// `Allow` 头——两处都不该各自维护一份路由清单。
@@ -111,11 +126,25 @@ func New(opts Options) (*Server, error) {
 		mainPort = MainPort
 	}
 
+	// 调试采集目录：测试注入优先，否则按 platform 的布局取值。
+	// 取不到路径**不终止启动**——调试采集是可选的运维能力，它不可用不该让
+	// 桌面端起不来（与上面 Origin 覆盖值失败回退同一原则，[03 §2.4]）。
+	captureDir := strings.TrimSpace(opts.DebugCaptureDir)
+	if captureDir == "" {
+		if dir, err := platform.DebugCaptureDir(); err == nil {
+			captureDir = dir
+		} else {
+			logger.Warn("调试采集目录不可用，开发者调试模式将无法写入",
+				"component", "api", "event", "debug_capture_dir_failed", "code", CodeInternalError)
+		}
+	}
+
 	s := &Server{
 		service:  opts.Service,
 		origin:   resolveOrigin(opts.Service, origin, logger),
 		mainPort: mainPort,
 		logger:   logger,
+		debug:    debug.NewStore(captureDir),
 	}
 	s.handler = s.build()
 	return s, nil

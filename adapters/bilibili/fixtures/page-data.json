@@ -1,0 +1,144 @@
+{
+  "note": "pageData 脱敏夹具（[14 §5.5]、A-111）：结构逐字抄自匿名抓取的 https://www.bilibili.com/video/BV1GJ411x7h7 内联 JSON（核对时间见 README「最后核对」），只做三件事——地址换成 https://example.invalid/…、删掉 `deadline`/`upsig` 等签名参数与 `session` 取值、把标题/UP 主名换成示例文案。顶层键是扩展侧 collectPageData 采到的**包装对象**（键名＝声明的全局名，见 README「已知问题」第 1 条）。本文件对应实测形态：只有 `data.dash`，`data.durl` 在该页为 undefined（老页面兜底流另见 page-data-durl.json）。",
+  "pageUrl": "https://www.bilibili.com/video/BV1GJ411x7h7",
+  "declaredNames": ["__playinfo__", "__INITIAL_STATE__"],
+  "root": {
+    "__playinfo__": {
+      "code": 0,
+      "message": "OK",
+      "ttl": 1,
+      "data": {
+        "from": "local",
+        "quality": 32,
+        "format": "flv480",
+        "timelength": 213000,
+        "accept_quality": [112, 80, 64, 32, 16],
+        "accept_description": ["1080P 高码率", "1080P 高清", "720P 准高清", "480P 标清", "360P 流畅"],
+        "dash": {
+          "duration": 213,
+          "minBufferTime": 1.5,
+          "video": [
+            {
+              "id": 80,
+              "baseUrl": "https://example.invalid/dash/video-80.m4s",
+              "base_url": "https://example.invalid/dash/video-80.m4s",
+              "backupUrl": ["https://example.invalid/dash/video-80.bak.m4s"],
+              "backup_url": ["https://example.invalid/dash/video-80.bak.m4s"],
+              "bandwidth": 2322172,
+              "mimeType": "video/mp4",
+              "codecs": "avc1.640032",
+              "width": 1920,
+              "height": 1080,
+              "frameRate": "30",
+              "codecid": 7
+            },
+            {
+              "id": 64,
+              "base_url": "https://example.invalid/dash/video-64.m4s",
+              "bandwidth": 1153074,
+              "mimeType": "video/mp4",
+              "codecs": "avc1.640028",
+              "width": 1280,
+              "height": 720,
+              "frameRate": "30",
+              "codecid": 7
+            },
+            {
+              "id": 32,
+              "backupUrl": ["https://example.invalid/dash/video-32.bak.m4s"],
+              "bandwidth": 576682,
+              "mimeType": "video/mp4",
+              "codecs": "hev1.1.6.L120.90",
+              "width": 852,
+              "height": 480,
+              "frameRate": "30",
+              "codecid": 12
+            }
+          ],
+          "audio": [
+            {
+              "id": 30280,
+              "baseUrl": "https://example.invalid/dash/audio-30280.m4s",
+              "base_url": "https://example.invalid/dash/audio-30280.m4s",
+              "backupUrl": ["https://example.invalid/dash/audio-30280.bak.m4s"],
+              "backup_url": ["https://example.invalid/dash/audio-30280.bak.m4s"],
+              "bandwidth": 192000,
+              "mimeType": "audio/mp4",
+              "codecs": "mp4a.40.2"
+            },
+            {
+              "id": 30216,
+              "base_url": "https://example.invalid/dash/audio-30216.m4s",
+              "bandwidth": 66000,
+              "mimeType": "audio/mp4",
+              "codecs": "mp4a.40.5"
+            }
+          ],
+          "dolby": { "type": 0, "audio": null },
+          "flac": null
+        }
+      },
+      "session": "REDACTED"
+    },
+    "__INITIAL_STATE__": {
+      "aid": 80433022,
+      "bvid": "BV1GJ411x7h7",
+      "cid": 137649199,
+      "videoData": {
+        "bvid": "BV1GJ411x7h7",
+        "aid": 80433022,
+        "cid": 137649199,
+        "title": "【示例】脱敏后的视频标题",
+        "pic": "https://example.invalid/archive/cover.jpg",
+        "duration": 213,
+        "owner": { "mid": 0, "name": "示例UP主", "face": "https://example.invalid/archive/face.jpg" },
+        "pages": [
+          { "cid": 137649199, "page": 1, "part": "示例分P标题", "duration": 213 }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "title": "【示例】脱敏后的视频标题",
+    "cover": "https://example.invalid/archive/cover.jpg",
+    "groupKey": "BV1GJ411x7h7",
+    "separateAv": true,
+    "candidates": [
+      {
+        "role": "video",
+        "label": "1080P",
+        "extraExt": "m4s",
+        "streamId": "BV1GJ411x7h7:video:80",
+        "url": "https://example.invalid/dash/video-80.m4s"
+      },
+      {
+        "role": "video",
+        "label": "720P",
+        "extraExt": "m4s",
+        "streamId": "BV1GJ411x7h7:video:64",
+        "url": "https://example.invalid/dash/video-64.m4s"
+      },
+      {
+        "role": "video",
+        "label": "480P",
+        "extraExt": "m4s",
+        "streamId": "BV1GJ411x7h7:video:32",
+        "url": "https://example.invalid/dash/video-32.bak.m4s"
+      },
+      {
+        "role": "audio",
+        "label": "192K",
+        "extraExt": "m4s",
+        "streamId": "BV1GJ411x7h7:audio:30280",
+        "url": "https://example.invalid/dash/audio-30280.m4s"
+      },
+      {
+        "role": "audio",
+        "label": "64K",
+        "extraExt": "m4s",
+        "streamId": "BV1GJ411x7h7:audio:30216",
+        "url": "https://example.invalid/dash/audio-30216.m4s"
+      }
+    ]
+  }
+}

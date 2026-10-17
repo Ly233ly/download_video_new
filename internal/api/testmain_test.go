@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -63,9 +64,22 @@ func TestMain(m *testing.M) {
 // 测试要验证的是"错误被原样转发成什么格式"，而不是"业务规则对不对"。
 type stubService struct {
 	// settingValue / settingErr 承载 `settings.extension_origin` 的读取
-	// （[04 §2.2] 的开发调试覆盖值）。本包只读这一个键，因此替身只实现读取。
+	// （[04 §2.2] 的开发调试覆盖值）。
 	settingValue string
 	settingErr   error
+
+	// settings 让用例**按键**给值。
+	//
+	// 必须存在的原因：`New` 在装配期会读 `settings.extension_origin` 并把返回值
+	// 当作 Origin 白名单覆盖（server.go:116 的 resolveOrigin）。若某个用例为了测
+	// 别的键而写 `settingValue`，它同时会把 Origin 白名单改掉，之后所有请求都成
+	// 403 —— 那是测试替身的耦合，不是被测代码的行为。
+	settings map[string]string
+
+	// setSettingIntErr / settingsErr 让 `/api/mode` 的两条失败路径可测：
+	// 写入失败与读取失败（数据库不可用等）。
+	setSettingIntErr error
+	settingsErr      error
 
 	healthErr    error
 	healthView   service.HealthView
@@ -75,18 +89,87 @@ type stubService struct {
 	plansListErr error
 	createErr    error
 	removeErr    error
+
+	// 浏览器中转（P6，[04 §2.5]）的预置返回：本包只验证"请求被正确解析、
+	// 结果被正确序列化、错误被正确转发"，会话/上限/校验的规则由
+	// internal/service 的测试覆盖。
+	uploadBeginView  service.UploadSessionView
+	uploadBeginErr   error
+	uploadChunkView  service.UploadChunkView
+	uploadChunkErr   error
+	uploadFinishView service.UploadFinishView
+	uploadFinishErr  error
 }
 
 // Setting 复刻 `*service.Service` 的读取语义（[03 §2.4]）：
 // 键不存在或值不是字符串时返回 fallback，且**不报错**。
-func (s *stubService) Setting(_ context.Context, _ string, fallback string) (string, error) {
+//
+// 查找顺序：按键的 settings → settingValue（历史用例的"任意键都答这个值"）→ fallback。
+func (s *stubService) Setting(_ context.Context, key string, fallback string) (string, error) {
 	if s.settingErr != nil {
 		return fallback, s.settingErr
+	}
+	if value, ok := s.settings[key]; ok && value != "" {
+		return value, nil
 	}
 	if s.settingValue == "" {
 		return fallback, nil
 	}
 	return s.settingValue, nil
+}
+
+// SetSettingInt 复刻写入语义：真实 Service 用 `json.Marshal(int)` 落成**裸数字**
+// （service.go 的 SetSettingInt），所以这里存的也是不带引号的文本 ——
+// 用例断言 `"1"` 时比较的正是"裸数字 1"，而带引号的 `"1"` 是必须避免的形态。
+//
+// **不**写 settingValue：那个字段同时扮演 origin 覆盖值，写它会改动白名单。
+func (s *stubService) SetSettingInt(_ context.Context, key string, value int) error {
+	if s.setSettingIntErr != nil {
+		return s.setSettingIntErr
+	}
+	if s.settings == nil {
+		s.settings = map[string]string{}
+	}
+	s.settings[key] = strconv.Itoa(value)
+	return nil
+}
+
+// Settings 复刻视图读取：本包只用到 `browserDownloadMode`（mode.go 的读路径）。
+//
+// 它读的是**同键在库里的字面量**，再交给 `stubDecodeBool` 还原 —— 这样
+// "写入后能读回"才真的走了一遍读写往返，而不是测试自己记了个布尔。
+func (s *stubService) Settings(context.Context) (service.SettingsView, error) {
+	if s.settingsErr != nil {
+		return service.SettingsView{}, s.settingsErr
+	}
+	return service.SettingsView{BrowserDownloadMode: stubDecodeBool(s.modeSetting())}, nil
+}
+
+// stubDecodeBool 复刻 `service.decodeBoolSetting` 认可的形态（裸 `1`/`0`、
+// `true`/`false`、以及带引号的历史脏值）。真实解码器的形态表由 internal/service
+// 的测试覆盖，这里只保证 handler 用对了入口。
+func stubDecodeBool(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	if parsed, err := strconv.ParseBool(trimmed); err == nil {
+		return parsed
+	}
+	var quoted string
+	if err := json.Unmarshal([]byte(trimmed), &quoted); err != nil {
+		return false
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(quoted))
+	return err == nil && parsed
+}
+
+// modeSetting 返回替身里 `browser_download_mode` 的当前值（未写过时为空串）。
+func (s *stubService) modeSetting() string {
+	if s.settings == nil {
+		return ""
+	}
+	return s.settings["browser_download_mode"]
 }
 
 func (s *stubService) Health(context.Context) (service.HealthView, error) {
@@ -133,6 +216,31 @@ func (s *stubService) PlanRetry(context.Context, string) (service.PlanView, erro
 
 func (s *stubService) PlanRemove(context.Context, string) error {
 	return s.removeErr
+}
+
+// 浏览器中转（P6，[04 §2.5]）：三个方法只回放预置结果。
+//
+// 它们存在是为了满足 [serviceAPI]——本包的 handler 必须能被单独测试，
+// 不能因为"Service 还没接线"而只能跑整体测试。
+func (s *stubService) UploadBegin(context.Context, service.UploadBeginRequest) (service.UploadSessionView, error) {
+	if s.uploadBeginErr != nil {
+		return service.UploadSessionView{}, s.uploadBeginErr
+	}
+	return s.uploadBeginView, nil
+}
+
+func (s *stubService) UploadChunk(context.Context, service.UploadChunkRequest) (service.UploadChunkView, error) {
+	if s.uploadChunkErr != nil {
+		return service.UploadChunkView{}, s.uploadChunkErr
+	}
+	return s.uploadChunkView, nil
+}
+
+func (s *stubService) UploadFinish(context.Context, service.UploadFinishRequest) (service.UploadFinishView, error) {
+	if s.uploadFinishErr != nil {
+		return service.UploadFinishView{}, s.uploadFinishErr
+	}
+	return s.uploadFinishView, nil
 }
 
 // codedError 复刻"方法形态"的错误（`Code()` / `Message()`）。

@@ -105,6 +105,27 @@ func (d *Downloader) cleanupAfterFailure(req Request, dirs workDirs, cause error
 	}
 }
 
+// cleanupAfterSuccess 回收成功交付后的临时目录（[05 §11]）。
+//
+// 交付完成后三条路径都不再有中间产物需要留着：P1 的 `direct.bin` 已经
+// rename 交付、P2 的合并片只在本次执行里有效、P3 的各轨文件与 P6 的上传
+// 文件都已在交付时用完。留着它们只会在下一次计划时占满磁盘。
+//
+// **不区分目录"是不是本次创建的"**：目录里的内容在成功交付之后都已经
+// 没有归属方——上次失败留下的分片（P1 续传）也已被本次成功证明不再需要。
+// 同一 planID 在 [Downloader.Run] 里已串行化，这里不会与并发写者交错。
+func (d *Downloader) cleanupAfterSuccess(req Request, dirs workDirs) {
+	if dirs.planDir == "" {
+		return
+	}
+	if err := os.RemoveAll(dirs.planDir); err != nil {
+		// 清理失败不影响交付结果（[05 §11] 没有把它算作任务失败）。
+		slog.Warn("清理临时目录失败",
+			"component", "download", "event", "temp_cleanup_failed",
+			"plan_id", req.PlanID, "err", err)
+	}
+}
+
 // isDiskFull 判断错误是否为"磁盘满"。
 //
 // 只认 `ENOSPC` 这个具体错误：磁盘满必须映射到独立的 `disk_full` 码

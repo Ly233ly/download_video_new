@@ -1,0 +1,65 @@
+{
+  "note": "页面地址 → 短码的离线用例（[14 §8]、A-112）。`url` 是扩展看到的页面地址或 `identity.domSignals` 收集到的信号值，`id` 是 `identity.urlRules` 的解析结果（空串＝取不到 ID）。canonical 规则见 `identity.canonical`＝https://www.instagram.com/p/{id}/。**未核对**：2026-10-08 匿名抓取 Instagram 帖子页只拿到登录墙/JS 外壳（页面里没有 og 标签），所以这些是地址形态用例，不是页面结构核对。全部离线，不访问站点。",
+  "cases": [
+    {
+      "url": "https://www.instagram.com/p/CqLM8bIrQzN/",
+      "id": "CqLM8bIrQzN",
+      "why": "主形态：`/p/<短码>/`；canonical 解析为 https://www.instagram.com/p/CqLM8bIrQzN/"
+    },
+    {
+      "url": "https://www.instagram.com/p/CqLM8bIrQzN/embed/captioned/",
+      "id": "CqLM8bIrQzN",
+      "why": "内嵌帧形态（2026-10-08 实测该地址返回 200，但内容与帖子页一样是登录墙）；path 规则只要求前导命中，`/embed/…` 不影响取码"
+    },
+    {
+      "url": "https://www.instagram.com/reel/ABC123xyz/",
+      "id": "ABC123xyz",
+      "why": "Reels 单条：`/reel/<短码>/`"
+    },
+    {
+      "url": "https://www.instagram.com/reels/ABC123xyz/",
+      "id": "ABC123xyz",
+      "why": "`/reels/<短码>/` 复数形态（站内跳转会出现）"
+    },
+    {
+      "url": "https://www.instagram.com/tv/ABC123xyz/",
+      "id": "ABC123xyz",
+      "why": "IGTV 遗留形态 `/tv/<短码>/`"
+    },
+    {
+      "url": "https://www.instagram.com/p/a-B_c1d2E/",
+      "id": "a-B_c1d2E",
+      "why": "短码字符集：`[A-Za-z0-9_-]`（含连字符与下划线）"
+    },
+    {
+      "url": "https://www.instagram.com/p/CqLM8bIrQzN/?utm_source=ig_web_copy_link&igsh=example",
+      "id": "CqLM8bIrQzN",
+      "why": "带分享埋点参数"
+    },
+    {
+      "url": "https://www.instagram.com/p/CqLM8bIrQzN/?__a=1&__d=dis",
+      "id": "CqLM8bIrQzN",
+      "why": "带旧的私有 API 参数（站内脚本仍会拼）"
+    },
+    {
+      "url": "https://www.instagram.com/stories/nasa/1234567890/",
+      "id": "",
+      "why": "负例：快照（stories）不是帖子，页面地址取不到短码；这类媒体由 webRequest 层的直链候选兜底"
+    },
+    {
+      "url": "https://www.instagram.com/nasa/",
+      "id": "",
+      "why": "负例：个人主页"
+    },
+    {
+      "url": "https://www.instagram.com/explore/tags/video/",
+      "id": "",
+      "why": "负例：话题页"
+    },
+    {
+      "url": "https://www.instagram.com/",
+      "id": "",
+      "why": "负例：首页（未登录时跳登录页）"
+    }
+  ]
+}

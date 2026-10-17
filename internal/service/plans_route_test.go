@@ -451,7 +451,7 @@ func TestToEngineTracks_NeedsTwoAddresses(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := toEngineTracks(DownloadRequest{StreamPlan: tc.tracks})
+			got := toEngineTracks(DownloadRequest{StreamPlan: tc.tracks}, `C:\temp`)
 			if len(got) != tc.want {
 				t.Fatalf("轨数 = %d，期望 %d", len(got), tc.want)
 			}

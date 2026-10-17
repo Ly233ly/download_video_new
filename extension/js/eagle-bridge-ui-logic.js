@@ -13,6 +13,88 @@
     // 取值域严格取自 03 §3.1（`plans.status` 只有 5 个值）与终态判定表。
     const ACTIVE_TASK_STATUSES = new Set(["queued", "running"]);
     const TERMINAL_TASK_STATUSES = new Set(["completed", "failed", "canceled"]);
+    // 候选权威快照的读取通道（07 §4「弹窗读取权威快照之前」必须冲洗）。
+    // `js/background.js` 的传统消息监听器对 `getAllData` 应答的是**原始**
+    // `cacheData`（`{ "<tabId>": [候选…] }`），**不是** `{ ok, data }` 外壳——
+    // 后者是 `eagleBridge` 通道（`js/eagle-bridge.js`）的形状。两侧共用这一个
+    // 名字：名字对不上或走错通道，弹窗就会一直显示「已捕获 0 个内容」而连接状态
+    // 却完全正常（阶段 3 收尾实测的真缺陷，见 tests/js/test_candidate_snapshot_channel.js）。
+    const CANDIDATE_SNAPSHOT_MESSAGE = "getAllData";
+
+    // 只描述请求本身：不带 tabId，由 background.js 自行解析"当前标签"，
+    // 与 [07 §4]「弹窗打开并发 6 个请求」的现有节奏一致。
+    function candidateSnapshotRequest() {
+        return { Message: CANDIDATE_SNAPSHOT_MESSAGE };
+    }
+
+    // 从**原始快照**里取指定标签的候选；`{ok,data}` 外壳、`{init:true}`、
+    // 非数组一律回空数组（宁可显示"暂未发现媒体"，也不要把外壳当候选渲染）。
+    function candidateItemsFromSnapshot(snapshot, tabId) {
+        if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return [];
+        const items = snapshot[String(tabId ?? "")];
+        return Array.isArray(items) ? items : [];
+    }
+
+    // 详情面板的**按需预览帧**通道（07 §6.2 `P-107` 的单张例外）。
+    // `js/background.js` 对 `getMediaPreviews` 应答的是**普通对象**
+    // `{ "<groupKey>": "data:image/jpeg;base64,…" }`——**没有** `{ ok, data }` 外壳
+    // （那是 `eagleBridge` 通道的形状），所以弹窗必须用 `send()` 读它，而不是 `ask()`。
+    // 后台侧缓存上限 48 条、按 updatedAt 淘汰（`js/background.js:146-174`）。
+    const MEDIA_PREVIEWS_MESSAGE = "getMediaPreviews";
+
+    // 指定标签取帧；拿不到正整数就不带 `tabId`，由 background.js 回落到"当前标签"
+    // （与 `candidateSnapshotRequest()` 同一种"只描述请求本身"的取舍）。
+    function mediaPreviewsRequest(tabId) {
+        const id = Number(tabId);
+        return Number.isInteger(id) && id > 0
+            ? { Message: MEDIA_PREVIEWS_MESSAGE, tabId: id }
+            : { Message: MEDIA_PREVIEWS_MESSAGE };
+    }
+
+    // 与写帧侧的 `safeFrameDataUrl`
+    // （`js/eagle-bridge-candidate-logic.js:9-25`）**同一条判据**：只有长度受限的
+    // 图片 data URL 才允许进详情面板。弹窗不加载 candidate-logic（popup.html 只加载
+    // virtual-list / ui-logic / ui），故在此镜像该规则，避免把任意二进制塞进 `<img>`。
+    const FRAME_DATA_URL = /^data:image\/(?:jpeg|png|webp);base64,[a-z0-9+/=]+$/i;
+    const MAX_FRAME_DATA_URL_LENGTH = 300000;
+
+    // 从预览帧应答里取一张可用的帧；非图片、超长、空白一律回空串（回空串＝保持占位块）。
+    function previewFrameUrl(value) {
+        const frame = String(value ?? "");
+        if (!frame || frame.length > MAX_FRAME_DATA_URL_LENGTH) return "";
+        return FRAME_DATA_URL.test(frame) ? frame : "";
+    }
+
+    /**
+     * **列表行**的缩略图 URL（07 §6.2 `P-107`）。
+     *
+     * 只接受 http(s) 图片 URL：`data:`（旧版常驻内存的 base64 帧）、`blob:`、空白
+     * 一律回**空串**，由 `js/virtual-list.js:270-302` 回落到 `placeholderUrl` 占位图
+     * ——既不发起空 URL 请求，也不把 base64 塞回列表。
+     */
+    function rowThumbUrl(group) {
+        const url = String(group?.thumbnailUrl || "").trim();
+        return /^https?:\/\//i.test(url) ? url : "";
+    }
+
+    /**
+     * **详情面板**（单张、按需）的封面来源决策。
+     *
+     * 取值域：
+     *   - `{ kind: "url", url }`      候选自带 http(s) 封面 → 直接 `<img src=url>`；
+     *   - `{ kind: "preview", key }`  没有 http 封面但有 `groupKey` → 先画占位块，
+     *     再按需取一次 `getMediaPreviews`，命中后换成那一张 `data:` 帧；
+     *   - `{ kind: "placeholder" }`   两者都没有 → 保持占位块。
+     *
+     * 非 http 的封面（`data:` 旧帧、`blob:`）**不走** `url`：详情面板只认浏览器可缓存
+     * 的图片 URL，帧一律从预览通道按 `groupKey` 取，这样"无封面"永远画不出坏图框。
+     */
+    function inspectorThumbPlan(group) {
+        const url = safeUrl(group?.thumbnailUrl);
+        if (/^https?:\/\//i.test(url)) return { kind: "url", url };
+        const key = cleanText(group?.groupKey, 220);
+        return key ? { kind: "preview", key } : { kind: "placeholder" };
+    }
 
     function number(value) {
         const parsed = Number(value);
@@ -197,6 +279,14 @@
     function streamIdentity(candidate) {
         if (candidate.groupKey && candidate.streamId) {
             return `${candidate.role || candidate.kind}:stream:${candidate.groupKey}:${candidate.streamId}`.slice(0, 900);
+        }
+        // 组内裸流跨 CDN 换源：同一组里 pathname 相同即同一文件的不同 CDN 地址
+        // （裸流没有页面流 ID 可用；B 站 PCDN 与主 CDN 的同一轨 pathname 相同、
+        // host 不同）。不合并的话候选组里会出现两条 audio/video，tracks 校验
+        // 过不去，用户看到的是一堆重复候选。
+        if (candidate.groupKey) {
+            const groupPath = stableMediaPath(candidate);
+            if (groupPath) return `${candidate.role || candidate.kind}:path:${groupPath}`.slice(0, 900);
         }
         const alias = mediaAliasIdentity(candidate);
         if (alias) return alias.replace(/:size:\d+:/, ":path:");
@@ -499,8 +589,24 @@
         // legitimately contain several independent videos. Hide only groups
         // that are structurally known to contain transport fragments.
         const technicalReason = group => group?.segmentOnly ? "segment" : "";
-        const hidden = group => Boolean(technicalReason(group));
-        const hiddenSegmentCount = showSegments ? 0 : all.filter(hidden).length;
+        // 页面解析候选只是"交给桌面端重试"的兜底：它的 URL 是页面地址本身，
+        // 不是媒体流。同一个标签页已经捕获到真实媒体（视频/清单/普通文件）时，
+        // 它不该再占一张候选卡片——新片场实测点它会拿到 HTML（403），
+        // 用户看到的多余候选里就有它。诊断视图（showSegments）仍保留它。
+        // 只有音频不算"真实媒体"：背景音乐不能替代视频，页面解析仍可能是
+        // 拿到视频的唯一途径。
+        const realMedia = group => group.videos.length > 0
+            || group.manifests.length > 0
+            || group.attachments.some(item => item.kind === "file");
+        const hasRealMedia = all.some(realMedia);
+        const resolverOnly = group => group.items.length > 0
+            && group.items.every(item => item.kind === "resolver");
+        const redundantResolver = group => hasRealMedia && resolverOnly(group);
+        const hidden = group => Boolean(technicalReason(group))
+            || (!showSegments && redundantResolver(group));
+        // `hiddenSegmentCount` 只数传输碎片（原有语义）；被收敛的页面解析
+        // 占位单独计数，界面提示时两者含义不同。
+        const hiddenSegmentCount = showSegments ? 0 : all.filter(group => Boolean(technicalReason(group))).length;
         return {
             visible: showSegments
                 ? all.map(group => {
@@ -510,7 +616,8 @@
                         : group;
                 })
                 : all.filter(group => !hidden(group)),
-            hiddenSegmentCount
+            hiddenSegmentCount,
+            hiddenResolverCount: showSegments ? 0 : all.filter(redundantResolver).length
         };
     }
 
@@ -518,7 +625,19 @@
         const all = Array.isArray(groups) ? groups : [];
         const previous = cleanText(previousId, 500);
         if (previous && all.some(group => group?.id === previous)) return previous;
-        return cleanText(all.at(-1)?.id, 500);
+        // A group that only carries page-resolution placeholders is not a
+        // download target by itself: the desktop would receive the page URL
+        // where a media URL is expected (the new-site experiment got an HTML
+        // page back, HTTP 403). Prefer the newest group that actually carries
+        // a direct stream, a manifest, or a plain downloadable file (MP4
+        // served as application/octet-stream lands in attachments); a
+        // resolver-only page stays selectable from the list, it just must not
+        // win the default selection.
+        const playable = all.filter(group => group.videos.length
+            || group.audios.length
+            || group.manifests.length
+            || group.attachments.some(item => item.kind === "file"));
+        return cleanText((playable.length ? playable : all).at(-1)?.id, 500);
     }
 
     function createDefaultSelection(group, previous = null) {
@@ -536,7 +655,19 @@
             if (kept.videoId || kept.audioId || kept.directId || kept.manifestId) return kept;
         }
         if (group.resolvers.length) {
-            return { mode: "resolver", directId: group.resolvers[0].id, videoId: "", audioId: "", manifestId: "", quality: group.availableQualities[0] || "", subtitleIds: [] };
+            // Page resolution is a "retry on desktop" placeholder whose URL is
+            // the page address itself, not a media stream. When the same group
+            // already carries real media (a stream, a manifest, or a plain
+            // downloadable file), downloading that is the safer default;
+            // otherwise the plan would hand the page URL to the desktop where
+            // a media URL is expected.
+            const hasRealMedia = group.videos.length
+                || group.audios.length
+                || group.manifests.length
+                || group.attachments.some(item => item.kind === "file");
+            if (!hasRealMedia) {
+                return { mode: "resolver", directId: group.resolvers[0].id, videoId: "", audioId: "", manifestId: "", quality: group.availableQualities[0] || "", subtitleIds: [] };
+            }
         }
         if (group.videos.length || group.audios.length) {
             const standaloneVideo = group.videos.find(item => !item.explicitRole);
@@ -990,6 +1121,14 @@
         MANIFEST_EXTENSIONS,
         ACTIVE_TASK_STATUSES,
         TERMINAL_TASK_STATUSES,
+        CANDIDATE_SNAPSHOT_MESSAGE,
+        candidateSnapshotRequest,
+        candidateItemsFromSnapshot,
+        MEDIA_PREVIEWS_MESSAGE,
+        mediaPreviewsRequest,
+        previewFrameUrl,
+        rowThumbUrl,
+        inspectorThumbPlan,
         kindCode,
         isManifest,
         normalizeCandidate,

@@ -20,6 +20,14 @@ type workDirs struct {
 	planDir   string // `临时\<plan_id>\`
 	outputDir string // `已完成\`
 	staging   string // 本次的临时产物
+
+	// subtitle 是本次运行**已经下好、等待随主文件一起交付**的旁挂字幕
+	// （[05 §4.3]，包内使用）。
+	//
+	// 挂在目录上而不是请求上：请求是按值传的，而字幕要在"解析出文本轨"的地方
+	// 产生、"主文件交付之后"才用得上——两者常常不在同一个函数里
+	// （P4 → P3/P2 的复用就是这种情况）。
+	subtitle *subtitleArtifact
 }
 
 // resolveDirs 校验并规范化请求里的目录。

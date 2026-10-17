@@ -1,0 +1,15 @@
+{
+  "note": "页面地址/信号 → 视频 ID。全部为公开页面地址，不含 Cookie、签名或账号信息（A-111）。来源：2026-10-17 调试采集（debug/capture-20261017.jsonl）记录的浏览路径。",
+  "cases": [
+    { "why": "内容页", "pageUrl": "https://www.xinpianchang.com/a13825133", "signals": [], "id": "13825133" },
+    { "why": "尾斜杠", "pageUrl": "https://www.xinpianchang.com/a13825133/", "signals": [], "id": "13825133" },
+    { "why": "带查询串", "pageUrl": "https://www.xinpianchang.com/a13825133?from=xpc", "signals": [], "id": "13825133" },
+    { "why": "带锚点", "pageUrl": "https://www.xinpianchang.com/a13825133#comments", "signals": [], "id": "13825133" },
+    { "why": "编辑器子域", "pageUrl": "https://edu.xinpianchang.com/a13825133", "signals": [], "id": "13825133" },
+    { "why": "首页不取 ID", "pageUrl": "https://www.xinpianchang.com/recommend", "signals": [], "id": "" },
+    { "why": "数字太短不像内容 ID", "pageUrl": "https://www.xinpianchang.com/a123", "signals": [], "id": "" },
+    { "why": "非 a 前缀路径", "pageUrl": "https://www.xinpianchang.com/video/13825133", "signals": [], "id": "" },
+    { "why": "信号里的完整地址", "pageUrl": "https://www.xinpianchang.com/", "signals": ["https://www.xinpianchang.com/a13825133"], "id": "13825133" },
+    { "why": "裸文本没有 /a 前缀", "pageUrl": "https://www.xinpianchang.com/", "signals": ["a13825133"], "id": "" }
+  ]
+}

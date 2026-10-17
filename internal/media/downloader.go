@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -104,6 +106,14 @@ type Request struct {
 	// 此时 [Request.URL] 允许为空——地址在每条轨上。
 	Tracks []Track
 
+	// BrowserMode 表示这是 [05 §4.4] 的 P6 浏览器中转：字节由扩展分片上传、
+	// 已经落在每条轨的 [Track.LocalPath]，本包**不发出任何网络请求**，
+	// 只做合并（与 P3 共用）、FFprobe 校验与原子交付。
+	//
+	// 它必须排在 [Downloader.dispatch] 的判定最前面：P6 的单轨计划
+	// 只有一条 [Track]（main），走普通分支会去找 [Request.URL] 下载。
+	BrowserMode bool
+
 	// QualityLabel 是创建计划时声明的画质档位（[03 §2.1] 的 `quality_label`）。
 	//
 	// 清单里选流**只看它**（[05 §5.3]："选择依据只来自创建入参"）；
@@ -115,6 +125,13 @@ type Request struct {
 	// 只有 P3 取单条轨时用得上：那时地址是另一条路径的**产物**，
 	// 不是在替调用方的提示做验证，所以不该在轨道上再触发一次改路。
 	sniffDisabled bool
+
+	// Subtitles 表示这次要**顺带下一条旁挂字幕**（[05 §4.3]）。
+	//
+	// 由调用方从 `merge_mode = subtitles` 派生（[03 §3.3]）：本包不认识
+	// "字幕模式"这个概念，它只认"要不要去找文本轨"这一个布尔量。
+	// 来源只有清单内的文本轨与 P4 的解析结果——创建入参里没有任何字幕地址。
+	Subtitles bool
 }
 
 // Track 是 P3 的一条分离轨道。
@@ -125,6 +142,10 @@ type Track struct {
 	URL        string
 	Headers    http.Header
 	TotalBytes int64 // 0 = 未声明字节数（[04 §3.3.3] 的 bytes 可省略）
+
+	// LocalPath 是 P6 已经落盘的轨道文件（[05 §4.4]，见 [UploadTrackPath]）。
+	// 只在 [Request.BrowserMode] 下使用；非空时本包不下载这条轨。
+	LocalPath string
 }
 
 // kind 返回本次执行的路径提示；零值按 direct 处理（见 [Request.Kind]）。
@@ -172,6 +193,13 @@ type Result struct {
 	FinalPath string
 	Bytes     int64
 	Probe     ProbeInfo // FFprobe 实测：容器、时长、各流编码与分辨率
+
+	// Subtitles 是这次**一并交付**的旁挂字幕（[05 §4.3]），按选择顺序排列。
+	//
+	// 为空有两种情况，调用方不必区分：没开字幕模式，或这个来源根本没有文本轨。
+	// 它在 [Result] 里而不在计划表里：交付的基名由主文件的最终名字派生，
+	// 是**本次执行**的产物（[03 §2.1] 的表结构不为字幕改）。
+	Subtitles []Subtitle
 }
 
 // PageHints 是站点适配器给页面解析（P4，[05 §4.2]）的两点提示。
@@ -375,11 +403,16 @@ func (d *Downloader) Run(ctx context.Context, req Request, onProgress func(Progr
 		return Result{}, d.fail(req, CodeDownloadFailed, fmt.Errorf("创建任务临时目录失败: %w", mkErr))
 	}
 
-	// "失败时删什么"集中在一处判定，比在每个返回点各写一遍更难漏。
+	// "结束后回收自己造出来的临时目录"（[05 §11]）分两半：失败时按
+	// [cleanupAfterFailure] 的规则删/留，成功时整个目录都可以回收——
+	// 交付完成后，P1 的残余分片、P2 的合并片、P3 的各轨文件、P6 的上传文件
+	// 都不再有归属方，留着只会在下次计划时占满磁盘。
 	defer func() {
 		if err != nil {
 			d.cleanupAfterFailure(req, dirs, err, planDirExisted)
+			return
 		}
+		d.cleanupAfterSuccess(req, dirs)
 	}()
 
 	result, err := d.dispatch(ctx, req, dirs, onProgress)
@@ -403,6 +436,10 @@ func (d *Downloader) dispatch(
 	ctx context.Context, req Request, dirs workDirs, onProgress func(Progress),
 ) (Result, error) {
 	switch {
+	case req.BrowserMode:
+		// P6（[05 §4.4]）：字节已经在盘上，一条也不下载、不出站。
+		// 必须在判定最前面：P6 的单轨计划只有一条 Track，走普通分支会去找 URL。
+		return d.executeUploaded(ctx, req, dirs, onProgress)
 	case len(req.Tracks) >= 2:
 		return d.executeTracks(ctx, req, dirs, onProgress)
 	case req.kind() == KindHLS || req.kind() == KindDASH:
@@ -453,7 +490,9 @@ func (d *Downloader) execute(
 		return Result{}, err
 	}
 
-	return Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}, nil
+	result := Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}
+	d.attachSubtitles(req, dirs, &result)
+	return result, nil
 }
 
 // acquire 拿到一个**已通过校验**的本地文件，返回它的实测信息。
@@ -498,7 +537,7 @@ func (d *Downloader) downloadDirect(
 		resumeAt = existing
 	}
 
-	resp, err := d.send(ctx, req, resumeAt)
+	resp, rangeSent, err := d.openMedia(ctx, req, resumeAt)
 	if err != nil {
 		return d.fail(req, CodeDownloadFailed, err)
 	}
@@ -512,14 +551,16 @@ func (d *Downloader) downloadDirect(
 	case http.StatusPartialContent:
 		// 206：只有确实要了 Range 才接受，且必须从请求的偏移开始——
 		// 偏移不符说明服务端给了另一段字节，追加会拼出一个坏文件。
-		if resumeAt <= 0 {
+		if !rangeSent {
 			return d.fail(req, CodeDownloadFailed, errors.New("未请求分段却收到 206 响应"))
 		}
 		start, size, ok := parseContentRange(resp.Header.Get("Content-Range"))
 		if !ok || start != resumeAt {
 			return d.fail(req, CodeDownloadFailed, errors.New("206 响应的 Content-Range 与请求偏移不符"))
 		}
-		appendMode = true
+		// 只有"接着上次的分片写"才是追加；`bytes=0-` 的 206 是整段内容，
+		// 从头写与全量下载等价（新片场 CDN 就要求用这种请求换 206）。
+		appendMode = resumeAt > 0
 		switch {
 		case size > 0:
 			total = size
@@ -545,6 +586,12 @@ func (d *Downloader) downloadDirect(
 			errors.New("服务端拒绝了请求的字节范围（416）"))
 
 	default:
+		// 排查 403 需要知道"请求的是页面还是 CDN 文件"：只记 host 与 path，
+		// **不含 query**——直链常带一次性签名参数，写进日志违反 B-722。
+		host, path := requestTarget(req.URL)
+		slog.Warn("直链请求被拒绝",
+			"component", "download", "event", "direct_rejected", "plan_id", req.PlanID,
+			"status", resp.StatusCode, "target_host", host, "target_path", path)
 		return d.fail(req, CodeDownloadFailed, statusCause(resp.StatusCode))
 	}
 
@@ -629,11 +676,14 @@ func (d *Downloader) restartFromScratch(
 	return d.downloadDirect(ctx, fallback, dirs, 0, onProgress)
 }
 
-// send 发一次可能带 Range 的请求（resumeAt <= 0 时不带 Range）。
+// send 发一次可能带 Range 的请求。
+//
+// `forceRange` 为真时即使 `resumeAt == 0` 也发 `Range: bytes=0-`：这是
+// [openMedia] 在"CDN 把无 Range 的请求当成非播放器请求"时的重试指纹。
 //
 // 请求头来自 [Request.Headers]（页面凭据）**只用于本次请求**；
 // 本函数不记录、不返回、不持久化它们（B-303 / B-722）。
-func (d *Downloader) send(ctx context.Context, req Request, resumeAt int64) (*http.Response, error) {
+func (d *Downloader) send(ctx context.Context, req Request, resumeAt int64, forceRange bool) (*http.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, req.URL, nil)
 	if err != nil {
 		// 刻意不把 err 往上带：它的文本含完整 URL（[12 §3.3] 的 E3）。
@@ -644,7 +694,17 @@ func (d *Downloader) send(ctx context.Context, req Request, resumeAt int64) (*ht
 			httpReq.Header.Add(key, value)
 		}
 	}
-	if resumeAt > 0 {
+	// 浏览器发媒体请求时**必定**带这两个头（Chrome 实测：`Accept: */*` 与
+	// `Accept-Encoding: identity;q=1, *;q=0`）。部分 CDN 按它们判断"这是不是
+	// 播放器"：缺了会得到与浏览器不同的响应（新片场直链 403 的排查项之一）。
+	// 扩展给了同名头就不覆盖——它的值才是真实浏览器发过的那一次。
+	if httpReq.Header.Get("Accept") == "" {
+		httpReq.Header.Set("Accept", "*/*")
+	}
+	if httpReq.Header.Get("Accept-Encoding") == "" {
+		httpReq.Header.Set("Accept-Encoding", "identity;q=1, *;q=0")
+	}
+	if resumeAt > 0 || forceRange {
 		httpReq.Header.Set("Range", fmt.Sprintf("bytes=%d-", resumeAt))
 	}
 
@@ -658,6 +718,52 @@ func (d *Downloader) send(ctx context.Context, req Request, resumeAt int64) (*ht
 		return nil, fmt.Errorf("网络请求失败: %w", scrubURLError(err))
 	}
 	return resp, nil
+}
+
+// openMedia 发第一次媒体请求，并在"CDN 拒绝无 Range 的请求"时补一次带
+// `Range: bytes=0-` 的重试。
+//
+// 实测（新片场 xpccdn，2026-10-17）：同一签名直链，裸请求、带 UA 与 Accept
+// 的请求都 403，带上 `Range: bytes=0-` 立即 206。浏览器 `<video>` 元素总是带
+// Range，所以 CDN 把"没有 Range"当成非播放器请求。这不是签名/时效问题——同一
+// 时刻同一 URL 只换这一个请求头就能下。
+//
+// 返回的 `rangeSent` 表示这次响应是"发过 Range 的请求"换来的：206 分支要靠它
+// 区分"我们确实请求了分段"与"服务端莫名其妙回了 206"。
+func (d *Downloader) openMedia(
+	ctx context.Context, req Request, resumeAt int64,
+) (resp *http.Response, rangeSent bool, err error) {
+	resp, err = d.send(ctx, req, resumeAt, false)
+	if err != nil {
+		return nil, false, err
+	}
+	if resp.StatusCode != http.StatusForbidden || resumeAt > 0 {
+		return resp, resumeAt > 0, nil
+	}
+	// 把 403 的响应体读完再关，避免占用连接（响应很小，加个上限防御）。
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+
+	retry, retryErr := d.send(ctx, req, 0, true)
+	if retryErr != nil {
+		return nil, false, retryErr
+	}
+	slog.Info("补 Range 请求头重试直链",
+		"component", "download", "event", "direct_range_retry",
+		"plan_id", req.PlanID)
+	return retry, true, nil
+}
+
+// requestTarget 取请求目标的 host 与 path，**不含 query**。
+//
+// 直链常带一次性签名参数（B-722 规定媒体 URL 不进日志），而排查 403 只需要
+// 知道"请求的是页面地址还是 CDN 文件"，host + path 已足够。
+func requestTarget(rawURL string) (string, string) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", ""
+	}
+	return parsed.Host, parsed.Path
 }
 
 // mapWriteError 把写入/关闭失败映射成错误码：磁盘满是**独立错误码**，

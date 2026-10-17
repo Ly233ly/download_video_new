@@ -50,6 +50,43 @@ func TestOriginGate_RejectsMissingOrigin(t *testing.T) {
 	}
 }
 
+// TestOriginGate_AllowsExtensionClientHeaderWithoutOrigin：扩展声明
+// `host_permissions` 后，Chrome 以 CORS-exempt 模式发它的跨源请求，**不带 Origin**
+// （2026-10-16 实测：扩展确实在跑、请求路径也对，日志里却全是
+// `origin_present=false`）。这类请求靠扩展显式带上的 `X-Liudi-Client` 识别。
+func TestOriginGate_AllowsExtensionClientHeaderWithoutOrigin(t *testing.T) {
+	_, handler := newServer(t, &stubService{})
+
+	req := httptest.NewRequest(http.MethodGet, PathPlans, nil)
+	req.Header.Set(ClientHeaderName, ClientHeaderValue)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("无 Origin 但带 %s 的扩展请求必须放行，实际 %d：%s",
+			ClientHeaderName, rec.Code, rec.Body.String())
+	}
+}
+
+// TestOriginGate_RejectsClientHeaderWithWrongValue：只认固定的身份标记，
+// 不做"有这个头就过"——值不对（或为空）仍 403。
+func TestOriginGate_RejectsClientHeaderWithWrongValue(t *testing.T) {
+	for _, value := range []string{"", "0", "true", "yes", ClientHeaderValue + "x"} {
+		_, handler := newServer(t, &stubService{})
+
+		req := httptest.NewRequest(http.MethodGet, PathPlans, nil)
+		if value != "" {
+			req.Header.Set(ClientHeaderName, value)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s=%q 必须 403，实际 %d", ClientHeaderName, value, rec.Code)
+		}
+	}
+}
+
 // TestOriginGate_RejectsWrongOrigin：其他 Origin 值一律 403。
 func TestOriginGate_RejectsWrongOrigin(t *testing.T) {
 	_, handler := newServer(t, &stubService{})

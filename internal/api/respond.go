@@ -96,6 +96,13 @@ type errorEnvelope struct {
 type errorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+
+	// Received 是上传偏移不匹配时的**当前已接收字节数**（[04 §2.5] 的
+	// `upload_offset_mismatch`）：扩展据此从正确位置续传，而不是从头重来。
+	//
+	// 只在这一个码上出现（其余错误 omitempty 不写字段），所以它不影响
+	// 其他端点的响应形状。
+	Received int64 `json:"received,omitempty"`
 }
 
 // writeData 写出成功响应：`{ "ok": true, "data": ... }`（[04 §2.4]）。
@@ -123,24 +130,43 @@ func writeData(w http.ResponseWriter, data any) {
 // ——它来自 Service（`download.Error.Message()` 那类实现），本包不复制那份文案表
 // （设计原则 3：一处事实，一处定义）。传进来的 message 一律再过一遍 sanitizeMessage。
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	message = sanitizeMessage(message)
-	if message == "" {
-		message = messageFor(code)
-	}
+	writeErrorBody(w, status, errorBody{Code: code, Message: message})
+}
 
-	body, err := json.Marshal(errorEnvelope{OK: false, Error: errorBody{Code: code, Message: message}})
+// writeErrorWithReceived 写出**带 `received`** 的失败响应（[04 §2.5] 的
+// `upload_offset_mismatch`）。
+//
+// 只有这一个码需要它：扩展必须知道桌面端已经收到多少字节，才能从断点续传
+// 而不是把整个文件重传一遍。其他错误仍然走 writeError，字段保持不加。
+func writeErrorWithReceived(w http.ResponseWriter, status int, code, message string, received int64) {
+	writeErrorBody(w, status, errorBody{Code: code, Message: message, Received: received})
+}
+
+// writeErrorBody 是上面两个的底层实现：文案规范化与序列化只写一次，
+// 免得"带 received 的版本"漏掉净化或兜底。
+func writeErrorBody(w http.ResponseWriter, status int, body errorBody) {
+	message := body.Message
+	if message != "" {
+		message = sanitizeMessage(message)
+	}
+	if message == "" {
+		message = messageFor(body.Code)
+	}
+	body.Message = message
+
+	encoded, err := json.Marshal(errorEnvelope{OK: false, Error: body})
 	if err != nil {
 		// 走到这里说明 code/message 里有无法编码的字符（非法 UTF-8 等）。
 		// 绝不能返回半截响应，于是退回一组纯 ASCII 的兜底内容。
 		slog.Error("序列化错误响应失败",
-			"component", "api", "event", "encode_error_failed", "code", code, "err", err)
-		body = []byte(`{"ok":false,"error":{"code":"internal_error","message":"服务内部错误，请稍后重试"}}`)
+			"component", "api", "event", "encode_error_failed", "code", body.Code, "err", err)
+		encoded = []byte(`{"ok":false,"error":{"code":"internal_error","message":"服务内部错误，请稍后重试"}}`)
 		status = http.StatusInternalServerError
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	_, _ = w.Write(encoded)
 }
 
 // maxMessageRunes 是错误消息的长度上限：1000 字符（[03 §4.5] 的"错误消息"，
@@ -339,6 +365,8 @@ var inputCodes = map[string]struct{}{
 	service.CodeUploadAbandoned: {}, service.CodeBrowserModeSizeExceeded: {},
 	service.CodeUploadOffsetMismatch: {}, service.CodeContextExpired: {},
 	service.CodeDiskFull: {}, service.CodeOutputNameExhausted: {},
+	// 设置类输入校验（[05 §7.2]）：取值越界或格式不对，属于"改参数再来"。
+	service.CodeInvalidSetting: {},
 }
 
 // inSet 是集合判定的小助手（map 而非 slice：这里的码表会有几十项，

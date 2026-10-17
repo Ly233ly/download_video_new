@@ -192,6 +192,11 @@ func (r *planRunner) resolveDirs(ctx context.Context) (platform.OutputDirs, erro
 }
 
 // Run 实现 service.Deps.Runner。
+//
+// **请求映射必须复用 service.EngineRequest**（[04 §1.2] 的 G5：适配层只搬字段，
+// 不做业务判断）。这里曾经自己拼 `media.Request`，只搬了 URL——于是 P3
+// （两条各自独立的轨道）在生产路径上从来没被触发：B 站的 DASH 双轨计划被引擎
+// 当成单轨直链，只下载了视频轨，产物没有声音（2026-10-17 实测 10,067,551 B）。
 func (r *planRunner) Run(
 	ctx context.Context,
 	req service.DownloadRequest,
@@ -203,24 +208,10 @@ func (r *planRunner) Run(
 			Code: "download_failed", Message: "无法确定输出目录", Cause: err,
 		}
 	}
-	tempDir, err := dirs.EnsurePlanTemp(req.PlanID)
-	if err != nil {
-		return service.DownloadResult{}, &service.DownloadError{
-			Code: "download_failed", Message: "无法创建任务临时目录", Cause: err,
-		}
-	}
 
-	engineReq := media.Request{
-		PlanID:     req.PlanID,
-		URL:        req.MediaURL,
-		Headers:    headerFromMap(req.Headers),
-		OutputName: req.OutputName,
-		Container:  req.OutputContainer,
-		TempDir:    tempDir,
-		OutputDir:  dirs.Completed,
-		// 长度未知：适配层**不猜** total（[03 §2.1]：`0` 表示未知，不是"长度为 0"）。
-		// 真实总长由引擎从响应头得到并经 Progress 回报。
-	}
+	// 传临时目录的**父目录**（`...\临时`）：按任务归属建 `临时\<plan_id>\`
+	// 是引擎的事（[05 §11]），这里不替它拼第二层。
+	engineReq := service.EngineRequest(req, dirs.Temp)
 
 	// 引擎的 Total 用 `0 = 未知`，而 [03 §2.1] 要求库里是 NULL——转换在出口做。
 	var lastTotal int64
@@ -229,11 +220,8 @@ func (r *planRunner) Run(
 		if onProgress == nil {
 			return
 		}
-		onProgress(service.DownloadProgress{
-			DownloadedBytes: p.Downloaded,
-			TotalBytes:      nullableBytes(p.Total),
-			Phase:           p.Phase,
-		})
+		// 进度映射（含 `phase_detail` / `time_ratio`）也只有一处来源。
+		onProgress(service.EngineProgress(p))
 	})
 	if err != nil {
 		return service.DownloadResult{}, adaptDownloadError(err)
@@ -272,18 +260,6 @@ func adaptDownloadError(err error) error {
 		}
 	}
 	return &service.DownloadError{Code: "download_failed", Cause: err}
-}
-
-// headerFromMap 把 service 侧的会话头转成 http.Header（只在内存流转）。
-func headerFromMap(in map[string]string) http.Header {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make(http.Header, len(in))
-	for key, value := range in {
-		out.Set(key, value)
-	}
-	return out
 }
 
 // nullableBytes 把"0 = 未知"转成 [03 §2.1] 要求的 NULL 语义。

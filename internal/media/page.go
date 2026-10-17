@@ -60,6 +60,9 @@ type pageResolution struct {
 	headers http.Header
 	tracks  []Track
 	total   int64
+	// subtitles 是页面里声明的文本轨（[05 §4.3]：字幕**独立下载、不并入主媒体**）。
+	// yt-dlp 给的每条 `subtitles.<语言>[].url` 就是一份完整字幕文件。
+	subtitles []subtitleTrack
 }
 
 // executePage 是 [05 §4.2] 的 P4：解析页面 → 按解析出的形态复用 P1/P2/P3。
@@ -73,6 +76,18 @@ func (d *Downloader) executePage(
 	resolution, err := d.resolvePage(ctx, req, dirs)
 	if err != nil {
 		return Result{}, err
+	}
+
+	// 字幕在**取主媒体之前**下载：主文件交付后整次下载即成功，
+	// 此时再把失败算成失败就是在撤销一次已经成功的交付（[05 §4.3] 也把
+	// 字幕失败列为可重试的独立错误，而不是"整次下载失败"）。
+	// 与 P2 的区别只在于文本轨的来源：那里来自清单，这里来自 yt-dlp 的输出。
+	if dirs.subtitle == nil {
+		artifact, err := d.acquireSubtitles(ctx, req, dirs, resolution.subtitles)
+		if err != nil {
+			return Result{}, err
+		}
+		dirs.subtitle = artifact
 	}
 
 	next := req
@@ -122,7 +137,12 @@ func (d *Downloader) resolvePage(
 	}
 
 	first := choices[0]
-	resolution := pageResolution{kind: first.kind, url: first.url, headers: first.headers}
+	resolution := pageResolution{
+		kind:      first.kind,
+		url:       first.url,
+		headers:   first.headers,
+		subtitles: pageSubtitles(info),
+	}
 	if len(choices) == 1 {
 		resolution.total = first.total
 		return resolution, nil
@@ -555,17 +575,92 @@ type ytdlpFormat struct {
 
 // ytdlpInfo 是 `-J` 输出的顶层结构。
 type ytdlpInfo struct {
-	ID       string            `json:"id"`
-	Title    string            `json:"title"`
-	URL      string            `json:"url"`
-	Ext      string            `json:"ext"`
-	VCodec   string            `json:"vcodec"`
-	ACodec   string            `json:"acodec"`
-	Protocol string            `json:"protocol"`
-	Formats  []ytdlpFormat     `json:"formats"`
-	Entries  []ytdlpInfo       `json:"entries"`
-	Duration float64           `json:"duration"`
-	Headers  map[string]string `json:"http_headers"`
+	ID        string                     `json:"id"`
+	Title     string                     `json:"title"`
+	URL       string                     `json:"url"`
+	Ext       string                     `json:"ext"`
+	VCodec    string                     `json:"vcodec"`
+	ACodec    string                     `json:"acodec"`
+	Protocol  string                     `json:"protocol"`
+	Formats   []ytdlpFormat              `json:"formats"`
+	Entries   []ytdlpInfo                `json:"entries"`
+	Duration  float64                    `json:"duration"`
+	Headers   map[string]string          `json:"http_headers"`
+	Subtitles map[string][]ytdlpSubtitle `json:"subtitles"`
+}
+
+// ytdlpSubtitle 是 `subtitles.<语言>[]` 的一项。
+//
+// `ext` 与 `url` 都要：同一个语言常同时给出 `vtt` 与 `json3`，
+// 而**只有 `url` 指向一份可直接落盘的字幕文件**——`json3` 是播放器的
+// 时间轴数据，不是 [03 §3.3] 允许的交付格式。
+type ytdlpSubtitle struct {
+	URL  string `json:"url"`
+	Ext  string `json:"ext"`
+	Name string `json:"name"`
+}
+
+// subtitleExtRank 是同一语言有多种格式时的取舍顺序（越小越优先）。
+//
+// WebVTT 排第一：它是网页与播放器的通用格式，用户拿到就能用。
+// TTML 排最后：它更常是广播侧的中间格式，桌面播放器支持面最窄。
+var subtitleExtRank = []string{"vtt", "srt", "ass", "ssa", "ttml"}
+
+// pageSubtitles 把 yt-dlp 的 `subtitles` 折叠成"每种语言一条"的文本轨。
+//
+// 用**语言排序**而不是遍历 map：map 的遍历顺序是随机的，而"选第一条"
+// （[05 §5.3] 的最后一级兜底）必须稳定——同一份输入两次运行选到不同语言，
+// 是那种只在用户那里偶发一次的 bug。
+func pageSubtitles(info ytdlpInfo) []subtitleTrack {
+	if len(info.Subtitles) == 0 && len(info.Entries) > 0 {
+		// 与 [pageFormats] 同一策略：`--no-playlist` 被忽略时会给出 entries。
+		return pageSubtitles(info.Entries[0])
+	}
+
+	languages := make([]string, 0, len(info.Subtitles))
+	for language := range info.Subtitles {
+		languages = append(languages, language)
+	}
+	sort.Strings(languages)
+
+	tracks := make([]subtitleTrack, 0, len(languages))
+	for _, language := range languages {
+		best, bestRank := -1, len(subtitleExtRank)
+		for i, item := range info.Subtitles[language] {
+			if strings.TrimSpace(item.URL) == "" {
+				continue
+			}
+			ext := subtitleExtOf(item.URL, item.Ext)
+			if ext == "" {
+				continue
+			}
+			if rank := subtitleExtRankOf(ext); rank < bestRank {
+				best, bestRank = i, rank
+			}
+		}
+		if best < 0 {
+			// 这个语言只有 `json3` 之类的格式：不是能交付的字幕，跳过它。
+			continue
+		}
+		item := info.Subtitles[language][best]
+		tracks = append(tracks, subtitleTrack{
+			Language: language,
+			Name:     item.Name,
+			URL:      strings.TrimSpace(item.URL),
+			Ext:      subtitleExtOf(item.URL, item.Ext),
+		})
+	}
+	return tracks
+}
+
+// subtitleExtRankOf 返回扩展名的优先级；不在表内的排最后。
+func subtitleExtRankOf(ext string) int {
+	for i, candidate := range subtitleExtRank {
+		if candidate == ext {
+			return i
+		}
+	}
+	return len(subtitleExtRank)
 }
 
 // asFormat 把"只有顶层字段"的单格式输出补成一条格式记录。

@@ -325,11 +325,12 @@ function candidate(overrides = {}) {
     const groups = logic.groupCandidates([reconstructedFallback, pageResolver]);
     const partitioned = logic.partitionGroups(groups);
     assert.deepStrictEqual(
-        partitioned.visible.map(group => group.title).sort(),
-        ["重建后的完整视频 · 10 秒", "真实帖子视频"].sort(),
-        "a page resolver must not hide another complete media candidate without a shared content identity"
+        partitioned.visible.map(group => group.title),
+        ["重建后的完整视频 · 10 秒"],
+        "the redundant page resolver is hidden while the complete media candidate stays visible"
     );
     assert.strictEqual(partitioned.hiddenSegmentCount, 0, "a reconstructed complete media URL is not a transport fragment");
+    assert.strictEqual(partitioned.hiddenResolverCount, 1, "the page resolver placeholder counts as hidden redundancy");
     assert.strictEqual(logic.partitionGroups(groups, { showSegments: true }).visible.length, 2);
 }
 
@@ -367,15 +368,15 @@ function candidate(overrides = {}) {
     assert.strictEqual(groups.length, 15, "the raw capture still keeps auditable network resources before presentation partitioning");
 
     const defaultView = logic.partitionGroups(groups);
-    assert.strictEqual(defaultView.visible.length, 15, "a multi-video page must keep complete manifests visible beside page resolvers");
-    assert.deepStrictEqual(defaultView.visible.slice(0, 3).map(group => group.title), pageResolvers.map(item => item.title));
+    assert.strictEqual(defaultView.visible.length, 12, "redundant page resolvers are hidden when complete manifests exist");
+    assert.strictEqual(defaultView.hiddenResolverCount, 3, "the three page resolver placeholders must be hidden");
     assert.strictEqual(defaultView.hiddenSegmentCount, 0, "a complete manifest must not be hidden by an unrelated page resolver");
 
     const diagnosticView = logic.partitionGroups(groups, { showSegments: true });
     const technical = diagnosticView.visible.filter(group => group.technicalOnly);
     assert.strictEqual(technical.length, 0, "complete media must remain selectable instead of being downgraded to diagnostics");
     assert.strictEqual(
-        logic.validateSelection(defaultView.visible[3], logic.createDefaultSelection(defaultView.visible[3]), { desktopAvailable: true }).route,
+        logic.validateSelection(defaultView.visible[0], logic.createDefaultSelection(defaultView.visible[0]), { desktopAvailable: true }).route,
         "desktop",
         "a user-selected complete manifest must remain downloadable"
     );
@@ -920,6 +921,73 @@ async function testBoundedAsyncMapping() {
     assert.strictEqual(logic.filterCandidates(items, { dedupe: true }).length, 3);
     assert.strictEqual(logic.isSafeFilterRegex("(a+)+$"), false, "nested quantifiers must be rejected");
     assert.strictEqual(logic.isSafeFilterRegex("video|audio"), true);
+}
+
+{
+    // 新片场实测（2026-10-17 调试采集）：同一视频页同时上报两类候选——
+    // (1) `resolver = "page"` 的页面解析占位，URL 是页面地址本身（`/a13825133`）；
+    // (2) 播放器请求的真实 MP4 直链（响应头 application/octet-stream，落为普通文件）。
+    // 页面解析占位不能抢走默认激活组：桌面端拿页面 URL 只会取回 HTML（实测 403）。
+    const pagePlaceholder = candidate({
+        requestId: "xpc-page-placeholder",
+        url: "https://www.xinpianchang.com/a13825133",
+        webUrl: "https://www.xinpianchang.com/a13825133",
+        title: "新片场示例视频",
+        groupKey: "frame-0:page:player-kx6978",
+        resolver: "page",
+        role: "video",
+        label: "页面视频 · 最佳可用",
+        getTime: 1_700_000_000_000
+    });
+    const directFile = candidate({
+        requestId: "xpc-direct-file",
+        url: "https://us-xpc5-l2.xpccdn.com/7d6970fb-cf5f-44bb-a72a-5948f5ca62f3/b2433e80.mp4?e=1792252691&j=signed",
+        webUrl: "https://www.xinpianchang.com/a13825133",
+        title: "新片场示例视频",
+        groupKey: "frame-0:player-1jxhptb",
+        role: undefined,
+        ext: "mp4",
+        type: "application/octet-stream",
+        label: "",
+        streamId: "",
+        width: 0,
+        height: 0,
+        duration: 0,
+        estimatedSize: 19_542_706,
+        getTime: 1_700_000_000_100
+    });
+    const groups = logic.groupCandidates([pagePlaceholder, directFile]);
+    assert.strictEqual(groups.length, 2, "a page resolver and a direct file stream must stay in separate groups");
+    const placeholderGroup = groups.find(group => group.resolvers.length === 1);
+    const directGroup = groups.find(group => group.attachments.length === 1);
+    assert.ok(placeholderGroup && directGroup, "both candidates stay in the raw capture for diagnostics");
+    const visible = logic.partitionGroups(groups).visible;
+    assert.deepStrictEqual(
+        visible.map(group => group.id),
+        [directGroup.id],
+        "the redundant page placeholder must be hidden once a real file stream exists"
+    );
+    assert.strictEqual(
+        logic.partitionGroups(groups, { showSegments: true }).visible.length,
+        2,
+        "diagnostic view keeps the page placeholder for debugging"
+    );
+    assert.strictEqual(
+        logic.defaultActiveGroupId(groups, ""),
+        directGroup.id,
+        "the default active group must be the direct file, not the page-resolver placeholder"
+    );
+    assert.strictEqual(logic.createDefaultSelection(directGroup).mode, "direct", "a single complete file downloads as one URL");
+    assert.strictEqual(logic.createDefaultSelection(placeholderGroup).mode, "resolver", "a resolver-only group still falls back to desktop page resolution");
+
+    // 同一播放器分组里两类候选并存时，默认选择也必须落在真实文件上。
+    const mixed = logic.groupCandidates([
+        candidate({ requestId: "xpc-mixed-placeholder", url: "https://www.xinpianchang.com/a999999", webUrl: "https://www.xinpianchang.com/a999999", groupKey: "player-mixed", resolver: "page", role: "video", label: "页面视频 · 最佳可用" }),
+        candidate({ requestId: "xpc-mixed-file", url: "https://cdn.example/real.mp4", webUrl: "https://www.xinpianchang.com/a999999", groupKey: "player-mixed", role: undefined, ext: "mp4", type: "application/octet-stream", estimatedSize: 5_000_000 })
+    ])[0];
+    assert.strictEqual(mixed.resolvers.length, 1);
+    assert.strictEqual(mixed.attachments.length, 1);
+    assert.notStrictEqual(logic.createDefaultSelection(mixed).mode, "resolver", "a real file must win over the page placeholder inside one group");
 }
 
 Promise.all([testValidatedTaskStart(), testOutOfOrderLatestResponse(), testBoundedAsyncMapping()]).then(

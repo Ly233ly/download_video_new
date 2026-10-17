@@ -9,13 +9,17 @@ import (
 
 // 输出目录布局（[01 §8]）：
 //
-//	%USERPROFILE%\Downloads\留底下载器\
+//	<系统下载文件夹>\留底下载器\
 //	├── 临时\<plan_id>\   程序临时文件（有任务归属）
 //	├── 预览\             任务预览
 //	└── 已完成\           最终交付副本
 //
-// 它与数据目录（%LOCALAPPDATA%\LiudiDownloader）**刻意分开**：输出目录是
-// 用户资产，卸载不删；数据目录是程序状态。这个分界是 [10 §8] 的 V1/V4 的前提。
+// 系统下载文件夹是 Windows 已知文件夹 FOLDERID_Downloads（资源管理器里看到
+// 的「下载」）。它**可能不在** %USERPROFILE%\Downloads：用户可以在「下载 →
+// 属性 → 位置」把它重定向到别的盘，此时已知文件夹 API 才是唯一权威来源。
+//
+// 输出目录与数据目录（%LOCALAPPDATA%\LiudiDownloader）**刻意分开**：输出目录
+// 是用户资产，卸载不删；数据目录是程序状态。这个分界是 [10 §8] 的 V1/V4 的前提。
 const (
 	OutputDirName    = "留底下载器"
 	TempDirName      = "临时"
@@ -23,13 +27,27 @@ const (
 	CompletedDirName = "已完成"
 )
 
+// systemDownloadDir 是"系统下载文件夹"的探测入口，抽成变量以便测试替换：
+// 单元测试不能依赖开发机上的下载文件夹重定向配置。
+var systemDownloadDir = knownDownloadDir
+
 // DefaultOutputRoot 返回默认输出根目录（[01 §8]）。
 //
-// 用 os.UserHomeDir 而不是 Windows 已知文件夹 API：规范写死的就是
-// `%USERPROFILE%\Downloads\留底下载器\` 这一条路径，且它必须与用户在资源
-// 管理器里看到的一致。被重定向过的 Downloads 目录由用户经 settings.output_dir
-// 覆盖（[03 §2.4]），不由程序猜测。
+// 根目录取**系统下载文件夹**（Windows 已知文件夹 FOLDERID_Downloads）而不是
+// `%USERPROFILE%\Downloads`：后者在下载文件夹被重定向后会指向一个资源管理器里
+// 看不到的目录（真机实测：Downloads 在 E:\Users\MSI\Downloads，而 %USERPROFILE%
+// 在 C:\Users\MSI），成品会被写进用户根本找不到的地方。
+//
+// 已知文件夹 API 失败时退回 [01 §8] 的书面默认值 `%USERPROFILE%\Downloads\留底下载器\`：
+// 让路径解析失败挡死整条下载链路，比退回一个书面默认值更糟。
+//
+// settings.output_dir 非空时（[03 §2.4]）仍然原样覆盖，本函数只在它为空时使用。
 func DefaultOutputRoot() (string, error) {
+	if dir, err := systemDownloadDir(); err == nil {
+		if dir = strings.TrimSpace(dir); dir != "" {
+			return filepath.Join(dir, OutputDirName), nil
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("定位用户主目录失败: %w", err)

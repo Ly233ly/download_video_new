@@ -144,6 +144,10 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | 滚动位置 | 切换质量、点击底部候选、批量选择**不得**回滚到顶部（B-206） |
 | 更新粒度 | 只原位更新行状态，集合真正变化才重绘并保留滚动（B-219） |
 
+> **页面解析占位的默认选择（2026-10-17 增补）**：`resolver: page` 候选的 URL 是**页面地址本身**（不是直链，直链另有候选）。同组存在真实媒体（视频/音频/清单/文件附件）时，它**不得成为默认选中项**——否则桌面端会把页面地址当直链请求（新片场实测 403）；默认激活组也优先含真实媒体的组；只有页面解析占位的冗余组在有真实媒体的同批次被隐藏（技术资源展开时仍可见）。实现：`extension/js/eagle-bridge-ui-logic.js` 的 `defaultActiveGroupId` / `createDefaultSelection` / `partitionGroups`，用例 `tests/js/test_popup_logic.js`（T-EXT-27 的相关部分）。
+
+> **B-205 有一个声明式的例外**（2026-10-16）：站点在 `adapters/<id>/adapter.json` 里声明 `capture.allowUnboundStream: true` 时，**无法归属到页面播放器**的裸媒体请求不再隐藏，而是补上最小轨道身份后作为候选提交（扩展侧由 `extension/js/background.js` 的 `siteAllowsUnboundStream` 判定，未声明时行为一字不变）。机制、落点与实测依据见 [14 §5.6](14-SITE-ADAPTERS.md)；这条**不改** B-205 的语义——默认仍是隐藏，例外只对**显式声明**的站点生效。
+
 ### 6.1 有界资源
 
 一切对候选有影响的远程资源读取（清单、目录、探测响应）都必须有**字节上限与超时**，超限必须取消而非截断使用。
@@ -178,7 +182,7 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | P-102 | 禁止整体重建 | **禁止**对列表容器或其祖先赋 `innerHTML` |
 | P-103 | 节点复用 | 以稳定 ID（候选组 ID）建立节点索引并复用；**禁止**逐行 `createElement` 重建 |
 | P-104 | 事件委托 | 监听只挂在列表容器上，行内不挂监听 |
-| P-105 | 虚拟滚动 | 行数超过 **50** 时只渲染可见窗口与上下缓冲。**参数必须是固定值**：行高 **56px**、可见 **12 行**、上方缓冲 **3** 行、下方缓冲 **5** 行。只有固定行高才算得出起始索引——不得改成测量式（§10 `E6` 已因此关闭） |
+| P-105 | 虚拟滚动 | 行数超过 **50** 时只渲染可见窗口与上下缓冲。**参数必须是固定值**：候选行行高 **56px**、任务行行高 **140px**（任务行含可折叠详情条与操作按钮，2026-10-17 实测后定，见 §10 `E6`）、可见 **12 行**、上方缓冲 **3** 行、下方缓冲 **5** 行。两种行高各自固定，**不得在运行时测量**——只有固定行高才算得出起始索引（§10 `E6` 已因此关闭） |
 | P-106 | 帧预算 | 同一帧内的多次更新必须合并，每帧最多渲染一次；超出预算时切片处理 |
 | P-107 | 缩略图用 URL | 缩略图必须用**图片 URL** 交给浏览器缓存；**禁止**以 base64 常驻内存，**禁止**为列表项逐条截图。无可用图片时用占位图。**加载时机**：只对**可视区内的行**赋 `src`；滚动停止后再补相邻行；图片请求并发上限 **4** |
 | P-108 | 轮询受限 | **禁止**常驻轮询与全量数据轮询。任务列表在弹窗打开期间按**固定 3000 ms** 一轮做轻量轮询（**不得低于 2000 ms**），弹窗关闭立即停止（与 §7 AD-7 一致；取值依据见 §10 `E7`） |
@@ -224,9 +228,9 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 
 | # | 适配项 | 说明 |
 | --- | --- | --- |
-| AD-1 | 认证 | **删除配对码与令牌逻辑**，改为直接调用（桌面端按 Origin 放行） |
+| AD-1 | 认证 | **删除配对码与令牌逻辑**，改为直接调用（桌面端按 Origin 放行；**受控例外**：扩展 Service Worker 的跨源请求因 `host_permissions` 是 CORS-exempt、根本不带 `Origin`，此时以自定义头 `X-Liudi-Client: 1` 当身份标记放行——见 §7.2）。**白名单只认一个 ID**：`cfefnmhhollflbhgbdmphgnpeaeipfil`（见 §1.1 与 `E1`）；指纹不匹配一律 `403 forbidden_origin`，而**界面上的表现只是"点了没反应"**——排查第一步永远是看 `logs/liudi.log` 里有没有 `forbidden_origin origin_present=true/false`。实机踩过：`%LOCALAPPDATA%\IDM-Eagle自动导入助手\chrome-extension` 里那份 **1.6.1 旧扩展**（ID `jamblfhgpepkcggnbcobckbgbcidlgia`，清单**没有** `manifest.key`）被装着并加载，而 2.0 的 `extension/` 目录从未进过 Chrome |
 | AD-2 | 连接流程 | 找不到桌面端 → 显示启动引导；不再有"恢复令牌"概念 |
-| AD-3 | 端点路径 | 按 [04 §2.3](04-INTERFACES.md) 同步 |
+| AD-3 | 端点路径 | 按 [04 §2.3](04-INTERFACES.md) 同步；**2026-10-17 增补** `POST /api/debug/capture`（开发者调试采集，见 [04 §2.7](04-INTERFACES.md)）与 `/api/upload` 三端点（P6 浏览器中转，见 [04 §2.5](04-INTERFACES.md)） |
 | AD-4 | 能力字段 | 健康接口返回的字段 |
 | AD-5 | 端口发现 | 桌面端换备用端口时的发现机制（B-214） |
 | AD-6 | 清单版本号 | 随产品版本同步（B-104） |
@@ -238,17 +242,63 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 
 > 本节不再单列"不得改变的部分"清单：那与上面这句是同一约束，且 7 条内容各自已在对应章节定义（设计原则 3：一处事实，一处定义）。
 
+### 7.1 实机陷阱：浏览器里到底装着哪一份扩展（2026-10-16 查实）
+
+用户报"下载不了"时，真因**不在代码**：Chrome 里加载的是 1.6.1 旧扩展，它的 Origin 不在白名单里，请求被桌面端 403 掉，而扩展侧把失败吞进 `try/catch`，界面上只表现为"点了没反应"。**排查顺序**（三步，全部只读）：
+
+1. **看桌面端日志**：`%LOCALAPPDATA%\LiudiDownloader\logs\liudi.log` 里搜 `forbidden_origin`。实测旧扩展留下 **43 条** `GET /api/plans 403 forbidden_origin origin_present=false` 与 **28 条** `GET /api/mode 403`——**`origin_present=false` 是关键**：它说明请求连 Origin 头都没有，通常是别的进程/旧扩展在打这个端口，而不是我们的扩展。
+2. **看 Chrome 的扩展记录**：扩展条目**只在 `Secure Preferences` 里**（`Preferences` 里是空的），路径形如 `%LOCALAPPDATA%\Google\Chrome\User Data\<profile>\Secure Preferences`；查之前**必须先关掉 Chrome**，否则读到的可能是旧镜像。判据是记录里的扩展 ID。
+3. **对着 ID 收口**：`cfefnmhhollflbhgbdmphgnpeaeipfil` = 2.0（`extension/` 目录，含 `manifest.key`，ID 恒定）；`jamblfhgpepkcggnbcobckbgbcidlgia` = 1.6.1 旧版（`%LOCALAPPDATA%\IDM-Eagle自动导入助手\chrome-extension`）。**只留前者**：在 `chrome://extensions` 里移除/停用旧的那份，再用"加载已解压的扩展程序"指到安装目录下的 `extension/`。
+
+**别把「装错扩展」误判成功能缺陷**：这条链路的失败模式是静默的（扩展吞异常 + 界面无反馈），而桌面端侧一切正常（`/health` 通、`/api/plan` 能建任务）。判定特征：**桌面端日志里只有 403、没有 `/api/plan` 记录**。
+
+### 7.2 为什么还要给请求加一个自定义头 `X-Liudi-Client`（2026-10-16 增补）
+
+上面那条排查链有一个前提：**扩展的请求本来会带 `Origin`**。这个前提**不成立**。
+
+**现象**：桌面端日志里是**清一色的** `403 forbidden_origin`、且每条都是 `origin_present=false`，实测每 **7 秒**一条（周期轮询）。看上去像 §7.1 的"装错了扩展"，其实不是——扩展在跑、请求路径也对。
+
+**根因**：`extension/manifest.json` 声明了 `host_permissions: ["<all_urls>"]`，Chrome 因此把扩展 Service Worker 的跨源请求当作 **CORS-exempt** 处理——它**不发 `Origin`**，也**不要求**响应端给 CORS 头。而桌面端的 `originGate`（`internal/api/middleware.go`）**只认 `Origin` 白名单**，于是扩展的所有请求都被自己的桌面端回 `403 forbidden_origin`。
+
+**修法**：给请求加一个自定义头，让身份**由扩展显式声明**，而不是指望浏览器代填。
+
+| 端 | 落点 | 内容 |
+| --- | --- | --- |
+| 扩展 | `extension/js/eagle-bridge.js` | 常量 `EAGLE_BRIDGE_CLIENT_HEADER = "X-Liudi-Client"`；`eagleBridgeApi()` 给**所有**发往本机 API 的请求补上 `X-Liudi-Client: 1`（调用方已给同名头时**不覆盖**） |
+| 桌面端 | `internal/api/constants.go` | `ClientHeaderName = "X-Liudi-Client"`、`ClientHeaderValue = "1"`（两端逐字一致） |
+| 桌面端 | `internal/api/middleware.go` 的 `originGate` | 开头新增放行分支：`if origin == "" && r.Header.Get(ClientHeaderName) == ClientHeaderValue { next.ServeHTTP(w, r); return }`——即"**没有 `Origin`、但带了正确的身份标记**"才放行；带 `Origin` 时仍以白名单为准 |
+
+**为什么这不会放宽攻击面**：自定义头会让请求变成**非简单请求**，网页 JS 想伪造它就必须先过 CORS 预检，而**预检必然携带 `Origin`** 并被白名单拦下；`<img>` / `<form>` 这类标签也设不了自定义头。所以"无 `Origin` + 带本头"只可能是扩展或本机进程。
+
+> **这段论证只针对「网页能不能伪造」，别把因果推广到扩展身上**：扩展这条路上 CORS-exempt 是请求级豁免，**连预检都不会发生**，所以这个头**不会**让扩展的请求开始带 `Origin`——放行后的日志仍然是 `origin_present=false` + `status=200`（2026-10-16 实测）。代码里的三处注释（`internal/api/constants.go`、`internal/api/middleware.go`、`extension/js/eagle-bridge.js`）与本节表述一致。
+
+**测试**：`internal/api/middleware_test.go` 新增 `TestOriginGate_AllowsExtensionClientHeaderWithoutOrigin`（无 `Origin` + 正确头 → 放行）与 `TestOriginGate_RejectsClientHeaderWithWrongValue`（值取 `""` / `"0"` / `"true"` / `"yes"` / `"1x"` 一律 `403`）。
+
+**手测提示**：用 `Invoke-WebRequest` / `curl` 直接打本机 API 时，最省事的办法就是带上这个头——`-Headers @{'X-Liudi-Client'='1'}`；`GET /health` 本来就不校验来源，不带也能通。
+
+> **与 §7.1 的关系**：若在当前版本上仍看到 `origin_present=false` 配 `403`，先查**扩展有没有带上这个自定义头**（或头值不是 `1`），而不是先怀疑装错了扩展——`origin_present=true` 的 `403` 才回到 §7.1 的第一步（对着扩展 ID 收口）。
+
 ---
 
 ## 8. 测试
 
-现有 JS 测试（7 文件、约 2,537 行）继续作为回归门禁：
+现有 JS 测试（2026-10-17 起 **16 文件**）继续作为回归门禁：
 
-`test_wechat_channels_bridge.js` · `test_candidate_presentation.js` · `test_popup_logic.js` · `test_youtube.js` · `test_youtube_session.js` · `test_bilibili.js` · `test_auth_race.js`
+`test_wechat_channels_bridge.js` · `test_candidate_presentation.js` · `test_popup_logic.js` · `test_youtube.js` · `test_youtube_session.js` · `test_bilibili.js`（历史占位，见下） · `test_auth_race.js` · `test_list_rendering.js` · `test_adapter_douyin.js` · `test_adapter_runtime.js` · `test_adapter_page_data.js` · **`test_adapter_bilibili.js`** · **`test_adapter_xinpianchang.js`** · **`test_candidate_snapshot_channel.js`** · **`test_candidate_thumbnails.js`** · **`test_debug_capture.js`**
 
-**要求**：适配改动后这 7 个测试必须全部通过，并执行全量 JS 语法检查与两份清单 JSON 解析。
+**调试采集契约（2026-10-17 修订）**：`test_debug_capture.js` 钉住"调试模式完整采集"——用户**显式开启**调试开关后，快照按原值包含完整 URL（含签名 query）、请求头 / 响应头值（Cookie、`Authorization`、Referer、Origin、UA、Range、Accept、Set-Cookie、Content-Range、ETag 等）、`document.cookie`、localStorage / sessionStorage、页面 HTML、meta content、video 全字段与 performance resource；测试必须构造真实敏感值并断言它们**出现在** `buildSnapshot` 输出里（[04 §2.7](04-INTERFACES.md)）。
+
+**但落盘文件是敏感文件**：`debug/capture-*.jsonl` 含完整 Cookie / Authorization / 签名 URL，只能本地排障使用——不要分享、不要提交仓库、不要贴到 issue。同时保留三条边界：默认关闭、开关关闭时不采集；快照只走内存 + 本机 POST，**不写 `chrome.storage`**；Service Worker 休眠后内存网络环丢失（重新加载页面再采集）。开关值归一化（`true` 与 `{enabled:true}`）与 `MAX_SNAPSHOT_BYTES`（960 KB）仍由同一测试覆盖（[12 §4.3](12-CONVENTIONS.md)）。**缓存归属**：2026-10-17 起 `debug\capture-*.jsonl` 算进程序缓存的统计与按保留期清理（[05 §11](05-DOWNLOAD.md)）；非本包命名的文件不统计、不删除。
+
+**要求**：适配改动后这些测试必须全部通过（资产未落地的 SKIP 项不计），并执行全量 JS 语法检查与两份清单 JSON 解析。
+
+**候选快照通道必须钉住**：`test_candidate_snapshot_channel.js` 不引入 jsdom，用假 `chrome.*` 在 `vm` 里起**真身** Service Worker，断言「弹窗用共享构造器发出的快照请求得到**原始 `cacheData`**（无 `{ ok, data }` 外壳）」并扫描源码禁止弹窗把它交回 `ask()`、禁止 SW 写死通道名。依据是 B-201/T-EXT-01：阶段 3 收尾实测的"已连接却恒显示 0 个内容"正是两侧协议不一致（[phase3-report §8.6](phase3-report.md)）。
 
 **站点断言必须归位**：抖音、B 站、YouTube 的站点专用断言按 [14 §8](14-SITE-ADAPTERS.md) 迁到 `test_adapter_<id>.js`，**不得降低覆盖**——原断言数量全部保留。归位后本清单只保留跨站点的通用回归。
+
+- 抖音：已归位到 `test_adapter_douyin.js`。
+- 哔哩哔哩：原 `test_bilibili.js` 断言 `catch-script/bilibili.js`（该目录已按 §2 取消），长期以 SKIP 结束；适配器落地后已归位到 **`test_adapter_bilibili.js`** 并恢复为真实门禁（逐条对应表与三项无法等值迁移的原因都在该文件头部）。`test_bilibili.js` 保留为历史占位，SKIP 文案指向迁移目标。
+- 封面/占位图：`test_candidate_thumbnails.js` 钉住"列表行只认 http 封面（P-107）、详情面板可退到 SW 帧缓存、无封面时用占位块"这三条规则（依据是阶段 3 实测的"没有图片 / 白框"）。
 
 **新增性能测试**：必须有一条针对 P-101/P-102 的自动化检查——对候选列表触发状态更新后，断言列表容器未被整体重建。这条是防止卡顿回归的唯一可执行手段。
 
@@ -265,6 +315,7 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | ~~E3~~ | ~~是否必须支持 Firefox~~ **已定（2026-10-02 用户裁决）**：**第一版只支持 Chromium 系（Chrome / Edge）**。`extension/` 目录**结构上预留第二个清单的位置**（`manifest.firefox.json`、`js/polyfill.js` 等需要时补入），但**不实现、不测试、不随发行包提供**。这与旧版能力有差距——旧版真实维护过 Firefox（`polyfill` + 独立 `background.scripts` 集合 + `gecko.id`），属**功能回退**，发行说明须**如实标注**；将来若要做，按 [12 §7](12-CONVENTIONS.md) 走 ADR | 已解决 |
 | E4 | ~~任务列表由推送还是低频轮询驱动~~ **已定**：仅任务状态、≥ 2 秒、弹窗关闭即停的轻量轮询（P-108） | 已解决 |
 | E5 | 弹窗是否随新版桌面端统一视觉 | 阶段 6 |
-| ~~E6~~ | ~~虚拟滚动的行高策略~~ **已定**：固定行高 56px（见 P-105）——测量式算不出稳定起始索引，且会引入滚动抖动 | 已解决 |
+| ~~E6~~ | ~~虚拟滚动的行高策略~~ **已定**：固定行高（候选 56px / 任务 140px，见 P-105）——测量式算不出稳定起始索引，且会引入滚动抖动 | 已解决 |
 | ~~E7~~ | ~~弹窗任务列表的轮询间隔取值~~ **已定：固定 3000 ms（3 秒）**，下限 2000 ms。**取值定义在 P-108**，本行只给依据：① 2000 ms 是 P-108 的**下限**，即"不得更快"的边界——贴着边界取值等于按契约允许的最快节奏请求，与"轻量"的意图相反，故取 3 s 留出余量；② 旧实现是 **1.2 秒**一轮（§6.2 实测根因表），3 s 把请求频次降到它的 **40%**（每 60 s：50 次 → 20 次），而卡顿的真因是每轮**全量重建 DOM**（已由 P-101~P-103 禁止），间隔只需不再过密；③ 新鲜度够用：弹窗只显示**任务状态**（`E4`），下载以分钟计，而桌面端自带 UI 的进度推送是 200 ms、进度落库节流 500 ms（[04 §4.2](04-INTERFACES.md)、[03 §2.4](03-DATA.md)）——两条链路不必同频；④ **固定值**，不引入自适应或退避，便于按 T-EXT-19 检查"无常驻轮询、弹窗关闭后无残留定时器" | 已解决 |
 | E8 | MV3 Worker 在上传期间的保活方案与失败提示文案（**本表此前漏登记**，[13 §7.2](13-ROADMAP.md) 已登记为阶段 2.5 的待确认项；方案的落点约束见 §3「保活」与 §6.3 的「Worker 回收风险」） | 阶段 2.5（**未解决**） |
+| E9 | 扩展对**尚未实现端点**的失败处置：`/api/sites` 此前恒 `501`，而调用点把它包在 `try/catch` 里**静默 `return`** → 候选永不入队（日志实测 214 条 `status=501`）；`/api/jobs`、`/api/preview`、`/api/plan/import`、`/api/upload`（三方法）目前仍是 `501`（已实现清单见 [04 §2.3](04-INTERFACES.md) 的「当前实现状态」）。桌面端已补齐 `/api/sites` 与 `/api/mode`，但扩展对"端点缺失/不可用"应给**可诊断**的降级（记一次日志或一次性提示），**不得静默丢弃候选** | 随 `/api/upload` 落地一并定（阶段 4） |

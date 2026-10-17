@@ -151,6 +151,9 @@ type fakeMedia struct {
 	noLength bool
 	// requireAuth 非空时要求请求头逐值匹配，否则 401。
 	requireAuth map[string]string
+	// requireRange 为真时，不带 Range 的请求回 403（模拟新片场 CDN：
+	// 把"没有 Range 的直链请求"当成非播放器请求拒绝）。
+	requireRange bool
 	// redirectTo 非空时先 302 到该地址（用于验证凭据不跨主机转发）。
 	redirectTo string
 
@@ -168,6 +171,7 @@ func (f *fakeMedia) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body := f.body
 	ignoreRange, rejectRange, noLength := f.ignoreRange, f.rejectRange, f.noLength
 	requireAuth, redirectTo := f.requireAuth, f.redirectTo
+	requireRange := f.requireRange
 	f.mu.Unlock()
 
 	for key, want := range requireAuth {
@@ -184,6 +188,10 @@ func (f *fakeMedia) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rangeHeader := r.Header.Get("Range")
 	if rangeHeader != "" && rejectRange {
 		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	if rangeHeader == "" && requireRange {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 

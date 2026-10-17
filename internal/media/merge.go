@@ -131,7 +131,10 @@ func (d *Downloader) executeTracks(
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}, nil
+
+	result := Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}
+	d.attachSubtitles(req, dirs, &result)
+	return result, nil
 }
 
 // downloadTrack 取一条轨的字节——**复用 P1 的取字节实现**（[05 §4.6.4]：

@@ -45,6 +45,28 @@ const (
 	// ExtensionOriginSettingKey 是 `settings.extension_origin`（[03 §2.4]）。
 	// 规范出处是 [01 §2.1]："若需要临时用其他 ID 调试，可通过设置项覆盖"。
 	ExtensionOriginSettingKey = "extension_origin"
+
+	// ClientHeaderName / ClientHeaderValue 是扩展显式带上的身份标记（[04 §2.2]）。
+	//
+	// 为什么必须有它：扩展 manifest 声明了 `host_permissions`，Chrome 因此把它的
+	// 跨源请求当成 **CORS-exempt**——既**不带 `Origin`**，也不要求 CORS 响应头。
+	// 2026-10-16 实测：扩展确实在跑、请求路径也对，桌面端日志里却全是
+	// `origin_present=false` 的 403。只认 `Origin` 的白名单会把扩展自己挡在门外。
+	//
+	// 网页伪造不了这个组合：网页 JS 想设自定义头，浏览器会先发 CORS 预检，而
+	// **预检本身不是 CORS-exempt**——它一定带 `Origin`，于是在白名单处被拦下；
+	// `<img>` / `<form>` 这类标签也设不了自定义头。因此"无 Origin + 带本头"
+	// 只可能是扩展或本机进程。
+	//
+	// 别把因果写反：这个头**不会**让扩展的请求开始带 `Origin`。CORS-exempt 是
+	// 请求级豁免——预检也不会发生——所以放行后的日志仍然是
+	// `origin_present=false` + `status=200`（2026-10-16 实测）。它的唯一作用
+	// 是给桌面端一个"这是扩展"的可校验标记。
+	ClientHeaderName = "X-Liudi-Client"
+
+	// ClientHeaderValue 是上面的固定取值，两端逐字一致（扩展侧见
+	// `extension/js/eagle-bridge.js` 的 `EAGLE_BRIDGE_CLIENT_HEADER`）。
+	ClientHeaderValue = "1"
 )
 
 // 上限与预算。**取值都只在本文件的这一处**，别处引用不复制。

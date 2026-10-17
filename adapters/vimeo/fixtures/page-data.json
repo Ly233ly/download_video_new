@@ -1,0 +1,74 @@
+{
+  "note": "pageData 脱敏夹具（[14 §5.5]、A-111）：结构逐字抄自匿名抓取的 https://player.vimeo.com/video/76979871 播放器页内联 JSON（核对时间见 README「最后核对」），只做三件事——地址换成 https://example.invalid/…、删掉 `request.signature`/`request.timestamp`/`request.expires`/`request.session`/`request.cookie*` 等会话与签名字段、把标题/上传者换成示例文案。顶层键是扩展侧 collectPageData 采到的**包装对象**（键名＝声明的全局名）。实测形态：**该视频 `request.files.progressive` 为空数组**（没有渐进式档位），`request.files.hls.cdns` 有 2 个 CDN，真实对象里每个 CDN 还有 `fallback_url`/`origin`，与声明的 `urlPaths` 无关，为精简略去。",
+  "pageUrl": "https://player.vimeo.com/video/76979871",
+  "declaredNames": ["playerConfig"],
+  "root": {
+    "playerConfig": {
+      "video": {
+        "id": 76979871,
+        "title": "【示例】脱敏后的视频标题",
+        "width": 1280,
+        "height": 720,
+        "duration": 300,
+        "thumbnail_url": "https://example.invalid/thumb/76979871.jpg",
+        "owner": { "id": 1234, "name": "示例作者" },
+        "unlisted_hash": "8272103f6e",
+        "fps": 24
+      },
+      "request": {
+        "files": {
+          "hls": {
+            "default_cdn": "akfire_interconnect_quic",
+            "separate_av": true,
+            "cdns": {
+              "akfire_interconnect_quic": {
+                "avc_url": "https://example.invalid/hls/akfire/avc.m3u8",
+                "url": "https://example.invalid/hls/akfire/master.m3u8"
+              },
+              "fastly_skyfire": {
+                "avc_url": "https://example.invalid/hls/fastly/avc.m3u8",
+                "url": "https://example.invalid/hls/fastly/master.m3u8"
+              }
+            }
+          },
+          "dash": {
+            "cdns": {
+              "akfire_interconnect_quic": {
+                "avc_url": "https://example.invalid/dash/akfire/avc.mpd",
+                "url": "https://example.invalid/dash/akfire/master.mpd"
+              }
+            }
+          },
+          "progressive": []
+        }
+      }
+    }
+  },
+  "expect": {
+    "title": "【示例】脱敏后的视频标题",
+    "cover": "https://example.invalid/thumb/76979871.jpg",
+    "groupKey": "76979871",
+    "separateAv": false,
+    "candidates": [
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "m3u8",
+        "streamId": "76979871:video:1",
+        "url": "https://example.invalid/hls/akfire/avc.m3u8"
+      },
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "m3u8",
+        "streamId": "76979871:video:2",
+        "url": "https://example.invalid/hls/fastly/avc.m3u8"
+      }
+    ],
+    "notes": [
+      "只声明了 video：HLS 的 m3u8 自带音轨，pageData 不产出 audio 候选，因此 separateAv 为 false（真实下载里音视频在同一清单内）",
+      "`request.files.dash.cdns.*` 未声明（声明只覆盖 hls 与 progressive）：换 CDN 靠 `hls.cdns.*` 的 2 条候选",
+      "不带 `playerConfig.` 前缀的孪生流在本夹具里取不到任何值（包装对象的根只有 `playerConfig` 一个键），用于验证前缀兜底不会重复产出候选"
+    ]
+  }
+}

@@ -659,6 +659,26 @@ func contextRebuildable(mediaKind string, resolvedKind *string, sourceURL string
 	}
 }
 
+// ClearPlanPreview 在缓存清理删掉预览文件后把 `preview_path` 回写为 NULL（[05 §11]、B-405）。
+//
+// **必须带上刚删掉的那个路径做匹配**：只有"记录指向的正是这份文件"时才清空。
+// 这是"无法证明归属就不动"在数据库侧的落点——如果预览已经指向别处（重新生成过，
+// 或用户换了输出目录），这里顺手抹掉会让界面丢掉一张仍然有效的图。
+//
+// 刻意**不**动 `updated_at`：清缓存不是计划状态变化，改它会让列表顺序与
+// 调度用的时间戳跟着抖一下（[03 §2.1] 的 `updated_at` 语义是"记录最后变化"）。
+func (db *DB) ClearPlanPreview(ctx context.Context, id, previewPath string) error {
+	if id == "" || previewPath == "" {
+		return errors.New("清空预览路径需要计划标识与路径")
+	}
+	if _, err := db.sql.ExecContext(ctx,
+		`UPDATE plans SET preview_path = NULL WHERE id = ? AND preview_path = ?`,
+		id, previewPath); err != nil {
+		return fmt.Errorf("清空预览路径失败: %w", err)
+	}
+	return nil
+}
+
 // execPlanTransition 执行带状态守卫的状态转换。
 //
 // 影响 0 行时区分两种原因：记录不存在（ErrPlanNotFound）与状态不满足守卫（ErrPlanStateChanged）。

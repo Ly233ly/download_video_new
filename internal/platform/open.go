@@ -21,10 +21,24 @@ const (
 
 // openLauncher 负责真正启动进程，抽成变量以便测试替换：
 // 单元测试不能弹出资源管理器窗口。
+//
+// 用 Start + Release 而不是 Run：**explorer.exe 即使成功打开窗口也经常返回
+// 非 0 退出码**（真机实测：同一台机器上 `explorer.exe <dir>` 与
+// `explorer.exe /select,<file>` 都成功弹出了窗口，退出码都是 1）。用 Run 会
+// 把"已经打开成功"误判成失败——这是真机上"打开所在文件夹"出现红字
+// "打开文件夹失败"的根因。
+//
+// Start 只负责创建进程：它报错才说明真的没打开；explorer.exe 是脱离式 GUI
+// 进程，创建后不需要等它退出。Release 立即关闭句柄，因此既不需要 Wait，
+// 也没有 [12 §9] C1 所禁止的无主 goroutine。
 var openLauncher = func(name string, args ...string) error {
-	// 用 Run 而不是 Start：Start 之后必须 Wait 才不泄漏句柄，而 Wait 又要放进
-	// 一个无主 goroutine（[12 §9] 的 C1 禁止）。explorer.exe 正常路径下立即返回。
-	return exec.Command(name, args...).Run()
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Release 的返回值只影响句柄回收，不影响"是否已打开"，忽略即可。
+	_ = cmd.Process.Release()
+	return nil
 }
 
 // OpenFolder 在资源管理器里打开一个目录，或在其中选中一个文件（B-309）。

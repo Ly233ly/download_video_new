@@ -40,6 +40,12 @@ type DownloadRequest struct {
 	// StreamPlan 是轨道描述；它已经落库，因此**不得包含**签名 URL 或解密键。
 	StreamPlan []StreamTrack
 
+	// BrowserMode 表示这次是 P6（[05 §4.4]）：引擎不取字节，只合并盘上的轨道。
+	//
+	// 与 StreamPlan 的关系：P6 的轨道地址就是**落盘文件的路径**，由
+	// [media.UploadTrackPath] 按计划与轨道名唯一给出，不在 StreamPlan 里。
+	BrowserMode bool
+
 	// TempDir 是临时目录的**父目录**（`...\临时`）：按任务归属建 `临时\<plan_id>\`
 	// 是引擎的事（[05 §11]）。布局本身由 [internal/platform] 的权威函数给出。
 	TempDir string
@@ -461,6 +467,10 @@ func (s *Service) StartPlans(ctx context.Context) error {
 		defer close(done)
 		s.runScheduleLoop(loopCtx)
 	}()
+
+	// 缓存自动清理跟着调度循环一起起停：它读的是保留期设置，
+	// 与下载用的都是同一份 runtime context，退出时由 StopPlans 的 wg.Wait 收尾。
+	s.startCacheAutoClean(loopCtx)
 	return nil
 }
 
@@ -660,6 +670,13 @@ func (s *Service) executePlan(
 		// 内存里没有轨道地址（进程重启过）：落库投影里**没有地址**（[03 §2.1.1]），
 		// 因此取不回 P3 的两条轨——[05 §9] 允许这种计划按"还能重新解析的路径"重试。
 		streamPlan = decodeStreamPlan(plan.StreamPlan)
+	}
+
+	// 浏览器中转（P6，[05 §4.4]）没有"地址"这一步：字节由扩展分片送进来，
+	// 调度侧只做等待与执行。它**不进改路循环**——§4.0 的改路表里
+	// browser 是明确禁止的（"没有备胎"）。
+	if resolved == store.PlanMediaBrowser {
+		return s.executeBrowserPlan(planCtx, plan, dirs)
 	}
 
 	fellBack := false

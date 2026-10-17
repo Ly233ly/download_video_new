@@ -33,6 +33,13 @@
     const FALLBACK_ICON = "icons/icon-128.png";
     // 04 §2.3.2：`Health.apiProtocol` 当前为 1。不匹配时提示并禁用依赖新协议的动作。
     const EXPECTED_API_PROTOCOL = 1;
+    // 开发者调试模式开关的存储键：与 extension/js/debug-capture-logic.js 的
+    // STORAGE_KEY 保持一致（popup 不加载那个文件，避免为一个开关多一次脚本
+    // 请求）。值形如 { enabled: boolean, updatedAt: number }；缺失 = 关闭。
+    const DEBUG_CAPTURE_STORAGE_KEY = "liudiDebugCapture";
+    // 任务行固定行高：任务行比候选行多出状态/进度/保存位置与逐条操作按钮，
+    // P-105 的 56px 只适用于候选行；这里仍是固定值（虚拟滚动按固定行高换算）。
+    const TASK_ROW_HEIGHT = 140;
 
     const zhHans = {
         product: "留底下载器", candidates: "候选", tasks: "任务", settings: "设置",
@@ -92,6 +99,14 @@
         invalidOutputName: "请输入有效的 Windows 文件名",
         enhancedDiscovery: "增强发现",
         enhancedDiscoveryHint: "站点专用注入脚本不在本版本内提供，后续阶段随站点适配器启用。",
+        debugCapture: "开发者调试",
+        debugCaptureHint: "把当前页的采集信息写入本机调试文件，默认关闭",
+        debugCaptureInfo: "开启后，扩展会在网页加载完成时自动采集一次，也可点下方按钮立即采集；记录写入桌面端数据目录的 debug 子目录（JSONL，按天切分）。这是完整采集：页面 URL（含签名参数）、请求/响应头（含 Cookie、Authorization、Referer 等原值）、document.cookie、localStorage/sessionStorage、页面 HTML、video 状态、适配器匹配、pageData 结构与网络请求全量。记录文件只用于本地排错、不参与下载也不上传，但含敏感信息——不要分享或提交；排障后可清空 debug 目录。",
+        captureDebugNow: "采集当前页",
+        captureDebugNowHint: "写入桌面端 debug/capture-日期.jsonl；需先连接桌面端",
+        captureDebugNowBusy: "采集中…",
+        captureDebugNowDone: "调试记录已写入本机",
+        captureDebugNowFailed: "采集失败：{reason}",
         batchTitle: "批量操作", batchBody: "每个内容会创建独立任务，不会把不同视频的音轨混在一起。",
         selectAllImport: "批量导入 Eagle", selectAllLocal: "批量仅下载", copySelected: "复制链接"
     };
@@ -115,6 +130,9 @@
         apiProtocol: null,
         browserDownloadMode: false,
         modeBusy: false,
+        // 开发者调试模式：默认关闭；启动时从 chrome.storage.local 读一次。
+        debugCapture: false,
+        debugCaptureBusy: false,
         candidates: [],
         groups: [],
         activeGroupId: "",
@@ -221,13 +239,135 @@
         return state.plans.map(plan => logic.taskView(plan));
     }
 
+    // ---------------------------------------------------------------- 详情封面
+
     /**
-     * P-107：行的缩略图一律是**图片 URL**。
-     * `data:`（旧版的 base64 帧缓存）在这里被主动丢弃——那正是要治的内存常驻。
+     * 详情面板的**按需预览帧**（07 §6.2 `P-107` 的唯一例外：单张、只保留当前选中项）。
+     *
+     * 每个标签**最多请求一次**：`loaded` 一旦置位就不再复用网络，失败也不重试
+     * （P-109：关闭后不得残留轮询或定时任务——这里只有一次性的 `send()`）。弹窗关闭
+     * 时整个页面销毁，缓存随之消失；换标签时由 `resetCoverCaches()` 作废。
      */
-    function candidateThumbUrl(group) {
-        const url = String(group?.thumbnailUrl || "");
-        return /^https?:\/\//i.test(url) ? url : asset(FALLBACK_ICON);
+    const mediaPreviews = { tabId: "", loaded: false, frames: {}, pending: null, ticket: 0 };
+
+    /** 已经加载失败过的 http 封面 URL（签名过期/防盗链）：不再重试，直接走兜底。 */
+    const brokenCovers = new Set();
+
+    /** 换标签后封面相关的缓存全部作废（帧缓存 + 坏封面记录）。 */
+    function resetCoverCaches() {
+        mediaPreviews.tabId = "";
+        mediaPreviews.loaded = false;
+        mediaPreviews.frames = {};
+        mediaPreviews.pending = null;
+        mediaPreviews.ticket += 1;
+        brokenCovers.clear();
+    }
+
+    function ensureMediaPreviews() {
+        const tabId = String(state.tab?.id ?? "");
+        if (!tabId || state.disposed) return Promise.resolve(mediaPreviews.frames);
+        if (mediaPreviews.tabId !== tabId) {
+            mediaPreviews.tabId = tabId;
+            mediaPreviews.loaded = false;
+            mediaPreviews.frames = {};
+            mediaPreviews.pending = null;
+            mediaPreviews.ticket += 1;
+        }
+        if (mediaPreviews.loaded) return Promise.resolve(mediaPreviews.frames);
+        if (mediaPreviews.pending) return mediaPreviews.pending;
+        const ticket = mediaPreviews.ticket;
+        mediaPreviews.pending = send(logic.mediaPreviewsRequest(tabId))
+            .then(response => {
+                if (state.disposed || ticket !== mediaPreviews.ticket) return mediaPreviews.frames;
+                mediaPreviews.loaded = true;
+                mediaPreviews.frames = response && typeof response === "object" && !Array.isArray(response)
+                    ? response
+                    : {};
+                return mediaPreviews.frames;
+            })
+            .catch(() => {
+                // 没有预览帧不是错误：保持占位块，并且**不重试**（P-109）。
+                if (ticket === mediaPreviews.ticket) mediaPreviews.loaded = true;
+                return mediaPreviews.frames;
+            })
+            .then(frames => {
+                if (ticket === mediaPreviews.ticket) mediaPreviews.pending = null;
+                return frames;
+            });
+        return mediaPreviews.pending;
+    }
+
+    /** 按 `groupKey` 在缓存里命中一张可用帧；没有就回空串（回空串＝保持占位块）。 */
+    function cachedPreviewFrame(key) {
+        return key ? logic.previewFrameUrl(mediaPreviews.frames[key]) : "";
+    }
+
+    /**
+     * 帧到手后只重绘检查器。检查器不是列表容器、也不在候选列表的祖先链上，允许整体
+     * 重绘（列表纪律见 P-102）；候选已切换或本来就没帧时不重绘，避免无谓抖动。
+     */
+    function requestPreviewFrame(group) {
+        ensureMediaPreviews()
+            .then(frames => {
+                if (state.disposed || state.activeGroupId !== group.id) return;
+                if (logic.previewFrameUrl(frames?.[group.groupKey])) renderInspector();
+            })
+            .catch(() => undefined);
+    }
+
+    /**
+     * 占位块：与列表一致的兜底视觉（同一张 `icons/icon-128.png`），但**不是**
+     * `<img alt=…>`——旧版正是用一个加载失败的 `<img alt=group.title>` 画出了
+     * "白框 + 候选标题"（抖音精选页实测截图）。`role="img"` + `aria-label` 保留原来
+     * `alt` 提供的无障碍名称，而文字不会画到画面上。
+     */
+    function inspectorPlaceholder(group) {
+        const block = el("div", {
+            className: "bridge-inspector-media bridge-inspector-placeholder",
+            attrs: { role: "img", "aria-label": String(group?.title || "") }
+        });
+        // CSS 只给 `.bridge-inspector-preview img, video` 定尺寸（`.bridge-inspector-media`
+        // 本身没有规则），换成 div 就得自己占满，否则面板高度会跳动。
+        block.style.width = "100%";
+        block.style.height = "100%";
+        block.style.backgroundImage = `url("${asset(FALLBACK_ICON)}")`;
+        block.style.backgroundRepeat = "no-repeat";
+        block.style.backgroundPosition = "center";
+        block.style.backgroundSize = "56px";
+        return block;
+    }
+
+    /**
+     * 详情面板的封面元素：① http 封面 → `<img>`；② 缓存里有预览帧 → 那一张 `data:`
+     * 图；③ 其余 → 占位块（并按需补一次预览帧）。**任何分支都不会渲染带 `alt` 文字的
+     * 坏图**，也不会给 `<img>` 赋空 `src`（空 src 会让浏览器去请求页面自身）。
+     */
+    function inspectorMedia(group) {
+        let plan = logic.inspectorThumbPlan(group);
+        // 已经证明加载不了的 http 封面（签名过期/防盗链）不再重试：当作"没有 http 封面"
+        // 处理，改走按需预览帧 → 占位块那条路，否则"渲染坏图 → error → 重绘"会绕成死循环。
+        if (plan.kind === "url" && brokenCovers.has(plan.url)) {
+            plan = logic.inspectorThumbPlan({ ...group, thumbnailUrl: "" });
+        }
+        if (plan.kind === "url") {
+            const image = el("img", { className: "bridge-inspector-media", attrs: { src: plan.url, alt: "" } });
+            // 签名过期/防盗链的封面会加载失败：那时退回占位块并补一次预览帧，而不是留
+            // 一个白框（用户报告的另一半症状："别的网站也会…不显示封面"）。
+            const coverUrl = plan.url;
+            image.addEventListener("error", () => {
+                brokenCovers.add(coverUrl);
+                if (state.disposed || !image.isConnected) return;
+                image.replaceWith(inspectorPlaceholder(group));
+                requestPreviewFrame(group);
+            });
+            return image;
+        }
+        if (plan.kind === "preview") {
+            const frame = cachedPreviewFrame(plan.key);
+            if (frame) return el("img", { className: "bridge-inspector-media", attrs: { src: frame, alt: "" } });
+            requestPreviewFrame(group);
+        }
+        return inspectorPlaceholder(group);
     }
 
     // ---------------------------------------------------------------- 骨架构建
@@ -326,13 +466,39 @@
             className: "bridge-group-list",
             attrs: { id: "bridgeGroupList", role: "listbox", "aria-label": t("candidates") }
         });
+        // 空态：检查器默认收起，不能只在检查器里提示"没有可用内容"。
+        const empty = el("div", {
+            className: "bridge-empty-state",
+            attrs: { id: "bridgeCandidateEmpty", role: "status" }
+        });
+        empty.hidden = true;
         const sidebar = el("aside", {
             className: "bridge-sidebar",
-            children: [sidebarHeader, el("div", { className: "bridge-list-viewport", children: [list] })]
+            children: [sidebarHeader, el("div", { className: "bridge-list-viewport", children: [list, empty] })]
         });
         const inspector = el("section", {
             className: "bridge-inspector",
             attrs: { id: "bridgeInspector", "aria-label": t("selectVersion") }
+        });
+        // 设计稿的弹窗是单列、没有检查器（mockup.html:217-260）。把检查器叠到
+        // 列表下方、默认收起：列表占满宽度，需要时点开标题行在剩余空间里滚动。
+        const inspectorDetails = el("details", {
+            className: "bridge-inspector-details",
+            attrs: { id: "bridgeInspectorDetails" },
+            children: [
+                el("summary", {
+                    className: "bridge-inspector-summary",
+                    children: [
+                        el("span", { className: "bridge-inspector-chevron", attrs: { "aria-hidden": "true" } }),
+                        el("span", {
+                            className: "bridge-inspector-summary-text",
+                            attrs: { id: "bridgeInspectorSummaryText" },
+                            text: t("selectVersion")
+                        })
+                    ]
+                }),
+                inspector
+            ]
         });
         const batchBar = el("div", {
             className: "bridge-batch-bar",
@@ -347,7 +513,7 @@
             dataset: { footer: "candidates" }
         });
         contact(panel,
-            el("div", { className: "bridge-media-layout", children: [sidebar, inspector] }),
+            el("div", { className: "bridge-media-layout", children: [sidebar, inspectorDetails] }),
             batchBar,
             footer);
         return panel;
@@ -430,7 +596,7 @@
             viewport: root.querySelector(".bridge-sidebar .bridge-list-viewport"),
             placeholderUrl: asset(FALLBACK_ICON),
             getItemId: item => String(item?.id || ""),
-            getImageUrl: index => candidateThumbUrl(state.groups[index]),
+            getImageUrl: index => logic.rowThumbUrl(state.groups[index]),
             createRowContent: row => buildCandidateRow(row),
             patchRow: patchCandidateRow
         });
@@ -440,11 +606,10 @@
             container: root.querySelector("#bridgeTaskList"),
             viewport: root.querySelector("#bridgeTaskList").parentElement,
             placeholderUrl: asset(FALLBACK_ICON),
+            rowHeight: TASK_ROW_HEIGHT,
             getItemId: item => String(item?.id || ""),
-            getImageUrl: index => {
-                const task = taskViews()[index];
-                return /^https?:\/\//i.test(task?.thumbnailUrl || "") ? task.thumbnailUrl : asset(FALLBACK_ICON);
-            },
+            // 与候选列表同一条规则：**只**收 http(s) 封面 URL，其余回空串走占位图（P-107）。
+            getImageUrl: index => logic.rowThumbUrl(taskViews()[index]),
             createRowContent: row => buildTaskRow(row),
             patchRow: patchTaskRow
         });
@@ -557,9 +722,11 @@
 
         const actions = row.querySelector(".bridge-task-actions");
         if (!actions) return;
+        // 行高是固定值（虚拟滚动的前提）：任务行最多 3 个操作按钮，保证
+        // 按钮不换行挤掉文案；"打开来源"改由桌面端任务页提供。
         const signature = [
             task.id, task.status, busy ? "1" : "0", desktopAvailable ? "1" : "0",
-            task.canOpenOutput ? "1" : "0", task.canOpenSource ? "1" : "0",
+            task.canOpenOutput ? "1" : "0",
             task.canImportExisting ? "1" : "0", task.canRetry ? "1" : "0",
             state.eagleAvailable === false ? "0" : "1"
         ].join("|");
@@ -579,7 +746,6 @@
             }
         }
         if (task.canOpenOutput) actions.appendChild(taskActionButton(task.id, "open-task-folder", t("openFolder"), busy || !desktopAvailable));
-        if (task.canOpenSource) actions.appendChild(taskActionButton(task.id, "open-task-source", t("openSource"), busy));
         if (task.active) actions.appendChild(taskActionButton(task.id, "stop-task", t("stop"), busy || !desktopAvailable));
         else if (task.canRetry) actions.appendChild(taskActionButton(task.id, "retry-task", t("retry"), busy || !desktopAvailable));
         actions.appendChild(taskActionButton(task.id, "remove-task", t("removeTask"), busy || !desktopAvailable, "bridge-danger-button"));
@@ -616,6 +782,19 @@
 
         // P-101/P-103：由控制器判定"集合是否真的变了"；不变就只原位重绘。
         candidateList.controller?.setItems(state.groups);
+        // 候选为空时列表里没有任何行，必须单独给空态（检查器默认收起）。
+        const empty = root.querySelector("#bridgeCandidateEmpty");
+        if (empty) {
+            empty.hidden = state.groups.length > 0;
+            if (state.groups.length === 0) {
+                clearChildren(empty);
+                contact(empty,
+                    el("h2", { text: t("noMedia") }),
+                    el("p", { text: t("noMediaBody") }));
+            }
+        }
+        const inspectorDetails = root.querySelector("#bridgeInspectorDetails");
+        if (inspectorDetails) inspectorDetails.hidden = state.groups.length === 0;
         // B-206：滚动位置保持——只有跟随最新时才滚到底部。
         if (followLatest && state.groups.length) {
             requestAnimationFrame(() => {
@@ -739,6 +918,9 @@
         const inspector = root.querySelector("#bridgeInspector");
         if (!inspector) return;
         const group = activeGroup();
+        // 详情抽屉的标题行同时是开关：显示当前候选项，收起时也能点开。
+        const summaryText = root.querySelector("#bridgeInspectorSummaryText");
+        if (summaryText) summaryText.textContent = group ? `${t("selectVersion")} · ${group.title}` : t("noMedia");
         if (!group) {
             clearChildren(inspector);
             inspector.appendChild(el("div", {
@@ -792,7 +974,10 @@
         inspector.appendChild(el("figure", {
             className: "bridge-inspector-preview",
             children: [
-                el("img", { className: "bridge-inspector-media", attrs: { src: candidateThumbUrl(group), alt: group.title } }),
+                // 详见 `inspectorMedia()`：http 封面 / 按需预览帧 / 占位块三选一。
+                // 旧版在这里无条件渲染 `<img src=候选封面 alt=标题>`，加载失败就被浏览器
+                // 画成"白框 + 标题文字"（用户截图里的详情面板）；现在任何分支都不带 `alt` 文字。
+                inspectorMedia(group),
                 ...(duration ? [el("figcaption", { text: duration })] : [])
             ]
         }));
@@ -807,12 +992,12 @@
         }));
         for (const field of buildSelectionFields(group, selection)) inspector.appendChild(field);
 
-        const summaryText = !delivery.canDownload ? t("desktopUnavailableHint")
+        const actionSummaryText = !delivery.canDownload ? t("desktopUnavailableHint")
             : delivery.preferLocal ? t("localDownloadInfo")
                 : selection.mode === "resolver" ? t("resolverInfo")
                     : selection.mode === "manifest" ? t("manifestInfo")
                         : selection.mode === "tracks" && selected.length > 1 ? t("mergeInfo") : t("directInfo");
-        inspector.appendChild(el("div", { className: "bridge-action-summary", children: [el("span", { text: summaryText })] }));
+        inspector.appendChild(el("div", { className: "bridge-action-summary", children: [el("span", { text: actionSummaryText })] }));
         if (!effective.ok) {
             inspector.appendChild(el("div", {
                 className: "bridge-field-error",
@@ -1114,6 +1299,39 @@
 
         // 分组 3：诊断
         body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsDiagnostics") }));
+        // 开发者调试：显式 opt-in，默认关闭；开关状态是扩展侧唯一权威
+        // （chrome.storage.local），桌面端只在收到 POST 时落盘。
+        body.appendChild(settingsRow(
+            t("debugCapture"),
+            t("debugCaptureHint"),
+            el("span", {
+                className: "bridge-switch",
+                children: [el("input", {
+                    attrs: {
+                        type: "checkbox",
+                        role: "switch",
+                        "data-setting": "debugCapture",
+                        ...(state.debugCapture ? { checked: "checked" } : {})
+                    }
+                })]
+            }),
+            t("debugCaptureInfo")
+        ));
+        body.appendChild(settingsRow(
+            t("captureDebugNow"),
+            t("captureDebugNowHint"),
+            el("button", {
+                className: "bridge-small-button",
+                attrs: {
+                    type: "button",
+                    "data-action": "capture-debug-now",
+                    ...(state.debugCapture && state.desktopAvailable && !state.debugCaptureBusy
+                        ? {}
+                        : { disabled: "disabled" })
+                },
+                text: state.debugCaptureBusy ? t("captureDebugNowBusy") : t("captureDebugNow")
+            })
+        ));
         body.appendChild(settingsRow(
             t("enhancedDiscovery"),
             t("enhancedDiscoveryHint"),
@@ -1142,7 +1360,10 @@
         try {
             const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
             if (state.disposed || ticket !== frames.tabTicket) return false;
+            const previousTabId = String(state.tab?.id ?? "");
             state.tab = tab || null;
+            // 换标签后详情面板的预览帧缓存（和坏封面记录）都属于上一个标签，就地作废。
+            if (previousTabId !== String(state.tab?.id ?? "")) resetCoverCaches();
             return true;
         } catch (_error) {
             return false;
@@ -1240,11 +1461,14 @@
     async function refreshCandidates() {
         const ticket = ++frames.candidateTicket;
         const requestedTabId = String(state.tab?.id || "");
-        const data = await ask({ Message: "getAllData" }).catch(() => null);
+        // 候选快照走 background.js 的**传统通道**（`getAllData`）：它回的是原始
+        // `cacheData`（`{ "<tabId>": [候选…] }`），**没有** `{ok,data}` 外壳，
+        // 所以必须用 `send` 而不是 `ask`——用 `ask` 会在这里抛错并被吞掉，
+        // 结果就是「已连接」却永远「已捕获 0 个内容」(B-201/T-EXT-01)。
+        const snapshot = await send(logic.candidateSnapshotRequest()).catch(() => null);
         if (state.disposed || ticket !== frames.candidateTicket) return false;
         if (requestedTabId !== String(state.tab?.id || "")) return false;
-        const cache = data && typeof data === "object" && !Array.isArray(data) ? data : {};
-        const items = Array.isArray(cache[requestedTabId]) ? cache[requestedTabId].slice(-400) : [];
+        const items = logic.candidateItemsFromSnapshot(snapshot, requestedTabId).slice(-400);
         state.candidates = items.map(item => ({ ...item, __scope: "current" }));
         rebuildGroups();
         return true;
@@ -1565,6 +1789,72 @@
         }
     }
 
+    // ------------------------------------------------------------ 开发者调试模式
+
+    function debugCaptureEnabledValue(value) {
+        if (value === true) return true;
+        return Boolean(value && typeof value === "object" && value.enabled === true);
+    }
+
+    /** 启动时读一次开关（异步，不阻塞 refreshAll）。 */
+    function loadDebugCaptureState() {
+        try {
+            chrome.storage.local.get([DEBUG_CAPTURE_STORAGE_KEY], items => {
+                if (state.disposed) return;
+                state.debugCapture = debugCaptureEnabledValue(items ? items[DEBUG_CAPTURE_STORAGE_KEY] : undefined);
+                if (state.view === "settings") renderSettings();
+            });
+        } catch (_error) {
+            state.debugCapture = false;
+        }
+    }
+
+    async function changeDebugCapture(enabled) {
+        const next = Boolean(enabled);
+        try {
+            await chrome.storage.local.set({
+                [DEBUG_CAPTURE_STORAGE_KEY]: { enabled: next, updatedAt: Date.now() }
+            });
+        } catch (error) {
+            showToast(String(error?.message || error), "error", 4200);
+            renderSettings();
+            return;
+        }
+        state.debugCapture = next;
+        renderSettings();
+        // 打开开关立刻采集一次：用户期望"打开网页后马上能看到产物"，
+        // 而不是等下一次页面加载完成。关闭时不做任何清理（记录留在桌面端）。
+        if (next && state.desktopAvailable) captureDebugNow();
+    }
+
+    async function captureDebugNow() {
+        if (state.debugCaptureBusy) return;
+        if (!state.debugCapture) {
+            showToast(t("captureDebugNowFailed", { reason: t("debugCapture") }), "error", 4200);
+            return;
+        }
+        if (!state.desktopAvailable) {
+            showToast(t("desktopUnavailableHint"), "error", 4200);
+            return;
+        }
+        const tabId = Number(state.tab?.id);
+        if (!Number.isInteger(tabId)) {
+            showToast(t("captureDebugNowFailed", { reason: t("debugCapture") }), "error", 4200);
+            return;
+        }
+        state.debugCaptureBusy = true;
+        renderSettings();
+        try {
+            await ask({ eagleBridge: "debugCapture", tabId });
+            showToast(t("captureDebugNowDone"));
+        } catch (error) {
+            showToast(t("captureDebugNowFailed", { reason: String(error?.message || error) }), "error", 4200);
+        } finally {
+            state.debugCaptureBusy = false;
+            if (!state.disposed) renderSettings();
+        }
+    }
+
     async function connectDesktop() {
         const label = root.querySelector("#bridgeConnectionLabel");
         if (label) label.textContent = t("connecting");
@@ -1639,6 +1929,7 @@
             `hiddenSegments=${state.hiddenSegmentCount}`,
             `plans=${state.plans.length}`,
             `browserDownloadMode=${state.browserDownloadMode}`,
+            `debugCapture=${state.debugCapture}`,
             `candidateRows=${candidateList.controller?.nodeCount || 0}`
         ];
         navigator.clipboard.writeText(lines.join("\n"))
@@ -1757,6 +2048,7 @@
             else if (action === "open-download-folder") openDownloadFolder();
             else if (action === "clear-media") clearCurrentMedia();
             else if (action === "copy-diagnostics") copyDiagnostics();
+            else if (action === "capture-debug-now") captureDebugNow();
         });
 
         root.addEventListener("input", event => {
@@ -1772,6 +2064,10 @@
         root.addEventListener("change", event => {
             if (event.target.matches("[data-setting='browserDownloadMode']")) {
                 changeBrowserDownloadMode(event.target.checked);
+                return;
+            }
+            if (event.target.matches("[data-setting='debugCapture']")) {
+                changeDebugCapture(event.target.checked);
                 return;
             }
             const select = event.target.closest("[data-selection]");
@@ -1926,6 +2222,7 @@
 
     (async () => {
         initShell();
+        loadDebugCaptureState();
         await refreshAll();
     })().catch(error => {
         if (state.disposed) return;

@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,27 @@ func TestOpenFolder_FileSelectsIt(t *testing.T) {
 	}
 	if !strings.Contains((*calls)[0], selectFlag+file) {
 		t.Fatalf("%s 应与绝对路径连写，实际 %q", selectFlag, (*calls)[0])
+	}
+}
+
+// 启动器本身报错（例如进程创建失败）才是"真的没打开"；此时必须报错，
+// 且错误消息不得露出路径（[12 §3.3] 的 E3）。
+func TestOpenFolder_LauncherFailureIsReportedWithoutPath(t *testing.T) {
+	original := openLauncher
+	openLauncher = func(name string, args ...string) error {
+		return errors.New("boom")
+	}
+	t.Cleanup(func() { openLauncher = original })
+
+	dir := t.TempDir()
+	err := OpenFolder(dir)
+	if err == nil {
+		t.Fatal("启动器报错时应当返回错误")
+	}
+	if !strings.Contains(err.Error(), "打开文件夹失败") {
+		t.Fatalf("错误消息应是「打开文件夹失败」，实际 %q", err)
+	}
+	if strings.Contains(err.Error(), dir) {
+		t.Fatalf("错误消息不应露出路径，实际 %q", err)
 	}
 }

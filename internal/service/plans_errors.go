@@ -47,6 +47,10 @@ const (
 	CodeUploadAbandoned         = "upload_abandoned"
 	CodeBrowserModeSizeExceeded = "browser_mode_size_exceeded"
 	CodeUploadOffsetMismatch    = "upload_offset_mismatch"
+	// CodeInvalidSetting 是设置类输入校验失败（取值域见 [03 §2.4]，登记在 [05 §7.2]）。
+	// 它属于"输入错误直接拒绝、不重试"的一类：设置页保存失败时界面必须停在当前页
+	// 并保留用户输入（[04 §3.3.5]），而不是悄悄改掉一半或退回默认值。
+	CodeInvalidSetting = "invalid_setting"
 	// CodeContextExpired 与 store 里的常量同一个码，只是从这里引用，避免两处字面量漂移。
 	CodeContextExpired = store.CodeContextExpired
 
@@ -103,6 +107,7 @@ var codeMessages = map[string]string{
 	CodeUploadAbandoned:                  "上传会话已超时",
 	CodeBrowserModeSizeExceeded:          "文件超过浏览器模式的体积上限，请改用软件下载",
 	CodeUploadOffsetMismatch:             "上传偏移不匹配，请从返回位置继续",
+	CodeInvalidSetting:                   "设置项取值非法，请检查后重试",
 	CodeContextExpired:                   "任务上下文已失效，请重新创建任务",
 
 	CodePlanNotFound:          "任务不存在",
@@ -195,10 +200,23 @@ func newError(code string, cause error) *Error {
 
 // CodeOf 返回错误的机器码；非 Service 错误返回 CodeInternal。
 // 绑定层与 HTTP handler 用它填 [04 §2.4] 的错误响应。
+//
+// 三种形状都要认：`*Error` 与 `*DownloadError` 是主力（后者用字段而非方法
+// 承载码，两者不能同名共存）；而**带额外字段的错误**（如中转上传的
+// `upload_offset_mismatch` 要携带 `received`）用的是 `Code()/Message()`
+// 方法形态，不能漏（与 API 层的错误提取保持一致）。
 func CodeOf(err error) string {
 	var target *Error
 	if errors.As(err, &target) {
 		return target.Code
+	}
+	var download *DownloadError
+	if errors.As(err, &download) {
+		return download.Code
+	}
+	var coder interface{ Code() string }
+	if errors.As(err, &coder) && coder.Code() != "" {
+		return coder.Code()
 	}
 	return CodeInternal
 }

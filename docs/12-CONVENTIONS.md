@@ -126,6 +126,10 @@ internal/* → internal/platform
 
 路径可以出现在**本地日志**中便于排错，但**不得出现在诊断导出**与用户可见错误消息中。
 
+**开发者调试采集是唯一例外**（[04 §2.7](04-INTERFACES.md)）：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录完整 URL（含签名 query）、完整请求头 / 响应头值（Cookie、`Authorization`、Referer、Origin、UA、Range、Set-Cookie、ETag 等）、`document.cookie`、localStorage / sessionStorage、页面 HTML 与 video 全字段。这是为了复现"为什么页面没有候选""为什么这次下载失败"而刻意保留的完整值——半脱敏的快照无法定位签名、Cookie 或请求头相关的问题。
+
+但该文件因此是**敏感文件**：只允许本地排障使用，不要分享、不要提交仓库、不要贴到 issue/聊天；排障结束后可删除整个 `debug/` 目录。"仅开关开启时采集""快照不写 `chrome.storage`""Service Worker 休眠丢内存环"这三条边界不变。除这个显式开关下的例外，日志与其他诊断导出仍遵守上面的禁止记录规则。
+
 ### 4.4 性能记录
 
 关键操作记录耗时，默认阈值 **50 ms**，超阈值记一条结构化事件。
@@ -280,5 +284,5 @@ FFmpeg、FFprobe、yt-dlp、Deno 固定版本并记录校验和（[10 §5.4](10-
 | --- | --- | --- |
 | ~~Z1~~ | ~~静态分析与格式化的具体工具链~~ **已定**：格式化 `gofmt`（标准库、无配置）；静态检查 `go vet` + **`golangci-lint`**（启用 `errcheck` / `govet` / `ineffassign` / `staticcheck` / `unused`）。落点 `build/check-go.ps1`，由 §6.2 门禁第 1 项调用。**不引入** `gosec`（本项目的对手是自己出的 bug，见 [ADR-003](adr/ADR-003-simplified-security.md)），也不用全量 linter 集（噪声大） | 已解决 |
 | ~~Z2~~ | ~~前端类型检查与测试框架~~ **已定**：类型检查 `tsc --noEmit`（`strict`）；lint 用 ESLint（`typescript-eslint` + `eslint-plugin-react-hooks` 的 `recommended-latest`，[16 §5.1 C3](16-FRONTEND.md) 要求）；格式化 Prettier（含 `prettier-plugin-tailwindcss`）；测试 **Vitest** + `@testing-library/react` + `jsdom`。落点 `frontend/package.json` 的 `check` / `test` 脚本，由 §6.2 门禁第 4 项调用 | 已解决 |
-| Z3 | **契约编号引用有效性**的校验脚本：扫描 `docs/` 中出现的 `B-xxx` / `P-1xx` / `A-1xx` 与源码中的 `// B-xxx` 标注，报告指向不存在编号的引用、以及 02/07/14 中定义但从未被 11 覆盖的编号。**它只查引用有效性，不要求每条契约都被标注**（与 §2 的契约标注规则一致） | **主体已落地**：`tools/Check-ContractCoverage.ps1` 已覆盖"定义 → 11 覆盖"与 `B-101/102` 式分组展开（`RESULT: OK`：B 120 · P 10 · A 17）。**阶段 1 收尾两项**：① `docs/` 中出现的编号必须存在于对应定义文档（反向检查）；② [11 §2](11-ACCEPTANCE.md) 每行必须带「类型」列——缺口实例：`T-UI-08` 曾缺列，使 117 项里只有 116 项带类型（`98+17+1≠117`）。源码 `// B-xxx` 扫描待源码出现后启用 | 部分已解决（阶段 1 收尾） |
+| Z3 | **契约编号引用有效性**的校验脚本：扫描 `docs/` 中出现的 `B-xxx` / `P-1xx` / `A-1xx` 与源码中的 `// B-xxx` 标注，报告指向不存在编号的引用、以及 02/07/14 中定义但从未被 11 覆盖的编号。**它只查引用有效性，不要求每条契约都被标注**（与 §2 的契约标注规则一致）。**主体已落地**：`tools/Check-ContractCoverage.ps1` 已覆盖"定义 → 11 覆盖"与 `B-101/102` 式分组展开（`RESULT: OK`：**B 123 · P 10 · A 22**，2026-10-16 复跑值；落地当时是 B 120 · P 10 · A 17）。**阶段 1 收尾两项**：① `docs/` 中出现的编号必须存在于对应定义文档（反向检查）；② [11 §2](11-ACCEPTANCE.md) 每行必须带「类型」列——缺口实例：`T-UI-08` 曾缺列，使 117 项里只有 116 项带类型（`98+17+1≠117`）。源码 `// B-xxx` 扫描待源码出现后启用 | 部分已解决（阶段 1 收尾） |
 | ~~Z4~~ | ~~日志保留量的最终值~~ **已定**：单个文件 **10 MB**、保留 **5 个**轮转文件（总量上限约 **60 MB**）、**不额外按天清理**。**定义在 §4.5**，本行只引用、不重复第二份。依据：① 这三个值 12 §4.5 早已写入（"10 MB × 5 个文件"），本次只是把它从"默认"确认为**最终值**，取值不变；② 实现现状 `log/slog` + `lumberjack`（[`internal/logging/logging.go`](../internal/logging/logging.go) 的 `maxSizeMB = 10` / `maxBackups = 5` / 未设 `MaxAge`）与之一致，**不需要改实现**；③ 不按天清理的理由：§4.5 规定的是按**大小**轮转，全篇没有按时间的日志规则，而 [03 §2.4](03-DATA.md) 的 `cache_retention_days` 作用域是**缓存目录**（`临时`/`预览` 的归属见 [05 §11](05-DOWNLOAD.md)），不覆盖 [01 §8](01-ARCHITECTURE.md) 的 `logs\`；④ 6 个文件的硬上界已经满足"避免无限增长"，再叠加按天清理只会让排错可用的历史长度不确定 | 已解决 |

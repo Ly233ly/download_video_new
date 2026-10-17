@@ -207,6 +207,30 @@ describe('下载任务页', () => {
     expect(within(row).getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 
+  it('已取消行不显示 0% / 0 B，也不再画停在 0% 的进度条（真机反馈）', async () => {
+    await renderWith([
+      makePlan({
+        id: 'a',
+        outputName: '被停止的新片场.mp4',
+        status: 'canceled',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: null,
+        mediaKind: 'direct',
+        resolvedKind: 'page',
+      }),
+    ]);
+
+    const row = rowOf('被停止的新片场.mp4');
+    expect(within(row).getByText('已取消')).toBeInTheDocument();
+    // 旧界面在这里显示「已取消 · 0% · 0 B」，被用户当成下载器故障
+    expect(within(row).queryByText(/0%/)).not.toBeInTheDocument();
+    expect(within(row).queryByText(/0 B/)).not.toBeInTheDocument();
+    expect(within(row).queryByRole('progressbar')).not.toBeInTheDocument();
+    // 停止前发生过的改道仍然要对用户可见（B-316）
+    expect(within(row).getByText(/已自动改走页面解析（原判直链）/)).toBeInTheDocument();
+  });
+
   it('列表不分页（B-310）：不出现页码或翻页控件', async () => {
     const items = Array.from({ length: 60 }, (_, index) =>
       makePlan({ id: `p${index}`, outputName: `任务 ${index}.mp4` }),

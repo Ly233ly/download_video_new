@@ -20,7 +20,15 @@ import (
 )
 
 const (
-	logFileName = "liudi.log"
+	// ActiveLogFileName 是**正在写入**的日志文件名。
+	//
+	// 导出它是因为缓存管理要清「旧日志」而**绝不能**动正在写的这一份
+	// （[09 §3.4] 的缓存统计只算旧日志）：名字的权威出处在这里，
+	// 清理方据此推导轮转备份的命名，避免两处各写一遍字面量。
+	ActiveLogFileName = "liudi.log"
+
+	// logFileName 是内部别名，保证与 ActiveLogFileName 不会各写一份字面量。
+	logFileName = ActiveLogFileName
 
 	// 轮转上限（[12 §4.5]）：按大小轮转，默认 10 MB × 5 个文件，避免无限增长。
 	maxSizeMB   = 10

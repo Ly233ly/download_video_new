@@ -69,9 +69,16 @@ export function progressPercent(plan: Pick<PlanView, 'status' | 'progress'>): nu
   return Math.max(0, Math.min(99, Math.round(raw)));
 }
 
-/** 进度条：`failed` 行不画（设计稿的失败行只有原因与操作）。 */
+/**
+ * 进度条：`failed` 与 `canceled` 行不画。
+ *
+ *  - `failed`：设计稿的失败行只有原因与操作；
+ *  - `canceled`：用户停止后没有"还剩多少"可言（[05 §10]），画一条停在 0% 的
+ *    空进度条只会让人以为"下载没开始/卡住了"。已写入的数据量在状态行里以
+ *    "已下载 x" 给出（见 `progressCaption`）。
+ */
 export function showsProgressBar(status: PlanStatus): boolean {
-  return status !== 'failed';
+  return status !== 'failed' && status !== 'canceled';
 }
 
 /**
@@ -98,7 +105,14 @@ export function sourceHost(url: string): string {
   }
 }
 
-/** 字节数格式化（设计稿 `12.4 MB / 20.1 MB`）。非有限值返回空串，不显示 `NaN`。 */
+/**
+ * 字节数格式化（设计稿 `12.4 MB / 20.1 MB`）。非有限值返回空串，不显示 `NaN`。
+ *
+ * 单位是 **1024 进制**（KiB/MiB/GiB 的数值）但沿用设计稿/ Windows 资源管理器的
+ * `KB` / `MB` / `GB` 标签：`10,067,551 B` 显示成 `9.6 MB`。这与用户在资源管理器里
+ * 看到的数字一致；改成 1000 进制会让同一文件在两处显示不同（设计稿的 `12.4 MB`
+ * 也是按 1024 进制举的例子）。
+ */
 export function formatBytes(bytes: number | null | undefined): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
     return '';
@@ -202,12 +216,19 @@ export function progressCaption(plan: PlanView): string {
         byteRange(plan.downloadedBytes, plan.totalBytes),
         plan.phaseDetail,
       ]);
-    case 'canceled':
+    case 'canceled': {
+      // 已停止的任务没有"进度"可言（[05 §2.2]/[05 §10]：终态不再调度）。
+      // 旧文案拼 `已取消 · 0% · 0 B`——0% / 0 B 只是噪声，用户会以为下载器出错。
+      // 只有确实写入过数据时才给出已下载量；没有数据就只说"已取消"。
+      const downloaded =
+        typeof plan.downloadedBytes === 'number' &&
+        Number.isFinite(plan.downloadedBytes) &&
+        plan.downloadedBytes > 0;
       return joinParts([
         '已取消',
-        `${progressPercent(plan)}%`,
-        byteRange(plan.downloadedBytes, plan.totalBytes),
+        downloaded ? `已下载 ${byteRange(plan.downloadedBytes, plan.totalBytes)}` : '',
       ]);
+    }
     case 'queued':
       return joinParts([
         '排队中',

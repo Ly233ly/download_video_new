@@ -47,6 +47,11 @@ type Service struct {
 	// plan 是计划业务与调度的运行时状态（[05]）。集中成一个结构，
 	// 让本骨架在后续阶段加入能力时不必反复改动字段。
 	plan *planRuntime
+	// uploads 是浏览器中转（P6，[05 §4.4]）的进程内会话表。
+	//
+	// 它不在 Store 里：会话是**一次执行**的上下文，进程重启即作废
+	// （[05 §9] 的恢复语义对 P6 不适用——字节在浏览器侧）。
+	uploads *uploadRegistry
 }
 
 // New 装配 Service。缺少 Store 属于装配错误：启动期直接失败，不留半成品（[12 §3.2]）。
@@ -67,9 +72,10 @@ func New(deps Deps) (*Service, error) {
 		deps.Runner = engine
 	}
 	return &Service{
-		store: deps.Store,
-		tools: deps.Tools,
-		plan:  newPlanRuntime(deps),
+		store:   deps.Store,
+		tools:   deps.Tools,
+		plan:    newPlanRuntime(deps),
+		uploads: newUploadRegistry(),
 	}, nil
 }
 
@@ -98,6 +104,24 @@ func (s *Service) Setting(ctx context.Context, key, fallback string) (string, er
 
 // SetSetting 写入字符串配置（内部按 [03 §2.4] 的"value 一律 JSON 编码"处理）。
 func (s *Service) SetSetting(ctx context.Context, key, value string) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("编码配置值失败: %w", err)
+	}
+	return s.store.SetSetting(ctx, key, string(encoded))
+}
+
+// SetSettingInt 写入整数配置。
+//
+// **不能复用 SetSetting**：那个方法只接受 string，会把 `1` 编码成 `"1"`（带引号的
+// JSON 字符串），而 int 键的读取方（`settingInt`、`decodeBoolSetting`）按裸数字解析
+// ——写进去就再也读不出来。表现是"界面上的开关翻过去了、下载行为没变"：
+// `/api/mode` 把 `browser_download_mode` 写成 `"1"` 后，`resolveMediaKind`
+// （plans_validate.go:243）读到的仍是 0，浏览器下载模式静默失效。
+//
+// [03 §2.4] 的"value 一律 JSON 编码"是**按类型**编码（`writeSettings` 用
+// `json.Marshal(write.value)`，int 键落成裸数字），这里照同一条规则做。
+func (s *Service) SetSettingInt(ctx context.Context, key string, value int) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("编码配置值失败: %w", err)

@@ -32,6 +32,16 @@
     "template": "{nickname} - {description}",
     "fallback": "抖音视频 {id}"
   },
+  "metadata": {
+    "nickname": {
+      "selectors": ["[data-e2e=\"feed-video-nickname\"]"],
+      "attribute": "text"
+    },
+    "description": {
+      "selectors": ["[data-e2e=\"video-desc\"]"],
+      "attribute": "text"
+    }
+  },
   "resolve": {
     "engine": "yt-dlp",
     "requiresFreshCookies": true,

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -17,13 +18,16 @@ func TestLoad_RealAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("加载 %s 失败：%v", repoAdapters, err)
 	}
-	if set.Len() != 2 {
-		t.Fatalf("适配器数量 = %d，期望 2（douyin、generic）", set.Len())
+	if set.Len() != 6 {
+		t.Fatalf("适配器数量 = %d，期望 6（bilibili、douyin、generic、instagram、vimeo、xinpianchang）", set.Len())
 	}
 	// 顺序按目录名排序，是稳定的。
 	all := set.All()
-	if all[0].ID != "douyin" || all[1].ID != GenericID {
-		t.Fatalf("加载顺序 = %q, %q，期望 douyin, generic", all[0].ID, all[1].ID)
+	wantOrder := []string{"bilibili", "douyin", GenericID, "instagram", "vimeo", "xinpianchang"}
+	for i, want := range wantOrder {
+		if all[i].ID != want {
+			t.Fatalf("加载顺序第 %d 个 = %q，期望 %q", i, all[i].ID, want)
+		}
 	}
 
 	douyin, ok := set.ByID("douyin")
@@ -71,6 +75,161 @@ func TestLoad_RealAdapters(t *testing.T) {
 	}
 	if generic.Capture == nil || !generic.Capture.RequireBlobSource || generic.Capture.AllowDirectStream {
 		t.Errorf("generic 的通用约束不对：%+v", generic.Capture)
+	}
+
+	// 阶段 3 新增的三个站点适配器（[14 §10]、[14 §11]）。
+	// 它们都必须是 L1：只用声明表达，目录里不能有 extension.js（A-101/A-102）。
+	for _, id := range []string{"bilibili", "vimeo", "instagram"} {
+		site, ok := set.ByID(id)
+		if !ok {
+			t.Fatalf("找不到 %s 适配器", id)
+		}
+		if site.Match.Priority != 100 {
+			t.Errorf("%s.match.priority = %d，期望 100（[14 §5.3]：站点适配器优先于 generic）", id, site.Match.Priority)
+		}
+		if _, err := os.Stat(filepath.Join(repoAdapters, id, "extension.js")); err == nil {
+			t.Errorf("%s 是 L1，目录里不得有 extension.js（A-101）", id)
+		}
+	}
+	// `updatedFor` 只写"真的按真实页面核对过"的时间：bilibili / vimeo 在 2026-10-08
+	// 用匿名会话核对过；instagram 首页只返回 JS 外壳（拿不到 og 标签），所以照实写 null。
+	for _, id := range []string{"bilibili", "vimeo"} {
+		site, _ := set.ByID(id)
+		if site.UpdatedFor == nil || *site.UpdatedFor == "" {
+			t.Errorf("%s.updatedFor 是空的：本轮已按真实页面核对，应写 YYYY-MM（[14 §5]）", id)
+		}
+	}
+
+	bilibili, ok := set.ByID("bilibili")
+	if !ok {
+		t.Fatal("找不到 bilibili 适配器")
+	}
+	if bilibili.Capture == nil || len(bilibili.Capture.Containers) != 1 || bilibili.Capture.Containers[0] != "#bilibili-player" {
+		t.Errorf("bilibili.capture.containers = %+v，期望逐字 [#bilibili-player]（2026-10-08 实测）", bilibili.Capture)
+	}
+	// 2026-10-16 实测：B 站首屏已不再内联 `__playinfo__`（抓到的 HTML 里只有两处
+	// **引用**：`if (window.__playinfo__)` 与 `playUrl: window.__playinfo__`），DASH
+	// 直链只出现在网络请求里。不声明这一条，扩展按 B-205 把无法归属的裸媒体请求
+	// 全部隐藏，该站就永远零候选（用户实测反馈即此）。
+	if !bilibili.Capture.AllowUnboundStream {
+		t.Error("bilibili 必须声明 capture.allowUnboundStream（[14 §5.6]）")
+	}
+	// 2026-10-17 CDP 实测：B 站裸流的响应头不能用来分轨——PCDN 节点把**音频轨**
+	// 也回成 `video/mp4`，主 CDN 回 `application/octet-stream`。扩展按 MIME 推断
+	// 会把音频当视频提交，产物因此 `output_no_video`（用户第四测现场）。
+	// q 码藏在文件名里且稳定：`-302xx.m4s` 是音频、`-300xx` / `-1xxxxx.m4s` 是视频。
+	roles := bilibili.Capture.UnboundStreamRoles
+	if len(roles) != 2 {
+		t.Fatalf("bilibili.capture.unboundStreamRoles 数量 = %d，期望 2（音频规则在前、视频规则在后）", len(roles))
+	}
+	if roles[0].Role != "audio" || roles[1].Role != "video" {
+		t.Errorf("bilibili 裸流分轨规则的角色顺序不对：%+v", roles)
+	}
+	for _, tc := range []struct{ pathname, role string }{
+		{"/upgcxcode/99/91/137649199/137649199_da2-1-30216.m4s", "audio"},
+		{"/upgcxcode/99/91/137649199/137649199_da2-1-30232.m4s", "audio"},
+		{"/upgcxcode/99/91/137649199/137649199_da2-1-30280.m4s", "audio"},
+		{"/upgcxcode/99/91/137649199/137649199_da2-1-30016.m4s", "video"},
+		{"/upgcxcode/99/91/137649199/137649199_da2-1-30032.m4s", "video"},
+		{"/upgcxcode/99/91/137649199/137649199_da2x1-1-100110.m4s", "video"},
+		{"/upgcxcode/99/91/137649199/137649199_da2x1-1-100022.m4s", "video"},
+	} {
+		if got := unboundStreamRoleOf(roles, tc.pathname); got != tc.role {
+			t.Errorf("裸流分轨：%s 期望 %s，实际 %q（[14 §5.6]）", tc.pathname, tc.role, got)
+		}
+	}
+	if bilibili.Metadata == nil || bilibili.Metadata.Nickname == nil || bilibili.Metadata.Description == nil ||
+		bilibili.Metadata.Cover == nil {
+		t.Errorf("bilibili.metadata 三段都要有（UP 名、标题、og 封面）：%+v", bilibili.Metadata)
+	}
+	if bilibili.PageData == nil {
+		t.Fatal("bilibili 必须有 pageData 段（DASH 流目录是它的主要抓取来源）")
+	}
+	if len(bilibili.PageData.Streams) != 3 {
+		t.Errorf("bilibili.pageData.streams 数量 = %d，期望 3（DASH 视频 + DASH 音频 + durl 兜底）",
+			len(bilibili.PageData.Streams))
+	}
+	if labels := bilibili.PageData.Streams[0].QualityMap; labels["80"] != "1080P" || labels["127"] != "8K" {
+		t.Errorf("bilibili 画质码表不对：80=%q、127=%q", labels["80"], labels["127"])
+	}
+	if len(bilibili.PageData.DRMPaths) != 2 {
+		t.Errorf("bilibili.pageData.drmPaths 数量 = %d，期望 2（pssh / contentProtection）", len(bilibili.PageData.DRMPaths))
+	}
+	if len(bilibili.Identity.URLRules) != 3 {
+		t.Errorf("bilibili.identity.urlRules 数量 = %d，期望 3（BV 路径、av 路径、文本兜底）", len(bilibili.Identity.URLRules))
+	}
+	// `requireId: true` 只影响**页面解析候选**（`content-script.js` 的 `planAdapterDiscovery`）。
+	// 番剧/直播页取不到 BV/av 号，那条"页面已加载"候选会被丢弃；但同一个函数末尾仍会走
+	// `reportDeclaredPageData`，`__playinfo__` 里的 DASH 流目录照样产出带角色的候选。
+	if !bilibili.Identity.RequireID {
+		t.Error("bilibili 的 requireId 应为 true（取不到 ID 的页面不产出无法归属的页面解析候选，[14 §5]）")
+	}
+
+	vimeo, ok := set.ByID("vimeo")
+	if !ok {
+		t.Fatal("找不到 vimeo 适配器")
+	}
+	if vimeo.Capture == nil || vimeo.Capture.PrimarySelection != "current-player" || !vimeo.Capture.AllowDirectStream {
+		t.Errorf("vimeo.capture 不对：%+v", vimeo.Capture)
+	}
+	if vimeo.PageData == nil || len(vimeo.PageData.Streams) != 3 {
+		t.Fatalf("vimeo.pageData.streams 期望 3（HLS + DASH + progressive）：%+v", vimeo.PageData)
+	}
+	if vimeo.PageData.Streams[0].Path != "playerConfig.request.files.hls.cdns.*" {
+		t.Errorf("vimeo HLS 路径 = %q，期望 playerConfig.request.files.hls.cdns.*（通配段取每个 CDN）",
+			vimeo.PageData.Streams[0].Path)
+	}
+
+	instagram, ok := set.ByID("instagram")
+	if !ok {
+		t.Fatal("找不到 instagram 适配器")
+	}
+	// Instagram 只需要展示声明：媒体本身由通用网络层捕获（字节区间 / efg 归一化在后台完成，
+	// 见 [14 §5.5] 与 tests/js/test_adapter_page_data.js 的 D 组）。
+	if instagram.PageData != nil {
+		t.Errorf("instagram 不应有 pageData 段（匿名页面拿不到流目录，写了取不到值）：%+v", instagram.PageData)
+	}
+	if instagram.Metadata == nil || instagram.Metadata.Description == nil || instagram.Metadata.Cover == nil {
+		t.Errorf("instagram.metadata 需要 description 与 cover：%+v", instagram.Metadata)
+	}
+
+	// 新片场（2026-10-17 调试采集确认）：视频页的 `<video src>` 是**可直连的真实
+	// MP4 直链**（`us-xpc5-l2.xpccdn.com/.../*.mp4?e=…&j=…`），只带浏览器 UA 就能
+	// 206 分段下载——所以 `allowDirectStream` 必须为 true：直链候选比"页面解析"候选
+	// 更可靠（后者要桌面端再解析页面，而新片场对非浏览器请求回 403）。
+	//
+	// 这里**刻意不声明 `unboundStreamRoles`**：直链是单文件完整 MP4（视频+音轨在同一
+	// 文件里，响应 MIME 是 `application/octet-stream`）。若声明 `.mp4 → video`，候选会
+	// 被当成"显式视频轨"走分轨合并（ffmpeg 只 map 视频流），把文件里的音轨丢掉；不声明
+	// 时候选落为普通文件、界面默认直链下载（direct），完整文件原样保存。B 站那种音视频
+	// **分离**的 DASH 才需要分轨声明（[14 §5.6]）。
+	xpc, ok := set.ByID("xinpianchang")
+	if !ok {
+		t.Fatal("找不到 xinpianchang 适配器")
+	}
+	if xpc.Name != "新片场" {
+		t.Errorf("xinpianchang.name = %q，期望 新片场", xpc.Name)
+	}
+	if xpc.Match.Priority != 90 {
+		t.Errorf("xinpianchang.match.priority = %d，期望 90", xpc.Match.Priority)
+	}
+	if xpc.Capture == nil || !xpc.Capture.AllowDirectStream || !xpc.Capture.AllowUnboundStream {
+		t.Errorf("xinpianchang.capture 必须同时允许直链与裸流：%+v", xpc.Capture)
+	}
+	if xpc.Capture != nil && xpc.Capture.RequireBlobSource {
+		t.Error("xinpianchang 的播放器用 http 直链（非 blob），requireBlobSource 必须为 false")
+	}
+	if xpc.Capture != nil && len(xpc.Capture.UnboundStreamRoles) != 0 {
+		t.Errorf("xinpianchang 是单文件完整 MP4，不应声明裸流分轨（会让 UI 走分轨合并丢音轨）：%+v", xpc.Capture.UnboundStreamRoles)
+	}
+	if xpc.PageData != nil {
+		t.Errorf("xinpianchang 不应有 pageData 段（页面没有可声明的内联视频数据）：%+v", xpc.PageData)
+	}
+	if xpc.UpdatedFor != nil {
+		t.Errorf("xinpianchang.updatedFor = %v，期望 null（只经调试采集核对，未按新架构人工核对页面，[14 §10]）", *xpc.UpdatedFor)
+	}
+	if len(xpc.Identity.URLRules) != 2 {
+		t.Errorf("xinpianchang.identity.urlRules 数量 = %d，期望 2（路径 + 文本兜底）", len(xpc.Identity.URLRules))
 	}
 }
 
@@ -231,6 +390,54 @@ func TestLoad_RejectsUncompilableRegex(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "lookahead") {
 		t.Errorf("错误里应指出适配器 id，实际：%v", err)
+	}
+}
+
+// TestLoad_RejectsBadUnboundStreamRoles 执行 [14 §5.6] 与契约 A-119：裸流分轨规则
+// 写了就必须真的能起作用——角色只能 video/audio、正则两端都要能编译、
+// 且只能在 allowUnboundStream 声明后使用。
+func TestLoad_RejectsBadUnboundStreamRoles(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "角色不在白名单",
+			body: `"capture":{"allowUnboundStream":true,"unboundStreamRoles":[{"match":"^/a\\.m4s$","role":"subtitle"}]}`,
+			want: "subtitle",
+		},
+		{
+			name: "正则无法编译",
+			body: `"capture":{"allowUnboundStream":true,"unboundStreamRoles":[{"match":"^/(x","role":"video"}]}`,
+			want: "unboundStreamRoles",
+		},
+		{
+			name: "match 为空",
+			body: `"capture":{"allowUnboundStream":true,"unboundStreamRoles":[{"match":"  ","role":"audio"}]}`,
+			want: "match",
+		},
+		{
+			name: "没有声明 allowUnboundStream",
+			body: `"capture":{"unboundStreamRoles":[{"match":"^/a\\.m4s$","role":"audio"}]}`,
+			want: "allowUnboundStream",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+				"match":{"hosts":["example.com"],"priority":10},
+				`+tc.body+`}`)
+
+			_, err := Load(root)
+			if err == nil {
+				t.Fatalf("裸流分轨声明不合规却加载成功：%s", tc.body)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("错误里应指出 %q，实际：%v", tc.want, err)
+			}
+		})
 	}
 }
 
@@ -554,6 +761,21 @@ func TestMapError_FirstMatchWins(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+
+// unboundStreamRoleOf 按声明顺序匹配 pathname，首个命中生效——与扩展侧
+// `unboundStreamRoleOf`（eagle-bridge-candidate-logic.js）是同一语义（[14 §5.6]）。
+func unboundStreamRoleOf(rules []UnboundStreamRole, pathname string) string {
+	for _, rule := range rules {
+		re, err := regexp.Compile(rule.Match)
+		if err != nil {
+			continue
+		}
+		if re.MatchString(pathname) {
+			return rule.Role
+		}
+	}
+	return ""
+}
 
 func loadDouyin(t *testing.T) *Adapter {
 	t.Helper()

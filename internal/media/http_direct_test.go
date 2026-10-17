@@ -16,6 +16,23 @@ import (
 )
 
 // [05 §4.1]：`Range` 断点续传——已有分片时从断点继续，且**结果要与全量下载逐字节相同**。
+// 成功交付后本次创建的临时目录必须整体回收（[05 §11]）：交付完成后
+// 残余分片、合并片、各轨文件都不再有归属方，留着只会在下一次计划时占满磁盘。
+func TestRunDirect_CleansPlanDirAfterSuccess(t *testing.T) {
+	body := mediaBody(1024)
+	server := startMedia(t, &fakeMedia{body: body})
+	dirs := newLayout(t, "plan-cleanup-success")
+
+	d := newDownloader(t, Options{})
+	if _, err := d.Run(context.Background(), dirs.request(server.URL, int64(len(body))), nil); err != nil {
+		t.Fatalf("下载失败: %v", err)
+	}
+
+	if _, err := os.Stat(dirs.planDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("临时目录在交付成功后应被回收，stat 结果 %v", err)
+	}
+}
+
 func TestRunDirect_ResumesFromPartialFile(t *testing.T) {
 	body := mediaBody(4096)
 	media := &fakeMedia{body: body}
@@ -620,3 +637,43 @@ func TestBoundedBuffer_TruncatesBeyondLimit(t *testing.T) {
 // 工具调用超时必须与调用方取消**区分开**（处置不同：一个是可重试的下载失败，
 // 一个是 canceled）。`ProcessRunner` 的两条分支都由
 // [toolrun_test.go] 的用例覆盖（那里用测试二进制自身当子进程，不依赖本机命令）。
+
+// 新片场 xpccdn 实测（2026-10-17）：同一签名直链，无 Range 的请求被 403，
+// 带上 `Range: bytes=0-` 立即 206。下载器必须先无 Range 请求、被 403 后补
+// Range 重试一次，且结果与全量逐字节一致。
+func TestRunDirect_RetriesWithRangeWhenCDNRejectsRangeLess(t *testing.T) {
+	body := mediaBody(4096)
+	media := &fakeMedia{body: body, requireRange: true}
+	server := startMedia(t, media)
+	dirs := newLayout(t, "plan-range-retry")
+
+	d := newDownloader(t, Options{})
+	result, err := d.Run(context.Background(), dirs.request(server.URL, int64(len(body))), nil)
+	if err != nil {
+		t.Fatalf("下载失败: %v", err)
+	}
+	if got := string(readFile(t, result.FinalPath)); got != string(body) {
+		t.Fatalf("下载结果与源文件不一致：长度 %d，期望 %d", len(got), len(body))
+	}
+	ranges := media.ranges()
+	if len(ranges) != 2 || ranges[0] != "" || ranges[1] != "bytes=0-" {
+		t.Fatalf("应当先无 Range、再带 `bytes=0-` 重试，实得 %v", ranges)
+	}
+}
+
+// Range 重试只针对 403：401 等其它拒绝不补重试，避免把真正的权限问题
+// 掩盖成"发了两次请求"。
+func TestRunDirect_DoesNotRetryRangeOnUnauthorized(t *testing.T) {
+	body := mediaBody(128)
+	media := &fakeMedia{body: body, requireAuth: map[string]string{"Authorization": "Bearer x"}}
+	server := startMedia(t, media)
+	dirs := newLayout(t, "plan-no-range-retry-401")
+
+	d := newDownloader(t, Options{})
+	if _, err := d.Run(context.Background(), dirs.request(server.URL, int64(len(body))), nil); err == nil {
+		t.Fatal("401 应当失败")
+	}
+	if got := media.requestCount(); got != 1 {
+		t.Fatalf("401 不应重试，实际请求 %d 次", got)
+	}
+}

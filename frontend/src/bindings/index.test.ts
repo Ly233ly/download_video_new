@@ -12,6 +12,7 @@ import {
   subscribePlanChanged,
   subscribePlanProgress,
   subscribePlansChanged,
+  subscribeSettingsChanged,
 } from './index';
 
 /**
@@ -190,6 +191,27 @@ describe('绑定层 · 事件订阅', () => {
     expect(subscribePlansChanged(() => {})).toBe(off);
     expect(subscribePlanProgress(() => {})).toBe(off);
     expect(subscribed).toEqual(['planChanged', 'plansChanged', 'planProgress']);
+  });
+
+  it('settingsChanged 单独订阅（[04 §4.1]：载荷为空对象，只要"变了"这个事实）', () => {
+    const off = vi.fn();
+    const subscribed: string[] = [];
+    const EventsOn = vi.fn((name: string, callback: (...args: unknown[]) => void) => {
+      subscribed.push(name);
+      expect(typeof callback).toBe('function');
+      return off;
+    });
+    globals.runtime = { EventsOn };
+    const handler = vi.fn();
+
+    expect(subscribeSettingsChanged(handler)).toBe(off);
+    expect(subscribed).toEqual(['settingsChanged']);
+
+    const emit = captureEvents();
+    subscribeSettingsChanged(handler);
+    emit('settingsChanged', {});
+
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   it('planChanged 只把 id 交给上层（[04 §4.1]）', () => {

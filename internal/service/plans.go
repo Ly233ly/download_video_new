@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -422,6 +421,10 @@ func (s *Service) planView(plan store.Plan) PlanView {
 
 // settingInt 读取整数配置，两条回退规则来自 [03 §2.4]：键不存在、解码失败都回退默认值，
 // 且**不得中断**调用方。
+//
+// 解析走 `parseIntSettingText`（settings.go）：它与设置视图的 `decodeIntSetting`
+// 共用同一条规则，所以带引号的 `"1"`（历史脏值、或曾经用字符串写入的键）也读得出来。
+// 这两条路径不一致过一次，后果是 `browser_download_mode` 的开关静默失效。
 func (s *Service) settingInt(ctx context.Context, key string, fallback int) (int, error) {
 	raw, ok, err := s.store.GetSetting(ctx, key)
 	if err != nil {
@@ -430,11 +433,7 @@ func (s *Service) settingInt(ctx context.Context, key string, fallback int) (int
 	if !ok {
 		return fallback, nil
 	}
-	var value int
-	if err := json.Unmarshal([]byte(raw), &value); err != nil {
-		return fallback, nil
-	}
-	return value, nil
+	return parseIntSettingText(raw, fallback), nil
 }
 
 // mapStoreError 把仓储错误映射成稳定的对外错误（[12 §3.1]）。

@@ -1,10 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+// 外壳只用到主题相关的绑定；设置页接线后还会问一次「设置接口是否可用」，
+// 这里让它返回 false：本文件只验证路由，不验证设置数据（[16 §3.1] S1）。
 vi.mock('../bindings', () => ({
   setTheme: vi.fn(async () => ({ ok: true, value: undefined })),
   getTheme: vi.fn(),
   hasBackend: vi.fn(() => true),
+  hasSettingsBindings: vi.fn(() => false),
 }));
 
 import { useThemeStore } from '../stores/theme';
@@ -52,6 +55,17 @@ describe('应用外壳', () => {
     expect(screen.queryByText('还没有下载任务')).not.toBeInTheDocument();
     // 同一个 DOM 节点 = 外壳没有被重建
     expect(screen.getByRole('navigation', { name: '主导航' })).toBe(navBefore);
+  });
+
+  // 反向断言：设置页不再是占位页，`PAGE_STAGE` 里也不该再留着 settings 条目。
+  it('设置页渲染真实实现而非占位页（[09 §3.4]）', () => {
+    render(<AppShell />);
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+
+    expect(screen.getByRole('button', { name: '保存代理设置' })).toBeInTheDocument();
+    expect(screen.queryByText('功能尚未实现。')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^该页面属于/)).not.toBeInTheDocument();
   });
 
   it('侧边栏底部的主题切换文案随主题变化，并作用于根元素（[09 §2.2]）', async () => {

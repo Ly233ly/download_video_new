@@ -42,6 +42,11 @@ type manifestChoice struct {
 	// 它只用于 [05 §4.6.3] 的**时长口径**进度。拿不到时进度退回阶段语义，
 	// **不得**伪造百分比——所以 0 是一个合法且常见的取值。
 	TotalTime float64
+	// Subtitles 是这份清单里发现的**文本轨**（[05 §4.3]）。
+	//
+	// 它们不参与"选流"：字幕按 [05 §5.3] 的规则**单独下载**，
+	// 只有 `merge_mode = subtitles` 时才会被真正取下来。
+	Subtitles []subtitleTrack
 }
 
 // executeManifest 是 [05 §4.6.1] 的 P2：FFmpeg 在**同一个子进程**里读清单、
@@ -72,6 +77,21 @@ func (d *Downloader) executeManifest(
 	}
 
 	target := dirs
+
+	// 字幕在**主文件之前**取下来（[05 §4.3]）：此刻清单已经解析完、文本轨已知，
+	// 而流水线还没开始写正式产物。放在交付之后取的话，"字幕取不到"就会变成
+	// "主文件已交付但计划失败"，用户重试一次只会多一份重复的主文件。
+	//
+	// `dirs.subtitle` 可能已经被 [Downloader.executePage] 填好（P4 解析出的页面
+	// 文本轨优先），那种情况下不重复取。
+	if dirs.subtitle == nil {
+		artifact, err := d.acquireSubtitles(ctx, req, dirs, choice.Subtitles)
+		if err != nil {
+			return Result{}, err
+		}
+		target.subtitle = artifact
+	}
+
 	target.staging = manifestStagingPath(dirs.planDir, req.Container)
 
 	// 开场一帧零进度：不给它的话，上一轮尝试的旧值会一直挂在界面上
@@ -95,7 +115,9 @@ func (d *Downloader) executeManifest(
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}, nil
+	result := Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}
+	d.attachSubtitles(req, target, &result)
+	return result, nil
 }
 
 // manifestStagingPath 给 P2 的产物一个**带正确扩展名**的路径。
@@ -130,14 +152,14 @@ func (d *Downloader) resolveManifest(
 		return manifestChoice{}, newRouteMismatch(KindPage, "内容是一份网页而不是清单"), nil
 	}
 
-	variants, parseErr := parseManifestText(text, req.kind(), baseURL)
+	variants, subtitles, parseErr := parseManifestText(text, req.kind(), baseURL)
 	if parseErr != nil {
 		// 提示的格式解析不了时，看 Content-Type 与文本形态是否指向**另一种**清单。
 		// 这是"输入形态"层面的判定，按 [05 §4.0] 第一步**不消耗**降级机会；
 		// 与 direct 那条"不嗅探响应体"的纪律不冲突——那次嗅探的代价是把一条能下的
 		// 直链推给页面解析，这次只是换一个解析器，选错也无副作用。
 		if alt, ok := alternateManifestKind(req.kind(), contentType, text); ok {
-			variants, parseErr = parseManifestText(text, alt, baseURL)
+			variants, subtitles, parseErr = parseManifestText(text, alt, baseURL)
 		}
 	}
 	if parseErr != nil {
@@ -154,7 +176,7 @@ func (d *Downloader) resolveManifest(
 			fmt.Errorf("清单里没有符合档位 %q 的流", req.QualityLabel))
 	}
 
-	choice := manifestChoice{Input: chosen.Input, MapArgs: chosen.MapArgs}
+	choice := manifestChoice{Input: chosen.Input, MapArgs: chosen.MapArgs, Subtitles: subtitles}
 	// 总时长只影响进度口径，取不到就退化为阶段语义（[05 §4.6.3] 明确允许）。
 	choice.TotalTime = d.probeManifestDuration(ctx, req, chosen.Input)
 	return choice, nil, nil
@@ -248,12 +270,15 @@ var hlsBandwidth = regexp.MustCompile(`(?i)(?:AVERAGE-)?BANDWIDTH=(\d+)`)
 // qualityHeight 从档位标签里取高度（`1080p` / `1080P` / `1080` → 1080）。
 var qualityHeight = regexp.MustCompile(`(\d{3,4})`)
 
-// parseManifestText 按指定的清单格式解析出可选流。
+// parseManifestText 按指定的清单格式解析出可选流与**文本轨**。
 //
 // HLS 的单流清单（没有 `#EXT-X-STREAM-INF`）与 DASH 的单 Representation
 // 清单都返回**一条**变体——那正是 [05 §5.3] 的"不必选择的情形"：
 // 不做选择，直接把它唯一的轨道用 `-map` 显式交给 FFmpeg。
-func parseManifestText(text string, kind Kind, baseURL string) ([]manifestVariant, error) {
+//
+// 文本轨（字幕）与变体一起返回：[05 §4.3] 说字幕地址来自"清单内的文本轨"，
+// 而清单只在这里读一次——分两趟解析等于把同一份文本读两遍。
+func parseManifestText(text string, kind Kind, baseURL string) ([]manifestVariant, []subtitleTrack, error) {
 	switch kind {
 	case KindDASH:
 		return parseDASHManifest(text, baseURL)
@@ -264,10 +289,10 @@ func parseManifestText(text string, kind Kind, baseURL string) ([]manifestVarian
 
 // parseHLSManifest 解析 HLS 主清单（[05 §5.3] 指定的探测方式：
 // 读 `#EXT-X-STREAM-INF` 的 `BANDWIDTH` 与 `RESOLUTION`）。
-func parseHLSManifest(text, baseURL string) ([]manifestVariant, error) {
+func parseHLSManifest(text, baseURL string) ([]manifestVariant, []subtitleTrack, error) {
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || !strings.HasPrefix(strings.TrimSpace(lines[0]), "#EXTM3U") {
-		return nil, errors.New("不是 HLS 清单")
+		return nil, nil, errors.New("不是 HLS 清单")
 	}
 
 	variants := make([]manifestVariant, 0, 8)
@@ -287,7 +312,7 @@ func parseHLSManifest(text, baseURL string) ([]manifestVariant, error) {
 			break
 		}
 		if uri == "" {
-			return nil, errors.New("HLS 变体缺少地址")
+			return nil, nil, errors.New("HLS 变体缺少地址")
 		}
 
 		variant := manifestVariant{
@@ -304,14 +329,73 @@ func parseHLSManifest(text, baseURL string) ([]manifestVariant, error) {
 		variants = append(variants, variant)
 	}
 
+	subtitles := parseHLSSubtitles(lines, baseURL)
+
 	if len(variants) == 0 {
 		// 单流清单：没有变体可选，它就是唯一的那条流。地址是清单自己。
 		return []manifestVariant{{
 			Input:   baseURL,
 			MapArgs: []string{"-map", "0:v:0?", "-map", "0:a:0?"},
-		}}, nil
+		}}, subtitles, nil
 	}
-	return variants, nil
+	return variants, subtitles, nil
+}
+
+// hlsMedia 匹配 `#EXT-X-MEDIA:` 行，hlsAttribute 抓行内的 `KEY=VALUE` 属性。
+var (
+	hlsMedia     = regexp.MustCompile(`(?i)^#EXT-X-MEDIA:`)
+	hlsAttribute = regexp.MustCompile(`([A-Za-z0-9-]+)=("[^"]*"|[^,]*)`)
+)
+
+// parseHLSSubtitles 抽取 `#EXT-X-MEDIA:TYPE=SUBTITLES` 的文本轨（[05 §4.3]）。
+//
+// 只认 `TYPE=SUBTITLES`：`CLOSED-CAPTIONS` 是**内嵌**在视频流里的字幕，
+// 没有独立地址可下（[05 §4.3] 的旁挂交付对它无能为力）；`AUDIO` 与
+// `VIDEO` 不是文本轨。没有 `URI` 的条目跳过——那表示字幕在别的变体里，
+// 本程序不替用户做跨变体拼接。
+//
+// 扩展名挑不出白名单值（[03 §3.3]）的条目也跳过：例如 `URI="subs/zh.json3"`
+// 或指向分片清单的 `.m3u8`——直接取回来会得到一份内容与扩展名不符的文件，
+// 那比"这次没有字幕"更糟（与 [pageSubtitles] 同一条判据）。
+func parseHLSSubtitles(lines []string, baseURL string) []subtitleTrack {
+	tracks := make([]subtitleTrack, 0, 4)
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if !hlsMedia.MatchString(line) {
+			continue
+		}
+		attributes := hlsAttributes(line)
+		if !strings.EqualFold(attributes["TYPE"], "SUBTITLES") {
+			continue
+		}
+		uri := strings.TrimSpace(attributes["URI"])
+		if uri == "" {
+			continue
+		}
+		resolved := resolveManifestURL(baseURL, uri)
+		ext := subtitleExtOf(resolved, "")
+		if ext == "" {
+			continue
+		}
+		tracks = append(tracks, subtitleTrack{
+			Language: attributes["LANGUAGE"],
+			Name:     attributes["NAME"],
+			Default:  strings.EqualFold(attributes["DEFAULT"], "YES"),
+			URL:      resolved,
+			Ext:      ext,
+		})
+	}
+	return tracks
+}
+
+// hlsAttributes 把一行属性列表拆成大写键的字典。
+func hlsAttributes(line string) map[string]string {
+	attributes := make(map[string]string, 8)
+	for _, match := range hlsAttribute.FindAllStringSubmatch(line, -1) {
+		value := strings.TrimSpace(strings.Trim(match[2], `"`))
+		attributes[strings.ToUpper(match[1])] = value
+	}
+	return attributes
 }
 
 // mpdDocument 是 DASH 清单里我们真正要用的那几层。
@@ -329,8 +413,10 @@ type mpdPeriod struct {
 type mpdAdaptationSet struct {
 	ContentType     string              `xml:"contentType,attr"`
 	MimeType        string              `xml:"mimeType,attr"`
+	Lang            string              `xml:"lang,attr"`
 	Width           int                 `xml:"width,attr"`
 	Height          int                 `xml:"height,attr"`
+	BaseURL         string              `xml:"BaseURL"`
 	Representations []mpdRepresentation `xml:"Representation"`
 }
 
@@ -339,6 +425,7 @@ type mpdRepresentation struct {
 	Width     int    `xml:"width,attr"`
 	Height    int    `xml:"height,attr"`
 	MimeType  string `xml:"mimeType,attr"`
+	BaseURL   string `xml:"BaseURL"`
 }
 
 // parseDASHManifest 解析 DASH 清单（[05 §5.3]：读 `AdaptationSet` 与
@@ -349,10 +436,10 @@ type mpdRepresentation struct {
 // 里的 N 就是这个次序。这条假设在阶段 3 用真实 DASH 样本校核
 // （[05 §12] 的待确认项）；选错时 FFmpeg 会以"映射不到流"退出，
 // 我们把它报成 `manifest_no_matching_stream`，不会交付一个错的档位。
-func parseDASHManifest(text, baseURL string) ([]manifestVariant, error) {
+func parseDASHManifest(text, baseURL string) ([]manifestVariant, []subtitleTrack, error) {
 	var doc mpdDocument
 	if err := xml.Unmarshal([]byte(text), &doc); err != nil {
-		return nil, fmt.Errorf("解析 DASH 清单失败: %w", err)
+		return nil, nil, fmt.Errorf("解析 DASH 清单失败: %w", err)
 	}
 
 	variants := make([]manifestVariant, 0, 8)
@@ -384,12 +471,70 @@ func parseDASHManifest(text, baseURL string) ([]manifestVariant, error) {
 	}
 
 	if videoIndex == 0 {
-		return nil, errors.New("DASH 清单里没有视频轨")
+		return nil, nil, errors.New("DASH 清单里没有视频轨")
 	}
-	return variants, nil
+	return variants, parseDASHSubtitles(doc, baseURL), nil
 }
 
-// adaptationKind 判断一个 Representation 属于视频还是音频。
+// parseDASHSubtitles 抽取文本 `AdaptationSet` 里的旁挂字幕（[05 §4.3]）。
+//
+// DASH 的字幕**不是**一条 `-map 0:s:N` 能解决的：文本 Representation 自带
+// `BaseURL`，指向一份完整的 WebVTT / TTML 文件，直接取它就是（[05 §4.3]
+// "单独下载，不并入主媒体"）。这也避开了"文本 Representation 在 FFmpeg 里
+// 的流序号怎么数"这个没验证过的假设。
+//
+// 只认有 `BaseURL` 的条目：用 `SegmentTemplate` 切片的字幕要按模板拼分片再合并，
+// 本阶段不做（跳过并留待 `manifest_no_matching_stream` 之外的独立判断——
+// 宁可不交付字幕，也不用半份文件冒充）。
+func parseDASHSubtitles(doc mpdDocument, baseURL string) []subtitleTrack {
+	tracks := make([]subtitleTrack, 0, 4)
+	for _, period := range doc.Periods {
+		for _, set := range period.AdaptationSets {
+			setBase := baseURL
+			if trimmed := strings.TrimSpace(set.BaseURL); trimmed != "" {
+				setBase = resolveManifestURL(baseURL, trimmed)
+			}
+			for _, rep := range set.Representations {
+				if adaptationKind(set, rep) != "text" {
+					continue
+				}
+				reference := firstNonEmpty(rep.BaseURL, set.BaseURL)
+				if reference == "" {
+					continue
+				}
+				url := setBase
+				if trimmed := strings.TrimSpace(rep.BaseURL); trimmed != "" {
+					url = resolveManifestURL(setBase, trimmed)
+				}
+				// 扩展名来自"声明 + 地址"两处证据：`mimeType=text/vtt` 这种
+				// 声明是清单自己给的（[subtitleExtAliases] 认它），地址后缀是
+				// 第二处。两处都挑不出白名单值就**跳过**——见 [parseHLSSubtitles]。
+				ext := subtitleExtOf(url, firstNonEmpty(rep.MimeType, set.MimeType))
+				if ext == "" {
+					continue
+				}
+				tracks = append(tracks, subtitleTrack{
+					Language: set.Lang,
+					URL:      url,
+					Ext:      ext,
+				})
+			}
+		}
+	}
+	return tracks
+}
+
+// firstNonEmpty 返回第一个非空（去空白后）的字符串。
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// adaptationKind 判断一个 Representation 属于视频、音频还是文本（字幕）。
 func adaptationKind(set mpdAdaptationSet, rep mpdRepresentation) string {
 	for _, value := range []string{set.ContentType, set.MimeType, rep.MimeType} {
 		lower := strings.ToLower(value)
@@ -398,6 +543,10 @@ func adaptationKind(set mpdAdaptationSet, rep mpdRepresentation) string {
 			return "video"
 		case strings.HasPrefix(lower, "audio"):
 			return "audio"
+		case strings.HasPrefix(lower, "text"),
+			strings.Contains(lower, "ttml"),
+			strings.Contains(lower, "vtt"):
+			return "text"
 		}
 	}
 	if firstPositive(rep.Width, set.Width) > 0 {

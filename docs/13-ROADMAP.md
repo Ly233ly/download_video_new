@@ -160,11 +160,11 @@
 
 | # | 交付物 |
 | --- | --- |
-| E1 | `/api/mode` 读写与 `settings.browser_download_mode` |
-| E2 | `/api/upload` 的 `PUT` / `POST` / `DELETE` 与顺序追加、偏移返回、断点续传 |
-| E3 | P6 落盘路径：复用 P3 合并、§6 校验、§8 重试与交付 |
-| E4 | 扩展侧上传循环：弹窗无关的生命周期、Worker 回收恢复、上限预检 |
-| E5 | 弹窗内的模式开关 UI（设置标签页，含 ⓘ 说明）与超限提示 |
+| E1 | `/api/mode` 读写与 `settings.browser_download_mode` —— **已实现**（[04 §2.5](04-INTERFACES.md)：GET 走 `Settings` 视图、POST 走 `SetSettingInt` 落裸数字；真机验证见 [phase3-report](phase3-report.md) §8.9） |
+| E2 | `/api/upload` 的 `PUT` / `POST` / `DELETE` 与顺序追加、偏移返回、断点续传 —— **已实现（2026-10-17）**：`internal/api/upload.go` + `internal/service/upload.go` 的会话/准入，契约与实现状态见 [04 §2.5](04-INTERFACES.md)、[05 §4.4.5](05-DOWNLOAD.md) |
+| E3 | P6 落盘路径：复用 P3 合并、§6 校验、§8 重试与交付 —— **已实现**：`internal/media/upload.go` 的 `Request.BrowserMode` / `Track.LocalPath`，合并与校验与 P3 同一实现 |
+| E4 | 扩展侧上传循环：弹窗无关的生命周期、Worker 回收恢复、上限预检 —— **已实现**（`extension/js/eagle-bridge.js` 的 `eagleBridgeBeginUpload` / `eagleBridgePushChunk` / `eagleBridgeFinishUpload` / `eagleBridgeRunUpload`）；**真机端到端待验证** |
+| E5 | 弹窗内的模式开关 UI（设置标签页，含 ⓘ 说明）与超限提示 —— **已实现** |
 
 **门禁**：T-EXT-20~26、T-DL-12。
 
@@ -172,7 +172,7 @@
 
 **风险**：见 §8 R12（MV3 Worker 回收与浏览器内存上限）。
 
-> **前置依赖**：E3 依赖阶段 3 的 DASH 合并（P3）已可用；若阶段 3 尚未完成，P6 先只支持 `main` 单轨，双轨在阶段 3 完成后补齐。
+> **前置依赖**：E3 依赖阶段 3 的 DASH 合并（P3）已可用——已满足（P3 于 2026-10-17 真机验证，B 站双轨合并产出 h264 + aac）。
 
 ---
 
@@ -183,6 +183,10 @@
 HLS / DASH / 分离音视频合并 / yt-dlp 页面解析 / 字幕 / 重试与中断恢复 / 缓存管理。
 
 **同时落地站点适配器体系**（[14](14-SITE-ADAPTERS.md)）：`adapters/` 目录与加载优先级、`extension/site-adapters.json` 构建生成、抖音适配器从旧实现移植、公共发现代码中的站点分支清除。
+
+**本地 API 的接线（阶段 3 第一段）**：`/api/sites` 已实现为"只读问答 + 回显"（[04 §2.6](04-INTERFACES.md)）——它必须早于其它阶段 3 交付物接线，因为扩展在**每一次候选上报之前**都会先问站点状态，`501` 会让候选链路静默中断（实测 214 条 501）。同批接线的还有 `/api/mode`（阶段 2.5 的 E1）。**仍未接线**：`/api/jobs`、`/api/preview`、`/api/plan/import`（`/api/upload` 已于 2026-10-17 接线，见 §5.1 E2）。
+
+**开发者调试采集（2026-10-17 增补，已实现）**：`POST /api/debug/capture` 已接线（[04 §2.7](04-INTERFACES.md)）。调试开关由用户在扩展设置页显式开启；开启后扩展**完整采集**完整 URL（含签名 query）、请求头 / 响应头值、请求体摘要、重定向链、`document.cookie`、localStorage / sessionStorage、页面 HTML、meta、video 全字段、performance resource 与页面全局量，组装为 `schema: 2` 快照（单条 1 MB，扩展侧 960 KB 分级裁剪），由 `internal/debug` 追加到 `debug/capture-YYYYMMDD.jsonl`（单文件 8 MB 轮转、保留 7 天、最多 12 个文件）。落盘文件含完整 Cookie / Authorization / 签名 URL，是**敏感文件**，只允许本地排障、不要分享或提交（[12 §4.3](12-CONVENTIONS.md)）。门禁：`node tests/js/test_debug_capture.js` 与 `go test ./internal/debug/ ./internal/api/`。
 
 **门禁**：全部 T-DL-*、T-FS-01~06、全部 T-ADP-*。
 
@@ -279,8 +283,8 @@ Go 安装器、覆盖升级与手动恢复、卸载、检查更新（**不含**�
 
 | 来源 | 项 |
 | --- | --- |
-| 03 D4 | 缓存保留期默认值 |
-| 03 D5 | 清空历史记录的批量删除语义 |
+| ~~03 D4~~ | ~~缓存保留期默认值~~ **已定**：30 天、范围 `0–365`（`0` 关闭自动清理，手动清理仍可用），作用域只有 `临时`/`预览`——见 [03 §8](03-DATA.md) D4 与契约 B-407 |
+| ~~03 D5~~ | ~~清空历史记录的批量删除语义~~ **已定：不做**——理由见 [03 §8](03-DATA.md) D5（计划仍逐条删除） |
 | 05 N1 | 时长校验容差实测阈值 |
 | 05 N2 | 预览生成尺寸与格式 |
 | 05 N3 | 进度写库节流参数 |

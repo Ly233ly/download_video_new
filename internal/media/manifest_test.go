@@ -137,7 +137,7 @@ func TestSelectManifestVariant(t *testing.T) {
 // TestParseHLSManifest 验证 HLS 主清单解析与相对地址解析（[05 §5.3]）。
 func TestParseHLSManifest(t *testing.T) {
 	base := "https://cdn.example.com/hls/master.m3u8"
-	variants, err := parseHLSManifest(hlsMaster, base)
+	variants, _, err := parseHLSManifest(hlsMaster, base)
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestParseHLSManifest(t *testing.T) {
 // TestParseHLSManifest_SingleStream 覆盖 [05 §5.3] 的"不必选择的情形"。
 func TestParseHLSManifest_SingleStream(t *testing.T) {
 	base := "https://cdn.example.com/hls/media.m3u8"
-	variants, err := parseHLSManifest(hlsMediaPlaylist, base)
+	variants, _, err := parseHLSManifest(hlsMediaPlaylist, base)
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestParseHLSManifest_SingleStream(t *testing.T) {
 
 // TestParseDASHManifest_StreamIndex 验证 DASH 的流序号映射（[05 §5.3]）。
 func TestParseDASHManifest_StreamIndex(t *testing.T) {
-	variants, err := parseDASHManifest(dashManifest, "https://cdn.example.com/movie/manifest.mpd")
+	variants, _, err := parseDASHManifest(dashManifest, "https://cdn.example.com/movie/manifest.mpd")
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}

@@ -89,6 +89,19 @@ const (
 	CodeOutputNameExhausted Code = "output_name_exhausted"
 )
 
+// 字幕类（[05 §4.3]）。
+const (
+	// CodeSubtitleDownloadFailed：旁挂字幕没取到或取得不完整（[05 §4.3]）。
+	//
+	// 它是 [05 §7.1] 的**可重试**码：字幕走的是普通 HTTP，失败原因多数是临时的
+	// （签名地址过期、CDN 抖动），与 CodeDownloadFailed 同理。
+	CodeSubtitleDownloadFailed Code = "subtitle_download_failed"
+	// CodeSubtitleTooLarge：单条字幕超过 50 MB（[05 §4.3]）。
+	//
+	// 不可重试：大小是内容本身的属性，重试只会再超一次（[05 §7.2]）。
+	CodeSubtitleTooLarge Code = "subtitle_too_large"
+)
+
 // codeMessages 是错误码的**可安全展示的中文消息**（[05 §7.4]）。
 //
 // 硬性要求：**不得包含路径、URL 或秘密**（[12 §3.3] 的 E3）。
@@ -107,6 +120,8 @@ var codeMessages = map[Code]string{
 	CodePageResolveFailed:        "无法解析这个页面，请稍后重试",
 	CodePageMediaUnavailable:     "这个页面上没有找到可下载的内容",
 	CodeHeadersTooLarge:          "登录信息过大，无法用于这次下载",
+	CodeSubtitleDownloadFailed:   "字幕没有下载完成，请稍后重试",
+	CodeSubtitleTooLarge:         "字幕文件超过 50 MB，无法下载",
 }
 
 // Message 返回错误码的可安全展示消息（[05 §7.4]）。
@@ -190,7 +205,7 @@ func CodeOf(err error) (Code, bool) {
 // 免得调用方各自维护一份码表副本（[12 §2] 的"一处事实，一处定义"）。
 func Retryable(code Code) bool {
 	switch code {
-	case CodeDownloadFailed, CodePageResolveFailed:
+	case CodeDownloadFailed, CodePageResolveFailed, CodeSubtitleDownloadFailed:
 		return true
 	default:
 		return false

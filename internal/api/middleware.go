@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Ly233ly/download_video_new/internal/media"
 )
 
 // errorCodeKey 是本包内部的 context 键：handler 用它把已写出的错误码交给访问日志。
@@ -96,14 +98,22 @@ func corsMiddleware(next http.Handler, origin string, whitelisted func(string) b
 //
 //	读请求 Origin 头 → 等于白名单 → 放行；其他值或不带 Origin → 403
 //
-// 两处刻意的设计：
+// 三处刻意的设计：
 //   - 用 `subtle.ConstantTimeCompare`：比较的是非秘密的公开常量，这样做只是
 //     避免"通过响应时间判断前缀匹配进度"这类无意义的可观测差异，成本为零；
-//   - 缺失 Origin **也是 403**，不是放行。扩展的跨源请求由浏览器自动带上
-//     `Origin`，因此"没有 Origin"只能说明调用方不是扩展——这正是要拒的对象。
+//   - 缺失 Origin **默认也是 403**，不是放行——这正是要拒的对象；
+//   - **唯一例外**是扩展显式带上 `X-Liudi-Client`（constants.go 的
+//     ClientHeaderName）：扩展声明 `host_permissions` 后 Chrome 用 CORS-exempt
+//     模式发请求，**根本不带 `Origin`**（2026-10-16 实测：扩展在跑、路径正确，
+//     日志里却全是 `origin_present=false`）。网页设不了自定义头，所以这个例外
+//     不放宽攻击面；`Origin` 与 `X-Liudi-Client` 同时出现时仍以白名单为准。
 func originGate(next http.Handler, whitelisted func(string) bool, s *Server) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
+		if origin == "" && r.Header.Get(ClientHeaderName) == ClientHeaderValue {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !whitelisted(origin) {
 			// 只记"有没有带 Origin"，**不记 Origin 的值**：它虽是公开常量，
 			// 但拒绝日志会把白名单候选写进日志，与"不回显"的处置保持一致。
@@ -124,15 +134,37 @@ func originGate(next http.Handler, whitelisted func(string) bool, s *Server) htt
 // 是因为它在**读取时**就截断（[01 §2.1.1] 的 S7：读到超限即刻返回，
 // 不等读完整个请求体），而 `Content-Length` 只对老实声明的调用方有效。
 //
-// 唯一例外是中转上传端点（[04 §2.5]）：它属阶段 2.5，届时该端点在
-// 自己的 handler 里换用 [03 §4.6] 的分片上限，**不继承**这里的 256 KB。
+// 例外：
+//   - 中转上传的分片端点（[04 §2.5]、[03 §4.6]）：单次分片可以到 1 MB，
+//     所以 POST /api/upload 换用 [media.UploadChunkLimit]；PUT/DELETE
+//     只带几十字节的会话参数，仍走默认上限；
+//   - 开发者调试采集（[04 §2.7]）：调试模式完整采集请求/响应头、Cookie、
+//     HTML、localStorage 与性能条目，单条预算 1 MB（扩展侧裁剪到 960 KB），
+//     所以 POST /api/debug/capture 用 [debug.DefaultMaxEntryBytes]。该端点
+//     只在用户显式打开调试开关时被调用，落盘文件是本地敏感文件。
 func bodyLimitMiddleware(next http.Handler, limit int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimitFor(r, limit))
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// bodyLimitFor 返回一个请求的体积上限。
+//
+// 分片端点用 [03 §4.6] 的 1 MB（"唯一不受 [03 §4.5] 256 KB 约束的端点"），
+// 调试采集用 [debug.DefaultMaxEntryBytes] 的 1 MB，其余走默认值。
+func bodyLimitFor(r *http.Request, fallback int64) int64 {
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case PathUpload:
+			return media.UploadChunkLimit
+		case PathDebugCapture:
+			return maxDebugCaptureBytes
+		}
+	}
+	return fallback
 }
 
 // timeoutMiddleware 给每个请求装上**有界预算**（[04 §1.1] 的 G1、[01 §9] 的 N3/N4）。

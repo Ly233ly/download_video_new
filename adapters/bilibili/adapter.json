@@ -1,0 +1,101 @@
+{
+  "id": "bilibili",
+  "name": "哔哩哔哩",
+  "version": 1,
+  "updatedFor": "2026-10",
+  "match": {
+    "hosts": ["bilibili.com", "*.bilibili.com"],
+    "priority": 100
+  },
+  "identity": {
+    "urlRules": [
+      { "path": "^/video/(BV[0-9A-Za-z]{10})/?$", "id": "$1" },
+      { "path": "^/video/(av[0-9]+)/?$", "id": "$1" },
+      { "pattern": "(BV[0-9A-Za-z]{10})", "id": "$1" }
+    ],
+    "canonical": "https://www.bilibili.com/video/{id}",
+    "requireId": true
+  },
+  "capture": {
+    "containers": ["#bilibili-player"],
+    "primarySelection": "current-player",
+    "allowDirectStream": false,
+    "requireBlobSource": false,
+    "allowUnboundStream": true,
+    "unboundStreamRoles": [
+      { "match": "-(?:302\\d{2})\\.m4s$", "role": "audio" },
+      { "match": "-(?:30[01]\\d{2}|1\\d{5})\\.m4s$", "role": "video" }
+    ]
+  },
+  "title": {
+    "template": "{nickname} - {description}",
+    "fallback": "哔哩哔哩视频 {id}"
+  },
+  "metadata": {
+    "nickname": { "selectors": [".up-name"] },
+    "description": { "selectors": ["h1.video-title", ".video-title"] },
+    "cover": {
+      "selectors": ["meta[property=\"og:image\"]", "meta[property=\"og:image:secure_url\"]"],
+      "attribute": "content"
+    }
+  },
+  "pageData": {
+    "globals": ["__playinfo__", "__INITIAL_STATE__"],
+    "scriptMarkers": ["__playinfo__", "__INITIAL_STATE__"],
+    "titlePaths": ["__INITIAL_STATE__.videoData.title"],
+    "coverPaths": ["__INITIAL_STATE__.videoData.pic"],
+    "groupKeyPaths": ["__INITIAL_STATE__.videoData.bvid", "__INITIAL_STATE__.bvid"],
+    "drmPaths": [
+      "__playinfo__.data.dash.video[].pssh",
+      "__playinfo__.data.dash.video[].contentProtection"
+    ],
+    "streams": [
+      {
+        "role": "video",
+        "path": "__playinfo__.data.dash.video[]",
+        "urlPaths": ["baseUrl", "base_url", "backupUrl[0]"],
+        "idPath": "id",
+        "qualityMap": {
+          "6": "240P",
+          "16": "360P",
+          "32": "480P",
+          "64": "720P",
+          "74": "720P60",
+          "80": "1080P",
+          "112": "1080P+",
+          "116": "1080P60",
+          "120": "4K",
+          "125": "HDR",
+          "126": "杜比视界",
+          "127": "8K"
+        },
+        "ext": "m4s"
+      },
+      {
+        "role": "audio",
+        "path": "__playinfo__.data.dash.audio[]",
+        "urlPaths": ["baseUrl", "base_url", "backupUrl[0]"],
+        "idPath": "id",
+        "qualityMap": {
+          "30216": "64K",
+          "30232": "132K",
+          "30280": "192K",
+          "30250": "杜比全景声",
+          "30251": "Hi-Res"
+        },
+        "ext": "m4s"
+      },
+      {
+        "role": "video",
+        "path": "__playinfo__.data.durl[]",
+        "urlPaths": ["url", "backup_url[0]"],
+        "ext": "flv"
+      }
+    ]
+  },
+  "resolve": {
+    "engine": "yt-dlp",
+    "requiresFreshCookies": true,
+    "canonicalizePageUrl": true
+  }
+}

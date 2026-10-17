@@ -21,10 +21,24 @@ const adapters = generated.adapters;
 
 // 两份真实声明：严格的（要求 ID、有 urlRules/canonical、允许直连流、选当前播放器）
 // 与兜底的（不要求 ID、没有 urlRules/canonical、只认 blob 源、全部上报）。
-const strictAdapter = adapters.find(adapter => adapter.identity?.requireId === true && Array.isArray(adapter.identity?.urlRules));
-const looseAdapter = adapters.find(adapter => adapter !== strictAdapter && adapter.identity?.requireId !== true);
-assert.ok(strictAdapter, "生成物里应有一份 requireId 为真的声明");
-assert.ok(looseAdapter, "生成物里应有一份 requireId 不为真的声明");
+//
+// 选"严格"的那份时按**形状**而不是目录顺序挑：阶段 3 起生成物里不止一份
+// `requireId: true` 的声明（bilibili 也是），但本文件的 D/F/G/H 段要的是
+// 「有 DOM 身份信号 + 多个候选容器 + 放开直连流」的完整形态（当前只有 douyin）。
+const strictAdapter = adapters.find(adapter =>
+    adapter.identity?.requireId === true &&
+    Array.isArray(adapter.identity?.urlRules) &&
+    Array.isArray(adapter.identity?.domSignals) && adapter.identity.domSignals.length > 0 &&
+    adapter.capture?.allowDirectStream === true &&
+    adapter.capture?.requireBlobSource === false &&
+    Array.isArray(adapter.capture?.containers) && adapter.capture.containers.length >= 3);
+// 兜底声明同样按形状挑：只认 blob 源、全部上报、不要求 ID。
+const looseAdapter = adapters.find(adapter => adapter !== strictAdapter &&
+    adapter.identity?.requireId !== true &&
+    adapter.capture?.requireBlobSource === true &&
+    adapter.capture?.primarySelection === "all");
+assert.ok(strictAdapter, "生成物里应有一份「要求 ID + 有 DOM 信号 + 放开直连流」的声明");
+assert.ok(looseAdapter, "生成物里应有一份 requireId 不为真、只认 blob 源的兜底声明");
 
 const strictHost = String(strictAdapter.match.hosts[0]).replace("*.", "www.");
 const looseHost = "example.invalid";
@@ -61,6 +75,15 @@ function planFor(adapter, input) {
     assert.deepStrictEqual(runtime.adapterSignalSelectors(strictAdapter), strictAdapter.identity.domSignals);
     assert.deepStrictEqual(runtime.adapterCaptureSelectors(null), []);
     assert.deepStrictEqual(runtime.adapterSignalSelectors(undefined), []);
+
+    // 生成物里应当有多个站点声明（阶段 3 起是 douyin + bilibili + vimeo + instagram + generic）。
+    assert.ok(adapters.length >= 5, `生成物里的声明数量 = ${adapters.length}，期望至少 5`);
+    // 没声明 `identity.domSignals` 的站点（bilibili / vimeo / instagram 这类靠
+    // pageData + metadata 的 L1）要返回**空数组**而不是 undefined，调用方才敢直接遍历。
+    for (const site of adapters.filter(adapter => !Array.isArray(adapter.identity?.domSignals))) {
+        assert.deepStrictEqual(runtime.adapterSignalSelectors(site), [],
+            `${site.id} 没有 domSignals 声明时，身份信号选择器应为空数组`);
+    }
     console.log("A 段 OK：容器 / 身份信号选择器只来自声明");
 }
 
@@ -247,6 +270,36 @@ function planFor(adapter, input) {
     assert.deepStrictEqual(runtime.planAdapterDiscovery(null, strictAdapter, input), []);
     assert.deepStrictEqual(runtime.planAdapterDiscovery({}, strictAdapter, input), []);
     console.log("J 段 OK：声明缺失 / 引擎不完整时按通用行为降级");
+}
+
+{
+    // 裸流分轨声明（[14 §5.6]）：B 站 PCDN 把音频轨也回成 video/mp4，
+    // 只看 MIME 会把音频当视频提交（`output_no_video` 的根因）。
+    // 声明按 pathname 匹配 q 码：`-302xx.m4s` 音频、`-300xx` / `-1xxxxx.m4s` 视频。
+    const bilibiliAdapter = adapters.find(adapter => adapter.id === "bilibili");
+    assert.ok(bilibiliAdapter, "生成物里应有 bilibili 声明");
+    assert.strictEqual(bilibiliAdapter.capture?.allowUnboundStream, true, "bilibili 应声明 allowUnboundStream");
+    const unboundRoles = bilibiliAdapter.capture?.unboundStreamRoles;
+    assert.ok(Array.isArray(unboundRoles) && unboundRoles.length === 2, "bilibili 应声明两条裸流分轨规则");
+
+    const roleCases = [
+        ["https://xy180x163x133x118xy.mcdn.bilivideo.cn:8082/upgcxcode/99/91/137649199/137649199_da2-1-30216.m4s?e=1", "audio"],
+        ["https://xy180x163x133x118xy.mcdn.bilivideo.cn:8082/upgcxcode/99/91/137649199/137649199_da2-1-30280.m4s", "audio"],
+        ["https://xy180x163x133x118xy.mcdn.bilivideo.cn:8082/upgcxcode/99/91/137649199/137649199_da2-1-30016.m4s", "video"],
+        ["https://xy180x163x133x118xy.mcdn.bilivideo.cn:8082/upgcxcode/99/91/137649199/137649199_da2x1-1-100110.m4s", "video"]
+    ];
+    for (const [url, want] of roleCases) {
+        assert.strictEqual(logic.unboundStreamRoleOf(bilibiliAdapter, url), want, `裸流分轨：${url} 期望 ${want}`);
+    }
+    // 未命中返回空串：调用方回退 MIME 推断；未声明该段的适配器同样返回空串。
+    assert.strictEqual(logic.unboundStreamRoleOf(bilibiliAdapter, "https://example.invalid/a.mp4"), "");
+    assert.strictEqual(logic.unboundStreamRoleOf(looseAdapter, roleCases[0][0]), "");
+    // 坏正则不命中也不抛错（桌面端加载期已拦，扩展侧仍防御）。
+    assert.strictEqual(logic.unboundStreamRoleOf(
+        { capture: { allowUnboundStream: true, unboundStreamRoles: [{ match: "^/(x", role: "audio" }] } },
+        "https://example.invalid/x.m4s"
+    ), "");
+    console.log("K 段 OK：裸流分轨走声明正则，未命中回退 MIME 推断");
 }
 
 console.log("Site adapter runtime (declaration-driven discovery) OK");

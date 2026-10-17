@@ -31,6 +31,11 @@ const EAGLE_BRIDGE_PLANS_LIMIT = 200;
 
 const METHODS_WITH_JSON_BODY = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
+// 每个请求都带的自定义头：它的唯一作用是让请求不再是"简单请求"，从而迫使
+// 浏览器对扩展 service worker 发起的调用也附带 `Origin`（04 §2.2 的白名单
+// 凭据就是这个头）。取值本身没有语义，桌面端也不需要读它。
+const EAGLE_BRIDGE_CLIENT_HEADER = "X-Liudi-Client";
+
 // docs/03-DATA.md §4.6：这组常量只有一处权威定义，扩展端预检引用其取值。
 const EAGLE_BRIDGE_UPLOAD_CHUNK_BYTES = 1024 * 1024;
 const EAGLE_BRIDGE_UPLOAD_TRACK_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
@@ -221,6 +226,19 @@ async function eagleBridgeApi(path, options = {}) {
     const base = eagleBridgeBaseUrl(state);
     const method = String(options.method || "GET").toUpperCase();
     const headers = { ...(options.headers || {}) };
+    // Chrome 对带 `host_permissions` 的扩展 service worker 发出的跨源请求按
+    // **CORS-exempt** 处理：既不附加 `Origin`，也不发预检、不看响应头。于是
+    // `GET /api/plans` 这类请求会被桌面端的 Origin 白名单判成 `forbidden_origin`
+    // ——实测日志每 7 秒一条 `origin_present=false`，任务列表因此永远读不出来。
+    // 对策是加一个固定取值的自定义头当身份标记：桌面端"无 Origin 且本头值正确"
+    // 才放行（Go 侧见 `internal/api/constants.go` 的两个常量与 `originGate` 的对应
+    // 分支）。**这个头不会让请求开始带 `Origin`**——放行后的日志仍是
+    // `origin_present=false` + `status=200`。白名单语义不变，也没有开后门：
+    // 网页 JS 想设这个头会先触发预检，而预检必然带 `Origin` 并被白名单拦下。
+    const hasClientHeader = Object.keys(headers).some(key => key.toLowerCase() === EAGLE_BRIDGE_CLIENT_HEADER);
+    if (!hasClientHeader) {
+        headers[EAGLE_BRIDGE_CLIENT_HEADER] = "1";
+    }
     if (METHODS_WITH_JSON_BODY.has(method) && options.body !== undefined && !headers["Content-Type"]) {
         headers["Content-Type"] = "application/json";
     }
@@ -896,6 +914,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 return eagleBridgeBeginUpload(message.payload || {});
             case "runUpload":
                 return eagleBridgeRunUpload(message.task || {});
+            case "debugCapture": {
+                // 开发者调试模式：只有用户在设置页打开开关后才会走到这里。
+                // 采集逻辑在 js/debug-capture.js（开关关闭时它会直接拒绝），
+                // 这里只负责把 popup 传来的 tabId 转交给运行时。
+                const runtime = globalThis.LiudiDebugCaptureRuntime;
+                if (!runtime) throw new Error("开发者调试模式不可用");
+                const tabId = Number.isInteger(Number(message.tabId))
+                    ? Number(message.tabId)
+                    : Number(sender?.tab?.id);
+                if (!Number.isInteger(tabId)) throw new Error("缺少要采集的标签页");
+                const result = await runtime.capture(tabId, { trigger: String(message.trigger || "manual") });
+                // capture() 把可预期失败（开关关闭/非 http 页面/桌面端未启动）作为
+                // {ok:false} 返回，而不是抛错；这里转成异常，popup 才能显示失败原因，
+                // 而不是误报"已写入"。
+                if (result && result.ok === false) {
+                    throw new Error(String(result.message || result.reason || "采集失败"));
+                }
+                return result;
+            }
             default:
                 throw new Error("未知的留底浏览器扩展操作");
         }

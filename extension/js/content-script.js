@@ -78,7 +78,8 @@
      * `currentTime`、`paused`、`ended`、`rect`、`viewport`，可带 `pageUrl`（就近推导出的
      * 内容页地址，缺省用 `input.pageUrl`）。`input.signals` 是 `[{ index, values }]`
      * （容器内在前、整篇文档在后，[14 §5.4]）；`input.fallbackTitles` 是
-     * `{ [index]: 通用启发式标题 }`。
+     * `{ [index]: 通用启发式标题 }`；`input.metadata` 是 `{ [index]: { nickname, description } }`
+     * （`metadata` 声明的取值，[14 §5.5]）——标题模板里的 `{nickname}` 靠它才能填上。
      */
     function planAdapterDiscovery(logic, adapter, input) {
         if (!logic || ADAPTER_REQUIRED_LOGIC.some(name => typeof logic[name] !== "function")) return [];
@@ -86,6 +87,7 @@
         const videos = Array.isArray(settings.videos) ? settings.videos : [];
         const fallbackTitles = settings.fallbackTitles && typeof settings.fallbackTitles === "object"
             ? settings.fallbackTitles : {};
+        const declaredMetadata = settings.metadata && typeof settings.metadata === "object" ? settings.metadata : {};
         const selection = logic.adapterPrimarySelection(adapter);
         const primaryIndex = logic.selectPrimaryVideoIndex(adapter, videos);
         const plans = [];
@@ -109,8 +111,14 @@
             if (!videoId && logic.adapterRequiresId(adapter)) continue;
             const resolvedPageUrl = logic.canonicalPageUrlFromAdapter(adapter, videoId, pageUrl);
             if (!resolvedPageUrl) continue;
-            const fallbackTitle = String(fallbackTitles[index] || "");
-            const declaredTitle = logic.adapterCandidateTitle(adapter, { description: fallbackTitle, videoId });
+            const declared = declaredMetadata[index] && typeof declaredMetadata[index] === "object"
+                ? declaredMetadata[index] : {};
+            const fallbackTitle = String(declared.description || fallbackTitles[index] || "");
+            const declaredTitle = logic.adapterCandidateTitle(adapter, {
+                nickname: String(declared.nickname || ""),
+                description: fallbackTitle,
+                videoId
+            });
             plans.push({
                 index,
                 videoId,
@@ -328,6 +336,56 @@
         return String(element?.getAttribute?.("content") || element?.getAttribute?.("href") || "").trim();
     }
 
+    /** 页面级元数据标题（`og:title` / `twitter:title`）。 */
+    function metadataTitle() {
+        return metadataContent('meta[property="og:title"], meta[name="twitter:title"]');
+    }
+
+    /**
+     * 声明元数据（`metadata.nickname|description|cover`，[14 §5.5]）：先候选容器、再整篇
+     * 文档，按声明属性取值，再交给 `pickDeclaredValue` 取第一个有效值。没有声明、写法不
+     * 合法或取不到时返回空串，调用方按"没有这段声明"降级（A-122）。
+     */
+    function declaredMetadataValue(logic, adapter, key, container) {
+        const field = logic?.adapterMetadataField?.(adapter, key);
+        if (!field || !field.selectors?.length) return "";
+        const scopes = [];
+        if (container && container !== document.documentElement) scopes.push(container);
+        scopes.push(document.documentElement || document);
+        const values = [];
+        for (const scope of scopes) {
+            for (const selector of field.selectors) {
+                let elements;
+                try { elements = scope.querySelectorAll(selector); } catch (_error) { continue; }
+                for (const element of Array.from(elements).slice(0, 8)) {
+                    const raw = field.attribute === "text"
+                        ? (element.textContent || "")
+                        : (element.getAttribute?.(field.attribute) || "");
+                    const value = String(raw || "").trim();
+                    if (value) values.push(value);
+                }
+            }
+        }
+        if (!values.length) return "";
+        return logic.pickDeclaredValue?.(values) || values[0];
+    }
+
+    /** 声明的封面地址（绝对化后可直接交给 `<img>`）。 */
+    function declaredArtwork(logic, adapter, container) {
+        return absoluteImageUrl(declaredMetadataValue(logic, adapter, "cover", container));
+    }
+
+    /** 容器内的"大图"（≥160×90，按可视权重排序）——通用封面链的附近图片来源。 */
+    function containerArtwork(container) {
+        if (!container?.querySelectorAll) return [];
+        return Array.from(container.querySelectorAll("img"))
+            .filter(image => Math.max(image.naturalWidth, image.width) >= 160 && Math.max(image.naturalHeight, image.height) >= 90)
+            .sort((left, right) => elementScore(right) - elementScore(left))
+            .slice(0, 4)
+            .map(image => absoluteImageUrl(image.currentSrc || image.src))
+            .filter(Boolean);
+    }
+
     function discoverStructuredPageResolver(logic) {
         const pageUrl = logic?.chooseStructuredVideoPageUrl?.(location.href, {
             ogType: metadataContent('meta[property="og:type"]'),
@@ -435,11 +493,7 @@
         const nearby = [];
         for (const item of exactVideos.slice(0, 3)) {
             const container = item.video.closest("figure, article, [role='dialog'], [class*='player'], [class*='video']") || item.video.parentElement;
-            if (!container) continue;
-            const images = Array.from(container.querySelectorAll("img"))
-                .filter(image => Math.max(image.naturalWidth, image.width) >= 160 && Math.max(image.naturalHeight, image.height) >= 90)
-                .sort((left, right) => elementScore(right) - elementScore(left));
-            nearby.push(...images.map(image => absoluteImageUrl(image.currentSrc || image.src)).filter(Boolean));
+            nearby.push(...containerArtwork(container));
         }
         const duration = Number(selected?.video?.duration);
         const selectedSource = selected?.sources?.[0] || selected?.video?.currentSrc || location.href;
@@ -463,8 +517,21 @@
                 viewportHeight: innerHeight
             }
             : null;
+        const pageAdapter = adapterForCurrentPage(logic);
+        const declaredCover = selected ? declaredArtwork(logic, pageAdapter, selectedContainer) : "";
+        const metadataCover = metadataArtwork();
         return {
-            thumbnailUrl: selected ? logic.selectThumbnail({ exact, nearby, metadata: metadataArtwork() }) : "",
+            thumbnailUrl: selected
+                ? logic.selectThumbnail({
+                    declared: declaredCover ? [declaredCover] : [],
+                    exact,
+                    nearby,
+                    metadata: metadataCover
+                })
+                : "",
+            // 页面级封面/标题：与"这次请求是否与播放器一一对上"无关，背景侧用它兜底（14 §5.5）。
+            pageArtwork: declaredCover || (metadataCover[0] || ""),
+            pageTitle: metadataTitle(),
             frameDataUrl: cachedVideoFrame(selected?.video, groupKey),
             groupKey,
             duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
@@ -521,7 +588,9 @@
         const lines = String(container?.innerText || container?.textContent || "")
             .split(/[\r\n]+/).map(value => value.trim()).filter(Boolean).slice(0, 60);
         const imageAlts = Array.from(container?.querySelectorAll?.("img[alt]") || [], image => image.getAttribute("alt") || "").slice(0, 12);
+        const declaredPageTitle = metadataTitle();
         return globalThis.EagleBridgeCandidateLogic.selectContentTitle?.({
+            metadataTitle: declaredPageTitle ? [declaredPageTitle] : [],
             captions,
             headings,
             lines,
@@ -596,8 +665,15 @@
             });
         }
         const fallbackTitles = {};
+        const declaredMetadata = {};
         candidates.forEach((candidate, index) => {
             fallbackTitles[index] = pageResolverTitle(candidate.video, candidate.container);
+            // `metadata` 声明（[14 §5.5]）：昵称/描述用于标题模板，封面用于封面链最高优先级。
+            declaredMetadata[index] = {
+                nickname: declaredMetadataValue(logic, adapter, "nickname", candidate.container),
+                description: declaredMetadataValue(logic, adapter, "description", candidate.container),
+                cover: declaredArtwork(logic, adapter, candidate.container)
+            };
         });
         const plans = planAdapterDiscovery(logic, adapter, {
             pageUrl: location.href,
@@ -606,7 +682,8 @@
                 index,
                 values: collectAdapterSignals(candidate.container, adapter)
             })),
-            fallbackTitles
+            fallbackTitles,
+            metadata: declaredMetadata
         });
         for (const plan of plans) {
             const candidate = candidates[plan.index];
@@ -615,7 +692,14 @@
             const duration = Number(video.duration);
             const groupKey = `page:${logic.stableVisualKey(plan.pageUrl, 0, duration)}`;
             const frameDataUrl = captureVideoFrame(video);
-            const thumbnailUrl = videoArtwork(video) || backgroundArtwork(video);
+            // 封面链（[14 §5.5]）：声明封面 → `<video poster>` → 容器大图 → `og:image`/JSON-LD，
+            // 最后退回容器背景图。旧版只有 poster，抖音这类 `poster` 为空的播放器就永远没封面。
+            const thumbnailUrl = logic.selectThumbnail?.({
+                declared: declaredMetadata[plan.index]?.cover ? [declaredMetadata[plan.index].cover] : [],
+                exact: [videoArtwork(video)],
+                nearby: containerArtwork(candidate.container),
+                metadata: metadataArtwork()
+            }) || videoArtwork(video) || backgroundArtwork(video);
             _pageResolverSent.add(plan.pageUrl);
             chrome.runtime.sendMessage({
                 Message: "addMedia",
@@ -647,6 +731,78 @@
                 }
             }, () => { void chrome.runtime.lastError; });
         }
+
+        reportDeclaredPageData(logic, adapter, declaredMetadata);
+    }
+
+    // `pageData` 已经上报过的地址（[14 §5.5]）：同一地址只报一次，避免播放器每次
+    // DOM 变动都重复入列。
+    const _pageDataSent = new Set();
+
+    /**
+     * 页面内联数据通道（`pageData`，[14 §5.5] / A-121）。
+     *
+     * 内容脚本只把"读哪些全局量 / 哪种内联脚本标记"交给背景侧，由它在页面主世界只读地
+     * 取一次；拿到 JSON 后按声明的 `streams` 产出候选。**没有声明、取不到、解析失败、
+     * 为空、超限**都静默降级（A-122），既不影响上面那条通用发现路径，也不产出任何候选。
+     */
+    function reportDeclaredPageData(logic, adapter, declaredMetadata) {
+        const declaration = logic?.pageDataDeclaration?.(adapter);
+        if (!declaration || !declaration.usable) return;
+        const pageCover = metadataArtwork()[0] || "";
+        const pageTitle = metadataTitle() || String(document.title || "");
+        const settle = (pageData) => {
+            if (!pageData) return;
+            let candidates = [];
+            try {
+                candidates = logic.pageDataStreamCandidates?.(adapter, pageData, { pageUrl: location.href }) || [];
+            } catch (_error) {
+                candidates = [];
+            }
+            const hasAudio = candidates.some(candidate => candidate.role === "audio");
+            for (const candidate of candidates) {
+                if (!candidate.url || _pageDataSent.has(candidate.url)) continue;
+                _pageDataSent.add(candidate.url);
+                const declaredCover = candidate.role === "video" && declaredMetadata
+                    ? (Object.values(declaredMetadata).find(entry => entry && entry.cover)?.cover || "")
+                    : "";
+                chrome.runtime.sendMessage({
+                    Message: "addMedia",
+                    url: candidate.url,
+                    href: location.href,
+                    extraExt: candidate.extraExt || "",
+                    mime: candidate.role === "audio" ? "audio/mp4" : "video/mp4",
+                    requestId: `page-data-${candidate.streamId || _pageDataSent.size}`,
+                    requestHeaders: {
+                        referer: location.href,
+                        origin: location.origin,
+                        "user-agent": navigator.userAgent
+                    },
+                    mediaMeta: {
+                        resolver: "page",
+                        role: candidate.role,
+                        streamId: candidate.streamId,
+                        title: candidate.title || pageTitle,
+                        label: candidate.label,
+                        thumbnailUrl: candidate.thumbnailUrl || declaredCover || pageCover,
+                        groupKey: candidate.groupKey || candidate.streamId,
+                        qualitySource: "page_data",
+                        separateAv: hasAudio,
+                        drm: Boolean(candidate.drm)
+                    }
+                }, () => { void chrome.runtime.lastError; });
+            }
+        };
+        try {
+            chrome.runtime.sendMessage({
+                Message: "collectPageData",
+                globals: declaration.globals,
+                scriptMarkers: declaration.scriptMarkers
+            }, function (response) {
+                if (chrome.runtime.lastError) { return; }
+                if (response && response.ok) settle(response.data);
+            });
+        } catch (_error) { /* 通道不可用即当没有这段声明（A-122）。 */ }
     }
 
     function schedulePageResolverDiscovery() {

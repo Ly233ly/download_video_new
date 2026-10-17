@@ -1,0 +1,46 @@
+{
+  "id": "instagram",
+  "name": "Instagram",
+  "version": 1,
+  "updatedFor": null,
+  "match": {
+    "hosts": ["instagram.com", "*.instagram.com"],
+    "priority": 100
+  },
+  "identity": {
+    "urlRules": [
+      { "path": "^/(?:p|reel|reels|tv)/([A-Za-z0-9_-]{5,20})/?", "id": "$1" },
+      { "pattern": "instagram\\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]{5,20})", "id": "$1" }
+    ],
+    "canonical": "https://www.instagram.com/p/{id}/",
+    "requireId": false
+  },
+  "capture": {
+    "primarySelection": "current-player",
+    "allowDirectStream": true,
+    "requireBlobSource": false
+  },
+  "title": {
+    "template": "{description}",
+    "fallback": "Instagram 媒体 {id}"
+  },
+  "metadata": {
+    "description": {
+      "selectors": [
+        "meta[property=\"og:title\"]",
+        "meta[property=\"og:description\"]",
+        "meta[name=\"description\"]"
+      ],
+      "attribute": "content"
+    },
+    "cover": {
+      "selectors": ["meta[property=\"og:image\"]"],
+      "attribute": "content"
+    }
+  },
+  "resolve": {
+    "engine": "yt-dlp",
+    "requiresFreshCookies": true,
+    "canonicalizePageUrl": true
+  }
+}

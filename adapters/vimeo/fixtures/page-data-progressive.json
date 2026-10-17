@@ -1,0 +1,77 @@
+{
+  "note": "**未核对**夹具：`request.files.progressive[]` 的元素形态。2026-10-08 抓的真实播放器页（/video/76979871）`progressive` 是空数组，换成 /video/1084537（401 未授权）与 /video/148751763（404 未找到）也没能拿到非空样本，所以本文件的字段名（`quality`/`width`/`height`/`fps`/`url`）来自旧的 Vimeo 播放器配置惯例 + 同一份 `request.files.dash.streams[]` 里画质字段确实叫 `quality`（实测 `{\"profile\":\"116\",\"id\":\"3e8cd9c0-…\",\"fps\":24,\"quality\":\"240p\"}`），**不声称已在真实页面复验**。`hls.cdns` 故意留空对象，用来单独覆盖 progressive 那条声明路径＋ `idPath: \"quality\"` 的画质标签。地址全部 example.invalid、无签名参数。",
+  "pageUrl": "https://player.vimeo.com/video/76979871",
+  "declaredNames": ["playerConfig"],
+  "root": {
+    "playerConfig": {
+      "video": {
+        "id": 76979871,
+        "title": "【示例】脱敏后的视频标题",
+        "thumbnail_url": "https://example.invalid/thumb/76979871.jpg"
+      },
+      "request": {
+        "files": {
+          "hls": {
+            "cdns": {}
+          },
+          "progressive": [
+            {
+              "quality": "1080p",
+              "width": 1920,
+              "height": 1080,
+              "fps": 24,
+              "url": "https://example.invalid/progressive/1080p.mp4"
+            },
+            {
+              "quality": "720p",
+              "width": 1280,
+              "height": 720,
+              "fps": 24,
+              "url": "https://example.invalid/progressive/720p.mp4"
+            },
+            {
+              "quality": "540p",
+              "width": 960,
+              "height": 540,
+              "fps": 24,
+              "url": "https://example.invalid/progressive/540p.mp4"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "expect": {
+    "title": "【示例】脱敏后的视频标题",
+    "cover": "https://example.invalid/thumb/76979871.jpg",
+    "groupKey": "76979871",
+    "separateAv": false,
+    "candidates": [
+      {
+        "role": "video",
+        "label": "1080P",
+        "extraExt": "mp4",
+        "streamId": "76979871:video:1080p",
+        "url": "https://example.invalid/progressive/1080p.mp4"
+      },
+      {
+        "role": "video",
+        "label": "720P",
+        "extraExt": "mp4",
+        "streamId": "76979871:video:720p",
+        "url": "https://example.invalid/progressive/720p.mp4"
+      },
+      {
+        "role": "video",
+        "label": "540P",
+        "extraExt": "mp4",
+        "streamId": "76979871:video:540p",
+        "url": "https://example.invalid/progressive/540p.mp4"
+      }
+    ],
+    "notes": [
+      "`idPath: \"quality\"` 让 streamId 取到 quality 原值（如 `76979871:video:1080p`）；界面标签来自声明里的 qualityMap（240p→240P…1080p→1080P），其中只有 `240p` 在真实 `request.files.dash.streams[0].quality` 里见过，其余键是推断（见 README「已知问题」）",
+      "`hls.cdns` 是空对象：`cdns.*` 遍历不到任何值，本用例只产出 progressive 的 3 条候选"
+    ]
+  }
+}

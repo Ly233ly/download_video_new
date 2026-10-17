@@ -37,6 +37,25 @@ func LogDir() (string, error) {
 	return filepath.Join(dir, "logs"), nil
 }
 
+// DebugCaptureDir 返回开发者调试模式的采集落盘目录：%LOCALAPPDATA%\LiudiDownloader\debug。
+//
+// 它只在用户**显式打开**扩展设置里的"开发者调试"开关后才有写入（见
+// docs/07 的扩展设置页与 [12 §4.3] 的显式例外）。内容是扩展侧**完整采集**
+// 的页面快照（JSONL）：完整 URL、Cookie / Authorization / 请求头值、HTML 等
+// 都会按原值写入（[04 §2.7]）——因此该目录是**本地敏感目录**，本函数只负责
+// 给出布局位置，不参与任何清洗：采集与裁剪是采集端（扩展）的职责，见
+// extension/js/debug-capture-logic.js。
+//
+// 单独一个子目录而不是塞进 logs/：清日志时不该顺手删掉用户为排错采到的素材，
+// 反之清理调试素材也不该影响运行期日志（[12 §4.5] 的保留量只约束 logs/）。
+func DebugCaptureDir() (string, error) {
+	dir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "debug"), nil
+}
+
 // ProxyRestorePath 返回代理恢复凭据路径（[01 §6]，D6 使用）。
 func ProxyRestorePath() (string, error) {
 	dir, err := DataDir()

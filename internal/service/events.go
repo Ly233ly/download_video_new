@@ -31,6 +31,18 @@ type PlanViewPublisher interface {
 	PlanProgress(view PlanView)
 }
 
+// SettingsPublisher 是**可选**的扩展能力：设置变化通知。
+//
+// [04 §4.1] 的事件表里有 `settingsChanged{}`，但它不属于最初那三个必备方法——
+// 装配层（Wails 事件出口）不实现它时，设置写入照常成功，只是界面要等下一次
+// 主动读取才会看到新值（[04 §4.4]：不做事件重放，界面在获得焦点时重读）。
+//
+// 之所以要有这个事件：写入方**不止桌面设置页**——扩展弹窗会改
+// `browser_download_mode`（B-221），桌面端不改本地副本就会与权威值漂移。
+type SettingsPublisher interface {
+	SettingsChanged()
+}
+
 // publishPlan 通知某条计划发生变化。
 func (r *planRuntime) publishPlan(view PlanView) {
 	if r.pub == nil {

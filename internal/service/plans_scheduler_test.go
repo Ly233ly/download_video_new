@@ -200,14 +200,12 @@ func TestRunPlan_FailsImmediatelyOnNonRetryableCode(t *testing.T) {
 }
 
 // [05 §4.4.3]：浏览器中转（P6）的失败一律转 failed，不进入自动重试。
+//
+// P6 的执行入口是"等扩展把字节传上来"（[05 §4.4]），所以失败场景用
+// **上传中止**来构造：扩展开始上传后 abort，等待方得到 upload_aborted。
 func TestRunPlan_BrowserPlanNeverAutoRetries(t *testing.T) {
 	env := newPlanTestEnv(t, nil)
 	ctx := context.Background()
-
-	env.runner.handler = func(ctx context.Context, req DownloadRequest, onProgress func(DownloadProgress)) (DownloadResult, error) {
-		// 故意用一个"可重试"的码，验证 P6 的类型判断优先于错误码分类。
-		return DownloadResult{}, &DownloadError{Code: CodeDownloadFailed}
-	}
 
 	req := baseRequest()
 	req.MediaKind = store.PlanMediaBrowser
@@ -215,11 +213,33 @@ func TestRunPlan_BrowserPlanNeverAutoRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建失败: %v", err)
 	}
+
+	// 扩展开始上传又中止：中转临时文件被清掉，等待方以 upload_aborted 收场。
+	if _, err := env.svc.UploadBegin(ctx, UploadBeginRequest{
+		PlanID: created.ID, Track: "main", DeclaredBytes: 8,
+	}); err != nil {
+		t.Fatalf("开始上传失败: %v", err)
+	}
+	if _, err := env.svc.UploadFinish(ctx, UploadFinishRequest{
+		PlanID: created.ID, Track: "main", State: "aborted",
+	}); err != nil {
+		t.Fatalf("中止上传失败: %v", err)
+	}
+
 	runOnce(t, env, created.ID)
 
 	plan := env.planRow(t, created.ID)
 	if plan.Status != store.PlanStatusFailed {
 		t.Fatalf("状态 = %s，期望 failed（P6 不自动重试）", plan.Status)
+	}
+	if plan.ErrorCode != CodeUploadAborted {
+		t.Errorf("error_code = %q，期望 %q", plan.ErrorCode, CodeUploadAborted)
+	}
+	if plan.AttemptCount != 0 {
+		t.Errorf("attempt_count = %d，期望 0（[05 §4.4.3]：P6 失败不自动重试）", plan.AttemptCount)
+	}
+	if plan.NextAttemptAt != nil {
+		t.Error("failed 计划不该有 next_attempt_at")
 	}
 }
 

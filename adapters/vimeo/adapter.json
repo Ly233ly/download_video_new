@@ -1,0 +1,79 @@
+{
+  "id": "vimeo",
+  "name": "Vimeo",
+  "version": 1,
+  "updatedFor": "2026-10",
+  "match": {
+    "hosts": ["vimeo.com", "*.vimeo.com"],
+    "priority": 100
+  },
+  "identity": {
+    "urlRules": [
+      { "path": "^/(?:video/)?([0-9]{6,12})/?$", "id": "$1" },
+      { "path": "^/(?:video/)?([0-9]{6,12})/[0-9A-Za-z]+/?$", "id": "$1" },
+      { "pattern": "vimeo\\.com/(?:video/)?([0-9]{6,12})", "id": "$1" }
+    ],
+    "canonical": "https://vimeo.com/{id}",
+    "requireId": false
+  },
+  "capture": {
+    "primarySelection": "current-player",
+    "allowDirectStream": true,
+    "requireBlobSource": false
+  },
+  "title": {
+    "template": "{description}",
+    "fallback": "Vimeo 视频 {id}"
+  },
+  "metadata": {
+    "description": {
+      "selectors": ["meta[property=\"og:title\"]", "meta[name=\"twitter:title\"]"],
+      "attribute": "content"
+    },
+    "cover": {
+      "selectors": ["meta[property=\"og:image\"]", "meta[name=\"twitter:image\"]"],
+      "attribute": "content"
+    }
+  },
+  "pageData": {
+    "globals": ["playerConfig"],
+    "scriptMarkers": ["playerConfig"],
+    "titlePaths": ["playerConfig.video.title"],
+    "coverPaths": ["playerConfig.video.thumbnail_url"],
+    "groupKeyPaths": ["playerConfig.video.id"],
+    "streams": [
+      {
+        "role": "video",
+        "path": "playerConfig.request.files.hls.cdns.*",
+        "urlPaths": ["avc_url", "url"],
+        "ext": "m3u8"
+      },
+      {
+        "role": "video",
+        "path": "playerConfig.request.files.dash.cdns.*",
+        "urlPaths": ["avc_url", "url"],
+        "ext": "mpd"
+      },
+      {
+        "role": "video",
+        "path": "playerConfig.request.files.progressive[]",
+        "urlPaths": ["url"],
+        "idPath": "quality",
+        "qualityMap": {
+          "240p": "240P",
+          "360p": "360P",
+          "480p": "480P",
+          "540p": "540P",
+          "720p": "720P",
+          "1080p": "1080P"
+        },
+        "ext": "mp4"
+      }
+    ]
+  },
+  "resolve": {
+    "engine": "yt-dlp",
+    "requiresFreshCookies": false,
+    "canonicalizePageUrl": true
+  }
+}

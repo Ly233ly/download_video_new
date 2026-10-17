@@ -33,6 +33,31 @@ type serviceAPI interface {
 	// 开发调试覆盖值（[04 §2.2]）。请求路径上不读它——Origin 判定因此不依赖
 	// 数据库，数据库暂时不可用时也不会把已放行的调用方踢出去。
 	Setting(ctx context.Context, key, fallback string) (string, error)
+
+	// SetSettingInt 与 Settings 供 `/api/mode`（[04 §2.3]）读写
+	// `browser_download_mode`：该键的写入方是**扩展弹窗**（B-220），桌面端设置页
+	// 不回写它，所以它进不了 `SettingsPatch`（[04 §3.3.5] 的补丁只含桌面端可改的
+	// 9 个键）。
+	//
+	// 写入必须用 **int** 版本：该键在 [03 §2.4] 里声明为 int，用字符串写入会落成
+	// `"1"`（带引号），而读取方 `settingInt`（plans.go:425）按裸数字解析 ——
+	// 开关会"界面翻了、行为没变"，这正是浏览器下载模式曾经失效的原因。
+	//
+	// 读取用 `Settings` 而不是 `Setting`：`decodeBoolSetting`（settings.go:416）是
+	// [03 §2.4] → [04 §3.3.5] 的**唯一**转换点，`Setting` 只解字符串键，
+	// 读裸数字会回退成空串。
+	SetSettingInt(ctx context.Context, key string, value int) error
+	Settings(ctx context.Context) (service.SettingsView, error)
+
+	// 浏览器中转（P6，[04 §2.5]）的分片协议：开始/追加/结束。
+	//
+	// 三个方法都只做**会话与准入**；字节落盘、上限判定、完整性校验都在
+	// Service 的会话表里（`internal/service/upload.go`），本包只转发。
+	// 它们必须出现在这里而不是另开一个接口：`/api/upload` 与其余端点走
+	// 同一条 Origin 闸门与同一份 Server 装配，另开接口只会让装配层多一处遗漏。
+	UploadBegin(ctx context.Context, req service.UploadBeginRequest) (service.UploadSessionView, error)
+	UploadChunk(ctx context.Context, req service.UploadChunkRequest) (service.UploadChunkView, error)
+	UploadFinish(ctx context.Context, req service.UploadFinishRequest) (service.UploadFinishView, error)
 }
 
 // 编译期断言：真实的 `*service.Service` 必须满足上面的方法集。

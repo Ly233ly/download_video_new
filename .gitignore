@@ -33,3 +33,6 @@ design/*.log
 
 # Wails 生成的前端绑定（阶段 1 之后再决定是否入库）
 frontend/wailsjs/
+
+# CodeGraph 索引（本机代码导航用，不入库）
+.codegraph/

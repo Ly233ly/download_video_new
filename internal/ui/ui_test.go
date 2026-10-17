@@ -41,7 +41,7 @@ func TestNew_RequiresService(t *testing.T) {
 func TestGetTheme_DefaultsToLight(t *testing.T) {
 	binding := newUI(t)
 
-	got, err := binding.GetTheme(context.Background())
+	got, err := binding.GetTheme()
 	if err != nil {
 		t.Fatalf("GetTheme 不应报错: %v", err)
 	}
@@ -52,12 +52,11 @@ func TestGetTheme_DefaultsToLight(t *testing.T) {
 
 func TestSetTheme_RoundTrip(t *testing.T) {
 	binding := newUI(t)
-	ctx := context.Background()
 
-	if err := binding.SetTheme(ctx, ThemeDark); err != nil {
+	if err := binding.SetTheme(ThemeDark); err != nil {
 		t.Fatalf("SetTheme 失败: %v", err)
 	}
-	got, err := binding.GetTheme(ctx)
+	got, err := binding.GetTheme()
 	if err != nil {
 		t.Fatalf("GetTheme 失败: %v", err)
 	}
@@ -69,12 +68,11 @@ func TestSetTheme_RoundTrip(t *testing.T) {
 // 非法取值属于输入错误：直接拒绝，不写库（[12 §3.2]）。
 func TestSetTheme_RejectsUnknownValue(t *testing.T) {
 	binding := newUI(t)
-	ctx := context.Background()
 
-	if err := binding.SetTheme(ctx, "neon"); err == nil {
+	if err := binding.SetTheme("neon"); err == nil {
 		t.Fatal("未知主题取值应当被拒绝")
 	}
-	if got, _ := binding.GetTheme(ctx); got != ThemeLight {
+	if got, _ := binding.GetTheme(); got != ThemeLight {
 		t.Errorf("被拒绝的写入不应落库，GetTheme = %q", got)
 	}
 }
@@ -98,7 +96,7 @@ func TestGetTheme_FallsBackOnTypeMismatch(t *testing.T) {
 		t.Fatalf("ui.New 失败: %v", err)
 	}
 
-	got, err := binding.GetTheme(context.Background())
+	got, err := binding.GetTheme()
 	if err != nil {
 		t.Fatalf("类型不符时不应报错: %v", err)
 	}

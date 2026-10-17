@@ -186,7 +186,8 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 ```
 
-- `value` 一律 JSON 编码；解码失败必须回退到调用方默认值，不得中断启动。
+- `value` 一律 JSON 编码，**按类型编码**：int 键落**裸数字**（`1`，不是 `"1"`）、string 键落带引号的 JSON 字符串、bool 键落 `true` / `false`。写入器必须与类型对应——字符串写入器 `Service.SetSetting` 会把 `1` 写成 `"1"`，所以 int 键**必须**走 `Service.SetSettingInt`。
+- 解码失败必须回退到调用方默认值，不得中断启动。**回退是最后手段而不是设计**：写入器与读取器曾因编码不匹配而静默失效——`browser_download_mode` 落成带引号的 `"1"`，读取端按整数解析失败便回退默认值，浏览器下载模式于是一直是关的（`GET /api/mode` 却答 `true`）；详见 [04 §2.5](04-INTERFACES.md)。因此 int / bool 两个解码器**必须容忍历史脏值**：先按目标类型解，失败再解一层字符串（`json.Unmarshal` 到 string）后交给 `strconv`。
 - **这是配置的唯一权威源**，不另设配置文件。
 
 已知键：
@@ -196,13 +197,13 @@ CREATE TABLE IF NOT EXISTS settings (
 | `theme` | string | `"light"` | `light` / `dark` |
 | `proxy_mode` | string | `"auto"` | `auto` / `direct` / `manual` |
 | `proxy_url` | string | `""` | 手动代理地址 |
-| `cache_retention_days` | int | `30` | `0` 表示关闭自动清理 |
-| `download_concurrency` | int | `3` | 同时下载数（出站下载） |
+| `cache_retention_days` | int | `3` | 缓存自动清理的保留期，范围 `0–365`；`0` 表示关闭自动清理（手动清理不受影响）。**作用域是缓存目录**（[05 §11](05-DOWNLOAD.md) 的 `临时`、`预览` 与开发者调试采集 `debug\capture-*.jsonl`），不含 `logs\`——[12 §4.5](12-CONVENTIONS.md) 的日志保留量由大小轮转决定。默认值 2026-10-17 从 30 改为 3（缓存现在含调试采集，见 [04 §2.7](04-INTERFACES.md)） |
+| `download_concurrency` | int | `3` | 同时下载数（出站下载），范围 `1–32` |
 | `retry_max` | int | `5` | 下载重试上限，范围 `0–20`；`0` 表示不自动重试 |
 | `progress_throttle_ms` | int | `500` | 进度写库节流间隔，范围 `100–5000` ms |
-| `upload_session_limit` | int | `3` | 同时进行的中转上传会话数（**不占用** `download_concurrency`） |
+| `upload_session_limit` | int | `3` | 同时进行的中转上传会话数（**不占用** `download_concurrency`），范围 `1–32` |
 | `output_dir` | string | `""` | 空表示默认目录 |
-| `browser_download_mode` | int | `0` | **浏览器下载模式**（B-220）；`0` 用软件下载 · `1` 用浏览器网页下载。**写入方只有扩展弹窗；读取方还包括桌面端**——创建计划时必须读它来决定这条计划走 P6 还是出站下载（B-221）。权威值在桌面端，扩展不用本地副本做权威 |
+| `browser_download_mode` | int | `0` | **浏览器下载模式**（B-220）；`0` 用软件下载 · `1` 用浏览器网页下载。**写入方只有扩展弹窗；读取方还包括桌面端**——创建计划时必须读它来决定这条计划走 P6 还是出站下载（B-221）。权威值在桌面端，扩展不用本地副本做权威。**写入必须落裸数字**（`Service.SetSettingInt`，见 [04 §2.5](04-INTERFACES.md)）；两个读取方（`Settings` 视图的 `decodeBoolSetting`、创建计划热路径的 `settingInt`）都必须容忍历史脏值 |
 | `extension_origin` | string | `""` | 允许的扩展 Origin **覆盖值**；为空时使用内置编译常量（见 [01 §2.1](01-ARCHITECTURE.md)） |
 | `last_update_check` | float | `0` | 上次成功检查时间 |
 
@@ -383,6 +384,19 @@ CREATE TABLE IF NOT EXISTS site_rules (
 
 超限必须在**写入任何字节之前**拒绝，错误码 `browser_mode_size_exceeded`。
 
+### 4.7 开发者调试采集的上限（`POST /api/debug/capture`，见 [04 §2.7](04-INTERFACES.md)）
+
+| 项 | 上限 | 说明 |
+| --- | --- | --- |
+| 单条采集请求体 | **1 MB** | 超过按 `request_too_large` 拒绝（扩展侧先裁到 960 KB）；调试模式完整采集后调高，见 [04 §2.7](04-INTERFACES.md) |
+| 单文件 | **8 MB** | 轮转到 `capture-YYYYMMDD-02.jsonl` 等 |
+| 保留期 | **7 天** | 超期文件在写入时清理 |
+| 文件个数 | **12** | 目录内最多 12 个 `capture-*.jsonl` |
+
+采集内容是**完整快照**（不是结构摘要）：完整 URL（含签名 query）、请求头 / 响应头值、请求体摘要、`document.cookie`、Web Storage、页面 HTML 与 video 全字段（[12 §4.3](12-CONVENTIONS.md) 的唯一显式例外）。**落盘文件是敏感文件**：只允许本地排障，不要分享或提交；排障后建议清空 `debug/` 目录（按 8 MB/文件、1 MB/条估算，约 8 条就会轮转一次文件）。
+
+**缓存归属（2026-10-17 起）**：`debug\capture-*.jsonl` 算进程序缓存的统计与清理——`CacheStatus` 报 `debugBytes`/`debugFiles`，手动「清理缓存」全删、按保留期清理只删超过 `cache_retention_days`（默认 3 天）的文件。两个保留期同时存在：`debug` 包自身按 **7 天/12 个**轮转，缓存清理按**用户设置**（通常更早）清理，取更早生效。非本包命名的文件（如手写的 `notes.txt`）不统计、不删除（归属证明）。
+
 ---
 
 ## 5. 查询约束
@@ -412,6 +426,8 @@ CREATE TABLE IF NOT EXISTS site_rules (
 
 **允许落盘**：程序自己的产物路径（`final_path`、`preview_path`、`jobs.file_path`）、归一化后的页面地址、可读质量标签。
 
+**开发者调试采集（`debug/`）是唯一显式例外**：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录**完整值**——Cookie / `Authorization` / 完整签名 URL（含 query）/ 请求头值 / `document.cookie` / Web Storage / 页面 HTML 等（完整清单与上限见 [04 §2.7](04-INTERFACES.md)、[12 §4.3](12-CONVENTIONS.md)）。原因是半脱敏快照无法定位签名、Cookie 或请求头相关问题。**业务表、索引、迁移日志、普通日志与其它诊断导出仍严格遵守上面的禁止记录规则**。落盘文件是**敏感文件**：只允许本地排障，不要分享、不要提交仓库、不要贴到 issue/聊天；排障后建议清空 `debug/` 目录。
+
 **有条件允许**：为把凭据传给外部工具而创建的临时文件。必须满足：位于程序自己的临时目录、权限收紧、用后立即删除、不放入命令行。这是功能需要，不是绝对禁令的例外。
 
 > 说明：简化前曾把"用户绝对路径"也列入禁止范围，这与必须持久化文件路径相冲突。现在明确区分：**路径可以落盘，也可以出现在本地日志中便于排错，但不得进入诊断导出与用户可见错误消息**。
@@ -437,6 +453,6 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | --- | --- | --- |
 | ~~D1~~ | ~~扩展的固定 Origin 值~~ **已定**：值、`manifest.key` 与生成方式见 [07 §1.1](07-EXTENSION.md)（不在本文复制） | 已解决 |
 | ~~D2~~ | ~~`stream_plan` 的精确 JSON 结构~~ **已定（阶段 2 提前，完整字段阶段 3 补齐）**：阶段 2 的最小可用结构、字段表与禁止内容见 **§2.1.1** | 已解决 |
-| ~~D3~~ | ~~默认输出目录的最终路径~~ **已定**：`%USERPROFILE%\Downloads\留底下载器\`，含 `临时\<plan_id>\`、`预览\`、`已完成\` 三个子目录——权威定义见 [01 §8](01-ARCHITECTURE.md) | 已解决 |
-| D4 | 缓存保留期默认值（当前设 30 天） | 阶段 3 |
-| D5 | 是否需要"清空历史记录"的批量删除语义 | 阶段 3 |
+| ~~D3~~ | ~~默认输出目录的最终路径~~ **已定**：**系统 Downloads 目录**（Windows 已知文件夹 `FOLDERID_Downloads`，可能被重定向到任意盘）下的 `留底下载器\`，含 `临时\<plan_id>\`、`预览\`、`已完成\` 三个子目录；取不到已知文件夹时回退 `%USERPROFILE%\Downloads\留底下载器\`——权威定义见 [01 §8](01-ARCHITECTURE.md)。**不得**用 `os.UserHomeDir()+Downloads` 硬拼（实测本机 Downloads 被重定向到 `E:\Users\MSI\Downloads`） | 已解决 |
+| ~~D4~~ | ~~缓存保留期默认值（当前设 30 天）~~ **已定**：默认 **3** 天（2026-10-17 由 30 改 3，因为缓存统计与清理现在含开发者调试采集），范围 `0–365`；`0` 表示关闭自动清理而**手动清理照常可用**。判据是 `临时`/`预览`/`debug\capture-*.jsonl` 下条目的**修改时间**早于 `现在 − 保留期`；作用域是这三个位置（不含 `logs\`，日志保留量见 [12 §4.5](12-CONVENTIONS.md)）；自动清理每小时一轮、改设置无需重启。契约见 B-407，验收见 T-FS-07 | 已解决 |
+| ~~D5~~ | ~~是否需要"清空历史记录"的批量删除语义~~ **已定：不做**。阶段 3 的清理只覆盖缓存目录（`临时`/`预览`/`debug\capture-*.jsonl`），计划记录仍逐条删除（`/api/plan/remove`）：批量删历史没有逐条归属证据（B-402/B-405 要求"记录与文件匹配"才可删），而 README 的 14 条用户需求里也没有这一项。若将来要做，必须先在本文与 [02](02-BEHAVIOR.md) 补归属判据 | 已解决 |

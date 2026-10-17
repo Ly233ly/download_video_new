@@ -1,0 +1,25 @@
+{
+  "id": "xinpianchang",
+  "name": "新片场",
+  "version": 1,
+  "updatedFor": null,
+  "match": {
+    "hosts": ["xinpianchang.com", "*.xinpianchang.com"],
+    "priority": 90
+  },
+  "identity": {
+    "urlRules": [
+      { "path": "^/a(\\d{6,30})(?:/.*)?$", "id": "$1" },
+      { "pattern": "/a(\\d{6,30})(?:[?/#]|$)", "id": "$1" }
+    ],
+    "canonical": "https://www.xinpianchang.com/a{id}",
+    "requireId": true
+  },
+  "capture": {
+    "containers": ["video"],
+    "primarySelection": "current-player",
+    "allowDirectStream": true,
+    "requireBlobSource": false,
+    "allowUnboundStream": true
+  }
+}

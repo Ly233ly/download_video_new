@@ -84,6 +84,8 @@
 | 画质档位 | 否 | 视频号专用 |
 | 会话上下文 | 否 | 视频号专用；**仅内存** |
 
+> **容器按轨道类型归一（2026-10-17 增补）**：当请求的输出容器与所选轨道不匹配时（例如请求 `mp4` 但实际只有音频流），创建期按**轨道类型**归一为音频容器（`m4a`/`mp3`）并同步修正输出扩展名——音频候选交付 `.mp3`，不会产出"缺视频"的假 mp4。实现：`internal/api/data.go` 的 `effectiveContainer` / `withContainerExtension`（测试：`TestCreatePlanBody_SingleAudioStreamUsesAudioContainer`、`TestCreatePlanBody_VideoStreamKeepsRequestedContainer`）。
+
 ### 3.2 创建期校验
 
 以下情况必须**拒绝且不落库**：
@@ -183,6 +185,7 @@
 | 状态码 | 200 全量、206 分段、416 范围无效时回退全量 |
 | 磁盘满 | 报 `disk_full`，清理本次临时产物，状态转 `failed`（不自动重试，释放空间后可手动重试） |
 | 重定向 | **只允许同源跟随**——scheme + host + **port** 三者都相同；跨源一律**中止并报错**。**不得**依赖 `net/http` 的默认检查：它只比主机名、**忽略端口**，于是 `127.0.0.1:8080 → 127.0.0.1:9090` 会把 `Authorization` / `Cookie` 原样带走（B-304 的落点）。选"报错"而不是"剥离凭据后继续跟随"：后者会让「地址其实指向别处」被静默降级掩盖，而那种情况更可能是链接被改写，值得可见地失败（README 设计原则：不静默降级） |
+| 请求头 | 必带 `Accept: */*` 与 `Accept-Encoding: identity;q=1, *;q=0`（浏览器媒体请求同款；扩展已给同名头时不覆盖）。**若首次请求被 403**，补 `Range: bytes=0-` 重试一次（日志事件 `direct_range_retry`）——部分 CDN（如 `xpccdn`）把不带 `Range` 的请求当成非播放器/非媒体请求直接拒绝；浏览器 `<video>` 发媒体请求总是带 `Range`，所以这是"按播放器方式请求"。401 等其它拒绝**不重试**（避免掩盖真正的权限问题）；正常 CDN 首次即成功，零额外请求 |
 
 ### 4.2 页面解析（P4）
 
@@ -203,6 +206,7 @@
 | 触发 | `merge_mode = subtitles` 时下载（[03 §3.3](03-DATA.md)）。**创建入参里没有字幕地址**——地址来自清单内的文本轨（HLS 的 `EXT-X-MEDIA`、DASH 的 `AdaptationSet`）或 P4 的解析结果 |
 | 内嵌 | 内嵌进成品还是旁挂，由用户显式选择（与 B-302 的转码退路同理）；FFmpeg 参数见 §12 `N5` |
 | 选择 | 多语言文本轨的选法见 §5.3 |
+| 格式判定 | **发现阶段就把关**：轨道格式必须落在 [03 §3.3](03-DATA.md) 的扩展名白名单内，判据取自 URI 路径或清单里的 `MIME` 声明（`webvtt`、`text/vtt`、`application/ttml+xml`、`application/x-srt` 分别归一为 `vtt`/`vtt`/`ttml`/`srt`）。挑不出白名单格式的轨道**跳过**（例如 `json3`、指向分片清单的 `.m3u8`），**不得**兜底成 `.vtt` 交付——那会让用户拿到扩展名与内容不符的文件。清单（HLS/DASH）与 P4 三条来源用同一条判据（B-317） |
 | 大小上限 | 单字幕 **50 MB**，超限报 `subtitle_too_large` |
 | 扩展名 | 见 [03 §3.3](03-DATA.md) |
 | 失败码 | `subtitle_download_failed` |
@@ -263,6 +267,18 @@
 **4.4.4 进度**
 
 浏览器模式下 `downloaded_bytes` 的口径是**桌面端已接收的字节数**，进度事件与节流规则不变（[04 §4.2](04-INTERFACES.md)）。扩展自己算的进度**不得**写入数据库。
+
+**4.4.5 实现状态**（2026-10-17）
+
+| 层 | 落点 | 说明 |
+| --- | --- | --- |
+| 会话与准入 | `internal/service/upload.go` | `uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 是 Service 方法；轨道路径由 `media.UploadTrackPath` 唯一给出（`temp/<plan_id>/main.bin` 或 `<video|audio>.bin`） |
+| HTTP | `internal/api/upload.go` | 三端点；请求体上限 1 MB（§4.5 的唯一例外），流式落盘 |
+| 引擎 | `internal/media/upload.go` | `Request.BrowserMode` + `Track.LocalPath`；**不出站**，复用 `mergeTracks` / `validate` / `deliverFile` |
+| 调度 | `internal/service/plans_scheduler.go` 的 `executeBrowserPlan` | `media_kind = browser` 的计划只等待上传，**不进改路循环**（§4.0"没有备胎"）；结束后释放会话 |
+| 等待上限 | 同上 | 会话空闲 **10 分钟** → `upload_abandoned`；执行等待 **5 分钟**无进展 → `upload_abandoned` |
+
+> 一处实现细化：`upload_offset_mismatch` 的当前偏移放在错误对象的 `received` 字段（[04 §2.4](04-INTERFACES.md)），扩展从该偏移续传。
 
 ### 4.5 大小上限与代价
 
@@ -432,7 +448,9 @@
 
 ### 7.2 不可重试（直接 `failed`）
 
-`invalid_url` · `blocked_local_target` · `blob_not_downloadable` · `fixed_range_fragment` · `invalid_merge_mode` · `invalid_container` · `missing_media` · `manifest_invalid` · `manifest_no_matching_stream` · `merge_failed` · `headers_too_large` · `subtitle_too_large` · `page_media_unavailable` · `wechat_spec_invalid` · `wechat_key_invalid` · `wechat_original_unverifiable` · `output_no_streams` · `output_no_video` · `output_no_audio` · `output_duration_mismatch` · `wechat_original_resolution_mismatch` · `wechat_quality_resolution_mismatch` · `wechat_size_mismatch` · `wechat_incomplete` · `disk_full` · `upload_incomplete` · `upload_aborted` · `upload_abandoned` · `browser_mode_size_exceeded` · `upload_offset_mismatch` · `context_expired`
+`invalid_url` · `blocked_local_target` · `blob_not_downloadable` · `fixed_range_fragment` · `invalid_merge_mode` · `invalid_container` · `missing_media` · `manifest_invalid` · `manifest_no_matching_stream` · `merge_failed` · `headers_too_large` · `subtitle_too_large` · `page_media_unavailable` · `invalid_setting` · `wechat_spec_invalid` · `wechat_key_invalid` · `wechat_original_unverifiable` · `output_no_streams` · `output_no_video` · `output_no_audio` · `output_duration_mismatch` · `wechat_original_resolution_mismatch` · `wechat_quality_resolution_mismatch` · `wechat_size_mismatch` · `wechat_incomplete` · `disk_full` · `upload_incomplete` · `upload_aborted` · `upload_abandoned` · `browser_mode_size_exceeded` · `upload_offset_mismatch` · `context_expired`
+
+> `invalid_setting` 用于设置写入的输入校验（[04 §3.3.5](04-INTERFACES.md)）：补丁里有非法取值、未知键，或与库中现值合并后不成立（例如 `proxy_mode = manual` 却没有地址）时，**整批拒绝、一个键都不写**。它不属于下载过程，登记在此只是为了让"不可重试的输入类错误"只有一个清单（B-407 相关的缓存清理方式取值非法同样报它）。
 
 ### 7.3 计划与文件
 

@@ -148,12 +148,40 @@ describe('计划视图映射', () => {
       expect(progressCaption(row)).toBe('');
       expect(showsProgressBar('running')).toBe(true);
       expect(showsProgressBar('completed')).toBe(true);
+      // 已取消同样不画：停止后没有"还剩多少"，画空条会被当成卡住
+      expect(showsProgressBar('canceled')).toBe(false);
+    });
+
+    it('已取消行不再拼 0% / 0 B（用户真机反馈的显示异常）', () => {
+      // 停止时一个字节都没写：只显示状态，不显示无意义的 0% / 0 B
+      const nothing = makePlan({
+        id: 'a',
+        status: 'canceled',
+        progress: 0,
+        downloadedBytes: 0,
+        totalBytes: null,
+      });
+      expect(progressCaption(nothing)).toBe('已取消');
+
+      // 停止前确实写了一部分：给出已下载量，但不给百分比（终态不猜进度）
+      const partial = makePlan({
+        id: 'a',
+        status: 'canceled',
+        progress: 37,
+        downloadedBytes: 13_002_342,
+        totalBytes: null,
+      });
+      expect(progressCaption(partial)).toBe('已取消 · 已下载 12.4 MB');
+      expect(progressCaption(partial)).not.toContain('37%');
     });
 
     it('字节格式化：0 与非法值都好处理', () => {
       expect(formatBytes(0)).toBe('0 B');
       expect(formatBytes(1024)).toBe('1.0 KB');
       expect(formatBytes(13_002_342)).toBe('12.4 MB');
+      // B 站那一单的真实文件大小：1024 进制、沿用资源管理器的 MB 标签。
+      // 用户按 1000 进制算出来是 10.07 MB，两个数字指向同一个文件，不是取数错误。
+      expect(formatBytes(10_067_551)).toBe('9.6 MB');
       expect(formatBytes(null)).toBe('');
       expect(formatBytes(Number.NaN)).toBe('');
       expect(byteRange(1024, 2048)).toBe('1.0 KB / 2.0 KB');

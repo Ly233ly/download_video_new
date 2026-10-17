@@ -15,10 +15,11 @@ import (
 // 告诉界面"东西变了"。planProgress 是唯一的例外——下载进度高频变化，走
 // 「通知 + 重查」会产生大量往返，所以直接推完整 PlanView 让前端覆盖（[04 §4.2]）。
 const (
-	EventPlanChanged  = "planChanged"  // 载荷 {"id": ...}，前端重新 PlanGet(id)
-	EventPlansChanged = "plansChanged" // 载荷 {}，批量变化，前端重新 PlansList()
-	EventPlanProgress = "planProgress" // 载荷为完整 PlanView，前端直接覆盖该条
-	EventAppNotice    = "appNotice"    // 载荷 {level, code, message}
+	EventPlanChanged     = "planChanged"     // 载荷 {"id": ...}，前端重新 PlanGet(id)
+	EventPlansChanged    = "plansChanged"    // 载荷 {}，批量变化，前端重新 PlansList()
+	EventPlanProgress    = "planProgress"    // 载荷为完整 PlanView，前端直接覆盖该条
+	EventAppNotice       = "appNotice"       // 载荷 {level, code, message}
+	EventSettingsChanged = "settingsChanged" // 载荷 {}，前端重新 SettingsGet()
 )
 
 // EventSink 把 Service 的事件发布接口接到 Wails 的事件推送。
@@ -80,6 +81,15 @@ func (s *EventSink) AppNotice(level, code, message string) {
 		"code":    code,
 		"message": message,
 	})
+}
+
+// SettingsChanged 通知设置发生变化（[04 §4.1]），前端重新 SettingsGet()。
+//
+// 签名必须与 `service.SettingsPublisher` 逐字一致：Service 用类型断言探测这个
+// **可选**能力（设置写入方不止桌面设置页，扩展弹窗也会改 browser_download_mode）。
+// 未实现时设置照样写入成功，只是界面要等下一次主动读取——不会静默丢数据。
+func (s *EventSink) SettingsChanged() {
+	s.emit(EventSettingsChanged, struct{}{})
 }
 
 func (s *EventSink) emit(name string, payload any) {

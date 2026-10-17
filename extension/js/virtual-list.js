@@ -187,11 +187,15 @@
         const imageLoader = createImageLoader(options.imageConcurrency || IMAGE_CONCURRENCY);
         const listeners = [];
 
+        // 行高固定值：候选列表用 P-105 的 56px；任务行包含状态/进度/操作按钮，
+        // 由调用方传入更高的**固定**值（仍是固定值而不是测量，虚拟滚动的前提不变）。
+        const rowHeight = Math.max(1, number(options.rowHeight) || ROW_HEIGHT_PX);
+
         let items = [];
         let frameHandle = 0;
         let pending = false;
         let disposed = false;
-        let lastWindow = visibleWindow({ total: 0, viewportHeight: 0 });
+        let lastWindow = visibleWindow({ total: 0, viewportHeight: 0, rowHeight });
 
         // 占位元素：只创建一次，之后只改 `height`（P-102 的替代做法）。
         const spacer = container.ownerDocument.createElement("div");
@@ -220,7 +224,7 @@
         function currentWindow() {
             return visibleWindow({
                 total: items.length,
-                rowHeight: ROW_HEIGHT_PX,
+                rowHeight,
                 viewportHeight: viewportHeight(),
                 scrollTop: number(viewport.scrollTop),
                 visibleRows: VISIBLE_ROWS,
@@ -240,14 +244,14 @@
         }
 
         function placeRow(row, index) {
-            row.style.height = `${ROW_HEIGHT_PX}px`;
+            row.style.height = `${rowHeight}px`;
             row.dataset.index = String(index);
             if (lastWindow.virtual) {
                 row.style.position = "absolute";
                 row.style.top = "0";
                 row.style.left = "0";
                 row.style.right = "0";
-                row.style.transform = `translateY(${index * ROW_HEIGHT_PX}px)`;
+                row.style.transform = `translateY(${index * rowHeight}px)`;
             } else {
                 row.style.position = "";
                 row.style.top = "";
@@ -305,7 +309,12 @@
             if (disposed) return;
             const window = lastWindow = currentWindow();
             const totalHeight = window.totalHeight;
-            if (spacer.style.height !== `${totalHeight}px`) spacer.style.height = `${totalHeight}px`;
+            // 占位元素只用于给**虚拟**列表撑出滚动高度。非虚拟列表（≤50 行）
+            // 的行本身在文档流里，占位若仍有高度会把行整体顶到视口外——任务
+            // 列表 12 条时首屏全白就是这个原因（用户真机反馈）。
+            const spacerHeight = window.virtual ? totalHeight : 0;
+            const spacerPx = `${spacerHeight}px`;
+            if (spacer.style.height !== spacerPx) spacer.style.height = spacerPx;
             container.dataset.virtual = window.virtual ? "true" : "false";
             container.dataset.windowStart = String(window.start);
             container.dataset.windowEnd = String(window.end);

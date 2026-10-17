@@ -161,6 +161,7 @@ export interface CreatePlanRequest {
 const EventPlanChanged = 'planChanged';
 const EventPlansChanged = 'plansChanged';
 const EventPlanProgress = 'planProgress';
+const EventSettingsChanged = 'settingsChanged';
 
 /** Go 侧 `window.go.ui.UI`（Wails 绑定路径）。方法可能缺席——后端未落地时就是如此。 */
 interface UiBinding {
@@ -173,6 +174,11 @@ interface UiBinding {
   PlanRetry(id: string): Promise<unknown>;
   PlanRemove(id: string): Promise<void>;
   PlanOpenOutput(id: string): Promise<void>;
+  SettingsGet(): Promise<unknown>;
+  SettingsUpdate(patch: SettingsPatch): Promise<unknown>;
+  CacheStatus(): Promise<unknown>;
+  CacheClear(mode: CacheClearMode): Promise<unknown>;
+  AppStatus(): Promise<unknown>;
 }
 
 /** Wails 注入的事件通道（`frontend/wailsjs/runtime/runtime.js` 用的就是 `window.runtime`）。 */
@@ -390,6 +396,262 @@ export async function planOpenOutput(id: string): Promise<Result<void>> {
 }
 
 /* ------------------------------------------------------------------ *
+ * 设置与缓存（[04 §3.3]）
+ *
+ * 字段逐条对齐 Go 侧的投影：`SettingsView` 覆盖 `settings` 表全部键（[04 §3.3.5]），
+ * `SettingsPatch` 是它的**子集**——没出现的键后端保持不变。
+ * ------------------------------------------------------------------ */
+
+/** 代理模式（[03 §2.4]：`auto` / `direct` / `manual`）。 */
+export type ProxyMode = 'auto' | 'direct' | 'manual';
+
+/** 缓存清理方式：手动清理，或按保留期清理（[04 §3.3]、B-405）。 */
+export type CacheClearMode = 'manual' | 'auto';
+
+/**
+ * 设置视图（[04 §3.3.5]）。**12 个键全部存在**，不是 `omitempty`。
+ *
+ * 桌面设置页只呈现其中一部分（见 `SettingsPage`）；`browserDownloadMode` /
+ * `extensionOrigin` 的写入方是扩展弹窗（B-220），桌面端只读、不回写。
+ */
+export interface SettingsView {
+  theme: Theme;
+  proxyMode: ProxyMode;
+  proxyUrl: string;
+  cacheRetentionDays: number;
+  downloadConcurrency: number;
+  retryMax: number;
+  progressThrottleMs: number;
+  uploadSessionLimit: number;
+  outputDir: string;
+  browserDownloadMode: boolean;
+  extensionOrigin: string;
+  lastUpdateCheck: number;
+}
+
+/**
+ * 设置补丁（[04 §3.3.5]）：只含要改的键。**未知键与非法取值由后端拒绝**。
+ *
+ * 这里刻意只声明桌面端允许提交的 9 个键：`browserDownloadMode` / `extensionOrigin` /
+ * `lastUpdateCheck` 不在其中（B-220 的写入方只有扩展弹窗），类型层面就挡住。
+ */
+export interface SettingsPatch {
+  theme?: Theme;
+  proxyMode?: ProxyMode;
+  proxyUrl?: string;
+  cacheRetentionDays?: number;
+  downloadConcurrency?: number;
+  retryMax?: number;
+  progressThrottleMs?: number;
+  uploadSessionLimit?: number;
+  outputDir?: string;
+}
+
+/**
+ * 缓存统计（[04 §3.3]）。
+ *
+ * `debugBytes` / `debugFiles` 是开发者调试采集（`debug\capture-*.jsonl`，2026-10-17 起）。
+ * `logBytes` / `logFiles` 统计**全部日志**（含正在写入的 `liudi.log`，口径 2026-10-17 调整）。
+ */
+export interface CacheStatus {
+  tempBytes: number;
+  tempPlans: number;
+  previewBytes: number;
+  previewFiles: number;
+  debugBytes: number;
+  debugFiles: number;
+  logBytes: number;
+  logFiles: number;
+  retentionDays: number;
+}
+
+/** 缓存清理结果（[04 §3.3]）。`skippedActive` 是 B-405 要求跳过的活动任务目录数。 */
+export interface CacheClearResult {
+  mode: CacheClearMode;
+  freedBytes: number;
+  removedFiles: number;
+  skippedActive: number;
+  failed: number;
+}
+
+/**
+ * `AppStatus` 返回的 `service.HealthView`（json tag 见 `internal/service/plans.go`）。
+ *
+ * 只用于「更新 / 关于」组显示版本；健康细节（Eagle、媒体工具）阶段 4 才用得上。
+ */
+export interface AppStatusView {
+  service: string;
+  version: string;
+  apiProtocol: number;
+  eagleAvailable: boolean;
+  mediaToolsReady: boolean;
+}
+
+function isProxyMode(value: unknown): value is ProxyMode {
+  return value === 'auto' || value === 'direct' || value === 'manual';
+}
+
+function isCacheClearMode(value: unknown): value is CacheClearMode {
+  return value === 'manual' || value === 'auto';
+}
+
+/** 校验设置视图：只认关键判别字段，认不出就明确报错（不返回半成品）。 */
+function parseSettings(value: unknown): Result<SettingsView> {
+  if (typeof value !== 'object' || value === null) {
+    return { ok: false, message: '桌面端返回了无法识别的设置' };
+  }
+  const view = value as Partial<SettingsView>;
+  const usable =
+    isTheme(view.theme) &&
+    isProxyMode(view.proxyMode) &&
+    typeof view.proxyUrl === 'string' &&
+    typeof view.cacheRetentionDays === 'number' &&
+    typeof view.lastUpdateCheck === 'number';
+  if (!usable) {
+    return { ok: false, message: '桌面端返回了无法识别的设置' };
+  }
+  return { ok: true, value: view as SettingsView };
+}
+
+function parseCacheStatus(value: unknown): Result<CacheStatus> {
+  if (typeof value !== 'object' || value === null) {
+    return { ok: false, message: '桌面端返回了无法识别的缓存统计' };
+  }
+  const status = value as Partial<CacheStatus>;
+  const usable =
+    typeof status.tempBytes === 'number' &&
+    typeof status.tempPlans === 'number' &&
+    typeof status.previewBytes === 'number' &&
+    typeof status.previewFiles === 'number' &&
+    typeof status.debugBytes === 'number' &&
+    typeof status.debugFiles === 'number' &&
+    typeof status.logBytes === 'number' &&
+    typeof status.logFiles === 'number';
+  if (!usable) {
+    return { ok: false, message: '桌面端返回了无法识别的缓存统计' };
+  }
+  return { ok: true, value: status as CacheStatus };
+}
+
+function parseCacheClearResult(value: unknown): Result<CacheClearResult> {
+  if (typeof value !== 'object' || value === null) {
+    return { ok: false, message: '桌面端返回了无法识别的清理结果' };
+  }
+  const result = value as Partial<CacheClearResult>;
+  const usable =
+    isCacheClearMode(result.mode) &&
+    typeof result.freedBytes === 'number' &&
+    typeof result.removedFiles === 'number' &&
+    typeof result.skippedActive === 'number' &&
+    typeof result.failed === 'number';
+  if (!usable) {
+    return { ok: false, message: '桌面端返回了无法识别的清理结果' };
+  }
+  return { ok: true, value: result as CacheClearResult };
+}
+
+function parseAppStatus(value: unknown): Result<AppStatusView> {
+  if (typeof value !== 'object' || value === null) {
+    return { ok: false, message: '桌面端返回了无法识别的应用状态' };
+  }
+  const status = value as Partial<AppStatusView>;
+  // 版本是唯一被界面投影的字段；空串留给界面显示「未知」，不算解析失败。
+  if (typeof status.version !== 'string') {
+    return { ok: false, message: '桌面端返回了无法识别的应用状态' };
+  }
+  return { ok: true, value: status as AppStatusView };
+}
+
+/**
+ * 设置与缓存接口是否可用。
+ *
+ * 四件事缺一不可：读设置、存设置、读缓存统计、清缓存——少任何一个，页面上就会
+ * 出现读不出的数字或点不动的按钮，所以整体按"未连接"呈现。逐次调用的失败仍由各
+ * 包装函数如实报出（这里**不**做业务判断）。
+ *
+ * 与 `hasPlanBindings()` 的差别：设置走的是请求/响应，没有事件通道要求。
+ */
+export function hasSettingsBindings(): boolean {
+  return (
+    backend() !== null &&
+    method('SettingsGet') !== null &&
+    method('SettingsUpdate') !== null &&
+    method('CacheStatus') !== null &&
+    method('CacheClear') !== null
+  );
+}
+
+/** 读取设置（[04 §3.3.5]）。 */
+export async function settingsGet(): Promise<Result<SettingsView>> {
+  const call = method('SettingsGet');
+  if (!call) {
+    return notConnected('设置');
+  }
+  try {
+    return parseSettings(await call());
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/**
+ * 保存设置补丁（[04 §3.3.5]）。
+ *
+ * 后端保存成功后返回**最新**设置，失败会 reject 并带中文可展示文案——这里一律转成
+ * `Result`，**不得**把失败当成功（[16 §3.1]；B-806 要求保存失败留在当前页并提示）。
+ */
+export async function settingsUpdate(patch: SettingsPatch): Promise<Result<SettingsView>> {
+  const call = method('SettingsUpdate');
+  if (!call) {
+    return notConnected('保存设置');
+  }
+  try {
+    return parseSettings(await call(patch));
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/** 缓存统计（[04 §3.3]）。 */
+export async function cacheStatus(): Promise<Result<CacheStatus>> {
+  const call = method('CacheStatus');
+  if (!call) {
+    return notConnected('缓存统计');
+  }
+  try {
+    return parseCacheStatus(await call());
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/** 清理缓存（B-405：不得进入「已完成」目录，不得删除活动任务缓存）。 */
+export async function cacheClear(mode: CacheClearMode): Promise<Result<CacheClearResult>> {
+  const call = method('CacheClear');
+  if (!call) {
+    return notConnected('清理缓存');
+  }
+  try {
+    return parseCacheClearResult(await call(mode));
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/** 应用健康视图（`AppStatus`），用于「更新 / 关于」组显示版本。 */
+export async function appStatus(): Promise<Result<AppStatusView>> {
+  const call = method('AppStatus');
+  if (!call) {
+    return notConnected('应用状态');
+  }
+  try {
+    return parseAppStatus(await call());
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * 计划事件（[04 §4]）
  *
  * 每个事件一个订阅函数，**返回取消函数**（[16 §3.1]；卸载必须调用，见 §4.1 `P-109`）。
@@ -443,4 +705,14 @@ export function subscribePlanProgress(handler: (view: PlanView) => void): () => 
     },
     handler,
   );
+}
+
+/**
+ * `settingsChanged`（载荷 `{}`）：前端重新 `SettingsGet()`（[04 §4.1]）。
+ *
+ * 设置不只有桌面设置页会改——扩展弹窗改 `browser_download_mode` 也走后端写入，
+ * 所以权威值变了必须由后端推事件，前端不能靠"自己改过才知道"。
+ */
+export function subscribeSettingsChanged(handler: () => void): () => void {
+  return subscribe(EventSettingsChanged, () => true, handler);
 }

@@ -31,6 +31,14 @@ const (
 	PathPreview    = "/api/preview"
 	PathMode       = "/api/mode"
 	PathUpload     = "/api/upload"
+
+	// PathDebugCapture 是"开发者调试模式"的采集落盘端点：扩展在用户显式
+	// 打开设置页开关后，把完整页面快照 POST 到这里（见 debug.go）。
+	//
+	// 它是**新增端点**，尚不在 [04 §2.3] 的端点表里；表是唯一契约定义处，
+	// 因此文档回填（docs/04 §2.3、docs/07 的 AD-3）必须由文档负责人完成，
+	// 代码侧只在 routes.go 这里留一个可被测试与日志引用的唯一定义处。
+	PathDebugCapture = "/api/debug/capture"
 )
 
 // unknownRouteTag 是未知路径在日志里的占位（见 routeOf 的说明）：
@@ -79,21 +87,29 @@ func (s *Server) routeTable() []route {
 		// 这些端点属阶段 2.5/3/4（[13 §5.1]、[13 §6]）。注册它们而不是留空，
 		// 是为了让扩展拿到"尚未实现"而不是"地址不对"——后者会触发
 		// 端口重发现之类的无用动作（B-214 的低频重探会被误导）。
-		//
-		// 注意 `/api/upload` 的请求体上限是 [03 §4.6] 的分片上限（1 MB），
-		// **不适用** [03 §4.5] 的 256 KB。当前它是 501，bodyLimit 的 256 KB 只是
-		// 提前拒绝超大请求体；阶段 2.5 接线时该端点必须改用 [03 §4.6] 的常量与
-		// 流式落盘（[01 §2.1.1] 的 S6）。
 		{http.MethodGet, PathJobs, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodGet, PathSites, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodPost, PathSites, http.HandlerFunc(s.notImplemented), true},
+		{http.MethodGet, PathSites, http.HandlerFunc(s.handleSitesGet), true},
+		{http.MethodPost, PathSites, http.HandlerFunc(s.handleSitesPost), true},
 		{http.MethodGet, PathPreview, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodGet, PathMode, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodPost, PathMode, http.HandlerFunc(s.notImplemented), true},
+		{http.MethodGet, PathMode, http.HandlerFunc(s.handleModeGet), true},
+		{http.MethodPost, PathMode, http.HandlerFunc(s.handleModePost), true},
 		{http.MethodPost, PathPlanImport, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodPut, PathUpload, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodPost, PathUpload, http.HandlerFunc(s.notImplemented), true},
-		{http.MethodDelete, PathUpload, http.HandlerFunc(s.notImplemented), true},
+
+		// —— 浏览器中转（P6，[04 §2.5]、[05 §4.4]）——
+		//
+		// 三条端点形状不同：PUT 开始/恢复（幂等）、POST 追加分片（裸字节）、
+		// DELETE 结束（complete/aborted）。POST 的请求体上限是 [03 §4.6] 的
+		// 1 MB，由 bodyLimitMiddleware 按路径放行，不继承 256 KB。
+		{http.MethodPut, PathUpload, http.HandlerFunc(s.handleUploadBegin), true},
+		{http.MethodPost, PathUpload, http.HandlerFunc(s.handleUploadChunk), true},
+		{http.MethodDelete, PathUpload, http.HandlerFunc(s.handleUploadEnd), true},
+
+		// —— 开发者调试模式（用户显式打开扩展开关后才会被调用）——
+		//
+		// 这是**新增端点**，尚不在 [04 §2.3] 的表中；文档回填由 Lead 处理。
+		// 规格与表内端点一致：只回环、过 Origin 闸门（gate=true）、有体积上限
+		// （单条 1 MB，见 debug.go 与 [04 §2.7]）——它不是 /health 那种免校验的旁路。
+		{http.MethodPost, PathDebugCapture, http.HandlerFunc(s.handleDebugCapture), true},
 	}
 }
 
@@ -285,6 +301,13 @@ func (s *Server) writeServiceError(w http.ResponseWriter, r *http.Request, err e
 		// 原始错误可能带绝对路径（来自 os / net/http / 驱动），
 		// 必须过净化（[04 §2.4]）。
 		message = sanitizeMessage(message)
+	}
+	// 中转上传的偏移不匹配要带回"已收到多少字节"（[04 §2.5]）：
+	// 没有它，扩展只能把整个文件从头重传一遍。
+	var progress interface{ Received() int64 }
+	if errors.As(err, &progress) && progress != nil {
+		writeErrorWithReceived(w, status, code, message, progress.Received())
+		return
 	}
 	writeError(w, status, code, message)
 }

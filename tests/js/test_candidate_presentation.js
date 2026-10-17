@@ -455,6 +455,19 @@ const grouped = ui.groupCandidates([
 ]);
 if (grouped.length !== 1) throw new Error("Toolbar count must use the same grouped-content model as the popup");
 
+// 组内裸流跨 CDN：同一 groupKey 下 pathname 相同的不同 host 是同一文件的不同
+// CDN 地址（B 站 PCDN 与主 CDN 实测），必须合并成一条——否则组里出现两条
+// audio，tracks 校验（≤1 路视频 + ≤1 路音频）过不去，界面也会显示重复候选。
+const crossCdn = ui.groupCandidates([
+    { tabId: 9, requestId: "a1", url: "https://pcdn-a.example.net/upgcxcode/99/91/137649199/137649199_da2-1-30216.m4s?buvid=1", webUrl: "https://example.com/watch", role: "audio", groupKey: "network:9:example.com", duration: 10 },
+    { tabId: 9, requestId: "a2", url: "https://pcdn-b.example.net/upgcxcode/99/91/137649199/137649199_da2-1-30216.m4s?buvid=2", webUrl: "https://example.com/watch", role: "audio", groupKey: "network:9:example.com", duration: 10 },
+    { tabId: 9, requestId: "v1", url: "https://pcdn-a.example.net/upgcxcode/99/91/137649199/137649199_da2-1-30016.m4s", webUrl: "https://example.com/watch", role: "video", groupKey: "network:9:example.com", duration: 10 }
+]);
+if (crossCdn.length !== 1) throw new Error("Same-group cross-CDN streams must stay in one group");
+if (crossCdn[0].videos.length !== 1 || crossCdn[0].audios.length !== 1) {
+    throw new Error(`Cross-CDN duplicates must collapse: videos=${crossCdn[0].videos.length}, audios=${crossCdn[0].audios.length}`);
+}
+
 if (typeof ui.patchSidebarSelection !== "function") {
     throw new Error("Selecting a sidebar item must patch selection in place instead of rebuilding the scroll container");
 }

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // FileName 是每个适配器目录里声明文件的固定名字（[14 §3]）。
@@ -37,6 +38,23 @@ var allowedEntries = map[string]bool{
 	"extension.js": true,
 	"fixtures":     true,
 }
+
+// declarationTextMaxLen 是 `metadata.*.selectors` / `pageData.globals` /
+// `pageData.scriptMarkers` 里单条文本的长度上限（[14 §5.5]，按字符数计）。
+const declarationTextMaxLen = 200
+
+// qualityLabelMaxLen 是 `pageData.streams[].qualityMap` 的值（画质标签）长度上限。
+const qualityLabelMaxLen = 60
+
+// extPattern 是 `pageData.streams[].ext` 的合法形态：小写字母与数字，1~8 位。
+var extPattern = regexp.MustCompile(`^[a-z0-9]{1,8}$`)
+
+// unboundStreamRoleMaxCount 是 `capture.unboundStreamRoles` 的条数上限。
+// 规则是按地址特征分轨的兜底声明，正常一两条就够；一长串基本说明想写代码。
+const unboundStreamRoleMaxCount = 16
+
+// unboundStreamMatchMaxLen 是 `capture.unboundStreamRoles[].match` 的长度上限（字符数）。
+const unboundStreamMatchMaxLen = 200
 
 // Adapter 是一份适配器声明的解析结果，字段与 `adapter.json` 一一对应。
 type Adapter struct {
@@ -56,6 +74,10 @@ type Adapter struct {
 	Capture *Capture `json:"capture"`
 	// Title 描述候选标题怎么拼。
 	Title *Title `json:"title"`
+	// Metadata 描述"标题/昵称/封面从页面上哪里取"（[14 §5.5]）。
+	Metadata *Metadata `json:"metadata"`
+	// PageData 描述"页面内 JSON 里的流目录"（[14 §5.5]）。
+	PageData *PageData `json:"pageData"`
 	// Resolve 描述"页面地址交给谁解析"。
 	Resolve *Resolve `json:"resolve"`
 	// Errors 是上游错误到用户提示的映射，按顺序匹配、首个命中生效。
@@ -108,12 +130,86 @@ type Capture struct {
 	// AllowDirectStream 与 RequireBlobSource 是**放宽或收紧通用约束的唯一入口**。
 	AllowDirectStream bool `json:"allowDirectStream"`
 	RequireBlobSource bool `json:"requireBlobSource"`
+	// AllowUnboundStream 声明"本站的媒体地址只出现在网络请求里"：页面内联数据
+	// （`pageData`）拿不到、DOM 里也只是 blob，扩展因此允许把**无法归属到播放器**
+	// 的裸媒体请求当成候选提交（[14 §5.6]；B 站实测：`__playinfo__` 已不再内联，
+	// 只有播放器发出的 `.m4s` 请求可见）。未声明时保持 B-205 的原行为。
+	AllowUnboundStream bool `json:"allowUnboundStream"`
+	// UnboundStreamRoles 声明"裸流请求的地址特征 → 轨道角色"（[14 §5.6]）。
+	// 裸流没有页面元数据可依，扩展原本按响应 MIME 推断 video/audio；但部分 CDN
+	// 把音频轨也回成 `video/mp4`（B 站 PCDN 实测），MIME 推断会把音频当视频提交，
+	// 产物因此没有视频流（`output_no_video`）。这里按顺序用 `match` 匹配媒体 URL 的
+	// **pathname**，首个命中生效；未命中才回退 MIME 推断。声明了它就必须同时声明
+	// allowUnboundStream（契约 A-119：写了就起作用）。
+	UnboundStreamRoles []UnboundStreamRole `json:"unboundStreamRoles"`
+}
+
+// UnboundStreamRole 是裸流分轨声明里的一条（[14 §5.6]）。
+type UnboundStreamRole struct {
+	// Match 是匹配媒体 URL pathname 的正则，两端共用 RE2/JS 的公共方言。
+	Match string `json:"match"`
+	// Role 只允许 `video` / `audio`。
+	Role string `json:"role"`
 }
 
 // Title 是候选标题规则。
 type Title struct {
 	Template string `json:"template"`
 	Fallback string `json:"fallback"`
+}
+
+// Metadata 是页面元数据的取值声明（[14 §5.5]）：候选标题的 `{nickname}` /
+// `{description}` 与封面分别从页面上哪里取。三个子键都是可选的，
+// 但**声明了哪个就必须给它 selectors**（契约 A-119：写了就起作用）。
+type Metadata struct {
+	// Nickname 填 `title.template` 的 `{nickname}`。
+	Nickname *MetadataField `json:"nickname"`
+	// Description 填 `title.template` 的 `{description}`。
+	Description *MetadataField `json:"description"`
+	// Cover 是候选封面链的最高优先级来源。
+	Cover *MetadataField `json:"cover"`
+}
+
+// MetadataField 是一个元数据字段的取值声明。
+type MetadataField struct {
+	// Selectors 是取值选择器，按声明顺序取第一个非空结果。
+	Selectors []string `json:"selectors"`
+	// Attribute 是取值属性；缺省（空串）视为 `text`（`textContent`），
+	// 其余白名单见 [14 §5]。这里**保留原值不归一化**：声明怎么写的，
+	// 两端（Go 与扩展）就按同一份原文各自解释缺省。
+	Attribute string `json:"attribute"`
+}
+
+// PageData 描述"页面自己已经拿到的播放清单"（[14 §5.5]）。
+type PageData struct {
+	// Globals 是允许只读读取的页面全局名（点路径，如 `a.b`）。
+	Globals []string `json:"globals"`
+	// ScriptMarkers 是内联脚本里的赋值标记；全局取不到时按括号配平抽 JSON。
+	ScriptMarkers []string `json:"scriptMarkers"`
+	// TitlePaths / CoverPaths / GroupKeyPaths / DRMPaths 是对取到的页面 JSON
+	// 求值的路径（`a.b`、`a[]`、`a[0]`），第一个非空结果生效。
+	TitlePaths    []string `json:"titlePaths"`
+	CoverPaths    []string `json:"coverPaths"`
+	GroupKeyPaths []string `json:"groupKeyPaths"`
+	DRMPaths      []string `json:"drmPaths"`
+	// Streams 是流目录，至少一条（否则这段声明产不出任何候选，A-119）。
+	Streams []StreamDecl `json:"streams"`
+}
+
+// StreamDecl 是流目录里的一条流（[14 §5.5]）。
+type StreamDecl struct {
+	// Role 只允许 `video` / `audio`；带 role 的候选不是传输分片（[07]）。
+	Role string `json:"role"`
+	// Path 是按 `path` 迭代数组的路径（`a.b[]`、`a.b[0]`）。
+	Path string `json:"path"`
+	// URLPaths 是按序取第一个非空地址的路径。
+	URLPaths []string `json:"urlPaths"`
+	// IDPath 是取画质标识的路径；它取的是**标量**，因此不得含下标。
+	IDPath string `json:"idPath"`
+	// QualityMap 把 IDPath 取到的值映射成画质标签。
+	QualityMap map[string]string `json:"qualityMap"`
+	// Ext 是后缀；缺省（空串）按地址推断。
+	Ext string `json:"ext"`
 }
 
 // Resolve 是解析引擎声明。
@@ -271,6 +367,16 @@ func (a *Adapter) validate(dir, dirName string) error {
 			return fmt.Errorf("适配器 %s 的 capture.primarySelection 取值 %q 不在 current-player / first / all 之内（[14 §5.1]）",
 				a.ID, a.Capture.PrimarySelection)
 		}
+		if err := a.validateUnboundStreamRoles(); err != nil {
+			return err
+		}
+	}
+	// `metadata` / `pageData` 是阶段 3 增补的两段展示与发现声明（[14 §5.5]）。
+	if err := a.validateMetadata(); err != nil {
+		return err
+	}
+	if err := a.validatePageData(); err != nil {
+		return err
 	}
 	if a.Resolve != nil {
 		switch a.Resolve.Engine {
@@ -299,6 +405,45 @@ func (a *Adapter) validate(dir, dirName string) error {
 	if a.Identity != nil && strings.TrimSpace(a.Identity.Canonical) != "" {
 		if err := checkCanonicalTemplate(a.ID, a.Identity.Canonical, a.Match.Hosts); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateUnboundStreamRoles 校验 `capture.unboundStreamRoles`（[14 §5.6]）。
+//
+// 与 identity.urlRules 同理：正则必须是两端都能编译的方言，编不过就在这里失败，
+// 否则会变成"只有浏览器里分错轨"这种看不见的错。
+func (a *Adapter) validateUnboundStreamRoles() error {
+	rules := a.Capture.UnboundStreamRoles
+	if len(rules) == 0 {
+		return nil
+	}
+	if !a.Capture.AllowUnboundStream {
+		return fmt.Errorf("适配器 %s 声明了 capture.unboundStreamRoles，但没声明 capture.allowUnboundStream（契约 A-119：裸流不参与候选时这些规则不会生效）", a.ID)
+	}
+	if len(rules) > unboundStreamRoleMaxCount {
+		return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles 有 %d 条，超过上限 %d（[14 §5.6]）",
+			a.ID, len(rules), unboundStreamRoleMaxCount)
+	}
+	for i, rule := range rules {
+		switch rule.Role {
+		case "video", "audio":
+		default:
+			return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles[%d].role 取值 %q 不在 video / audio 之内（[14 §5.6]）",
+				a.ID, i, rule.Role)
+		}
+		match := strings.TrimSpace(rule.Match)
+		if match == "" {
+			return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles[%d] 缺少 match（[14 §5.6]）", a.ID, i)
+		}
+		if len([]rune(match)) > unboundStreamMatchMaxLen {
+			return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles[%d].match 超过 %d 字符（[14 §5.6]）",
+				a.ID, i, unboundStreamMatchMaxLen)
+		}
+		if _, err := regexp.Compile(match); err != nil {
+			return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles[%d].match %q 无法编译（两端共用方言，[14 §5.4]）：%w",
+				a.ID, i, match, err)
 		}
 	}
 	return nil
@@ -349,6 +494,240 @@ func checkCanonicalTemplate(id, canonical string, hosts []string) error {
 	}
 	return fmt.Errorf("适配器 %s 的 identity.canonical 主机 %q 不在 match.hosts %v 之内（契约 A-119）——"+
 		"规范化会把本页凭据带到适配器未声明的站点（[05 §4.2] B-304）", id, host, hosts)
+}
+
+// ---------------------------------------------------------------------------
+// [14 §5.5] `metadata` 与 `pageData`
+// ---------------------------------------------------------------------------
+
+// validateMetadata 校验 `metadata` 段：出现的每个子对象都必须给出非空 selectors
+// （契约 A-119：写了就起作用），`attribute` 只允许白名单取值。
+func (a *Adapter) validateMetadata() error {
+	if a.Metadata == nil {
+		return nil
+	}
+	fields := []struct {
+		name  string
+		value *MetadataField
+	}{
+		{"nickname", a.Metadata.Nickname},
+		{"description", a.Metadata.Description},
+		{"cover", a.Metadata.Cover},
+	}
+	for _, field := range fields {
+		if field.value == nil {
+			continue
+		}
+		prefix := "metadata." + field.name
+		if len(field.value.Selectors) == 0 {
+			return fmt.Errorf("适配器 %s 的 %s 声明了却没有 selectors——空选择器取不到任何值，写了不起作用（契约 A-119、[14 §5.5]）",
+				a.ID, prefix)
+		}
+		for i, selector := range field.value.Selectors {
+			if err := checkDeclarationText(a.ID, fmt.Sprintf("%s.selectors[%d]", prefix, i), selector); err != nil {
+				return err
+			}
+		}
+		switch field.value.Attribute {
+		case "", "text", "src", "href", "content", "data-src":
+		default:
+			return fmt.Errorf("适配器 %s 的 %s.attribute 取值 %q 不在 text / src / href / content / data-src 之内（缺省为空即 text，[14 §5.5]）",
+				a.ID, prefix, field.value.Attribute)
+		}
+	}
+	return nil
+}
+
+// validatePageData 校验 `pageData` 段：取值来源至少一个、流目录至少一条，
+// 每条路径都要符合两端共用的路径方言（[14 §5.5]）。
+func (a *Adapter) validatePageData() error {
+	if a.PageData == nil {
+		return nil
+	}
+	// 两个取值来源都空，这段声明永远取不到页面 JSON（A-121 的两种来源）。
+	if len(a.PageData.Globals) == 0 && len(a.PageData.ScriptMarkers) == 0 {
+		return fmt.Errorf("适配器 %s 的 pageData 里 globals 与 scriptMarkers 都是空的——至少要有一个取值来源，否则这段声明永远取不到页面 JSON（契约 A-119、[14 §5.5]）",
+			a.ID)
+	}
+	if len(a.PageData.Streams) == 0 {
+		return fmt.Errorf("适配器 %s 的 pageData 里 streams 是空的——没有流目录就产不出任何候选，写了不起作用（契约 A-119、[14 §5.5]）",
+			a.ID)
+	}
+	for i, global := range a.PageData.Globals {
+		if err := checkDeclarationText(a.ID, fmt.Sprintf("pageData.globals[%d]", i), global); err != nil {
+			return err
+		}
+	}
+	for i, marker := range a.PageData.ScriptMarkers {
+		if err := checkDeclarationText(a.ID, fmt.Sprintf("pageData.scriptMarkers[%d]", i), marker); err != nil {
+			return err
+		}
+	}
+	pathLists := []struct {
+		field  string
+		values []string
+	}{
+		{"pageData.titlePaths", a.PageData.TitlePaths},
+		{"pageData.coverPaths", a.PageData.CoverPaths},
+		{"pageData.groupKeyPaths", a.PageData.GroupKeyPaths},
+		{"pageData.drmPaths", a.PageData.DRMPaths},
+	}
+	for _, list := range pathLists {
+		for i, path := range list.values {
+			if err := validatePathExpression(a.ID, fmt.Sprintf("%s[%d]", list.field, i), path, true); err != nil {
+				return err
+			}
+		}
+	}
+	for i := range a.PageData.Streams {
+		if err := a.validateStream(fmt.Sprintf("pageData.streams[%d]", i), &a.PageData.Streams[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateStream 校验流目录里的一条流（[14 §5.5]）。
+func (a *Adapter) validateStream(prefix string, stream *StreamDecl) error {
+	switch stream.Role {
+	case "video", "audio":
+	default:
+		return fmt.Errorf("适配器 %s 的 %s.role 取值 %q 不在 video / audio 之内（[14 §5.5]）", a.ID, prefix, stream.Role)
+	}
+	if err := validatePathExpression(a.ID, prefix+".path", stream.Path, true); err != nil {
+		return err
+	}
+	if len(stream.URLPaths) == 0 {
+		return fmt.Errorf("适配器 %s 的 %s.urlPaths 是空的——取不到地址就产不出候选（契约 A-119、[14 §5.5]）", a.ID, prefix)
+	}
+	for i, urlPath := range stream.URLPaths {
+		if err := validatePathExpression(a.ID, fmt.Sprintf("%s.urlPaths[%d]", prefix, i), urlPath, true); err != nil {
+			return err
+		}
+	}
+	// `idPath` 取的是标量：写了 `[]` / `[N]` 只会取到整个数组或某个元素，
+	// 与 `qualityMap` 的键对不上——按 A-119 的口径直接报错。
+	if strings.TrimSpace(stream.IDPath) != "" {
+		if err := validatePathExpression(a.ID, prefix+".idPath", stream.IDPath, false); err != nil {
+			return err
+		}
+	}
+	// 按 key 排序遍历：map 的枚举顺序随机，报错信息不该跟着变。
+	keys := make([]string, 0, len(stream.QualityMap))
+	for key := range stream.QualityMap {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("适配器 %s 的 %s.qualityMap 里有一个空键——空键永远匹配不上，写了不起作用（契约 A-119、[14 §5.5]）",
+				a.ID, prefix)
+		}
+		label := stream.QualityMap[key]
+		if strings.TrimSpace(label) == "" {
+			return fmt.Errorf("适配器 %s 的 %s.qualityMap[%q] 的值是空的——画质标签为空等于没有标签（契约 A-119、[14 §5.5]）",
+				a.ID, prefix, key)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(label)); n > qualityLabelMaxLen {
+			return fmt.Errorf("适配器 %s 的 %s.qualityMap[%q] 的值长度 %d 超过上限 %d（[14 §5.5]）",
+				a.ID, prefix, key, n, qualityLabelMaxLen)
+		}
+	}
+	if ext := strings.TrimSpace(stream.Ext); ext != "" && !extPattern.MatchString(ext) {
+		return fmt.Errorf("适配器 %s 的 %s.ext 取值 %q 不合法：只允许 1~8 位小写字母与数字（如 mp4、m4s，[14 §5.5]）",
+			a.ID, prefix, stream.Ext)
+	}
+	return nil
+}
+
+// validatePathExpression 校验声明里的路径方言（两端共用，[14 §5.5]）：
+// 点分段，段末可以跟一个 `[]`（迭代数组）或 `[N]`（取下标，非负整数），
+// 例如 `data.dash.video[]`、`videoData.title`、`a.b[0].url`。
+//
+// allowIndex 为 false 时**不得**出现任何下标——`idPath` 取的是标量，
+// 下标写在那里不会起作用，按 A-119 的口径必须当场报错。
+func validatePathExpression(id, field, path string, allowIndex bool) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return fmt.Errorf("适配器 %s 的 %s 是空路径——空路径取不到任何值，写了不起作用（契约 A-119、[14 §5.5]）", id, field)
+	}
+	for _, segment := range strings.Split(trimmed, ".") {
+		if segment == "" {
+			return fmt.Errorf("适配器 %s 的 %s 路径 %q 里有空的段——点分段不得出现连续的点或首尾的点（[14 §5.5]）",
+				id, field, trimmed)
+		}
+		open := strings.IndexByte(segment, '[')
+		if open < 0 {
+			if strings.ContainsRune(segment, ']') {
+				return fmt.Errorf("适配器 %s 的 %s 路径 %q 里的段 %q 有落单的 ]（[14 §5.5]）", id, field, trimmed, segment)
+			}
+			continue
+		}
+		if open == 0 {
+			return fmt.Errorf("适配器 %s 的 %s 路径 %q 里的段 %q 只有下标、没有字段名（[14 §5.5]）", id, field, trimmed, segment)
+		}
+		subscript := segment[open:]
+		valid := subscript == "[]" ||
+			(strings.HasPrefix(subscript, "[") && strings.HasSuffix(subscript, "]") && isDigits(subscript[1:len(subscript)-1]))
+		if !valid {
+			return fmt.Errorf("适配器 %s 的 %s 路径 %q 里的下标 %q 不合法——只允许 [] 或 [N]（N 是非负整数，[14 §5.5]）",
+				id, field, trimmed, subscript)
+		}
+		if !allowIndex {
+			return fmt.Errorf("适配器 %s 的 %s 路径 %q 里有下标 %q——该字段取的是标量，不得写 [] 或 [N]（[14 §5.5]）",
+				id, field, trimmed, subscript)
+		}
+	}
+	return nil
+}
+
+// isDigits 判断整串是否全为 ASCII 数字（空串不算）。
+func isDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkDeclarationText 校验一条公开声明文本：不得夹带地址与凭据（A-107）、
+// 去空白后非空、长度不超过 declarationTextMaxLen。
+func checkDeclarationText(id, field, value string) error {
+	if err := checkPublicText(id, field, value); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return fmt.Errorf("适配器 %s 的 %s 里有只有空白的条目——空白条目取不到任何值，写了不起作用（契约 A-119、[14 §5.5]）",
+			id, field)
+	}
+	if n := utf8.RuneCountInString(trimmed); n > declarationTextMaxLen {
+		return fmt.Errorf("适配器 %s 的 %s 里的条目长度 %d 超过上限 %d（[14 §5.5]）",
+			id, field, n, declarationTextMaxLen)
+	}
+	return nil
+}
+
+// checkPublicText 执行契约 A-107：适配器随程序分发、属于**公开内容**，
+// 因此声明文本里不得出现完整 URL 或凭据（cookie）。
+//
+// 这一条针对的是"声明写得对不对"，不是防攻击者：自己把地址或凭据写进
+// 随包发布的文件里，必须在下一次提交前就看得见。
+func checkPublicText(id, field, value string) error {
+	lower := strings.ToLower(value)
+	if strings.Contains(lower, "://") {
+		return fmt.Errorf("适配器 %s 的 %s 里出现了完整 URL %q——声明随程序分发，不得夹带地址与凭据（契约 A-107）",
+			id, field, value)
+	}
+	if strings.Contains(lower, "cookie") {
+		return fmt.Errorf("适配器 %s 的 %s 里出现了 cookie %q——声明随程序分发，不得夹带地址与凭据（契约 A-107）",
+			id, field, value)
+	}
+	return nil
 }
 
 func hasExtension(dir string) bool {
