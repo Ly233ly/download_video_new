@@ -8,6 +8,11 @@ vi.mock('../bindings', () => ({
   getTheme: vi.fn(),
   hasBackend: vi.fn(() => true),
   hasSettingsBindings: vi.fn(() => false),
+  // 顶栏的 Eagle pill 读真实健康快照（B-809）；这里给「没连上」，验证它不假装可用。
+  appStatus: vi.fn(async () => ({
+    ok: true,
+    value: { service: 'liudi-desktop', version: '2.0.0', apiProtocol: 1, eagleAvailable: false, mediaToolsReady: true },
+  })),
 }));
 
 import { useThemeStore } from '../stores/theme';
@@ -77,9 +82,11 @@ describe('应用外壳', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
   });
 
-  it('顶部状态如实说明 Eagle 可用性，不假装可用（B-809）', () => {
+  it('顶部状态如实说明 Eagle 可用性，不假装可用（B-809）', async () => {
     render(<AppShell />);
 
-    expect(screen.getByText('Eagle 未连接 · 下载可用')).toBeInTheDocument();
+    // 状态要等一次真实探测回来，不能首帧就断言（首帧是「正在检测」）。
+    expect(await screen.findByText('Eagle 未连接 · 下载可用')).toBeInTheDocument();
+    expect(screen.queryByText('Eagle 已连接')).not.toBeInTheDocument();
   });
 });

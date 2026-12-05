@@ -7,9 +7,12 @@
  * 双击拖拽区切换最大化（与 Windows 标题栏一致）。
  *
  * 结构照设计稿：logo · 品牌 · 版本号 · 撑开 · 连接状态 pill · 窗口控制键。
- * B-809 要求顶部状态说明 Eagle 可用性——阶段 1 未接入 Eagle（阶段 4），如实显示"未连接"。
+ * B-809 要求顶部状态说明 Eagle 可用性。2026-12-05 起读 `AppStatus.eagleAvailable` 的真实探测结果
+ * （此前写死"未连接"，Eagle 开着也显示未连接——用户实测报的 bug），三态：检测中/已连接/未连接。
  */
 import { useEffect, useState } from 'react';
+
+import { useHealthStore } from '../stores/health';
 import appLogo from '../assets/app-logo.png';
 
 type WindowRuntime = {
@@ -127,6 +130,48 @@ export function WindowControls() {
   );
 }
 
+/** 顶栏的 Eagle 状态 pill：读真实健康快照，点一下重新探测。 */
+function EagleStatusPill() {
+  const eagle = useHealthStore((state) => state.eagle);
+  const loading = useHealthStore((state) => state.loading);
+  const refresh = useHealthStore((state) => state.refresh);
+
+  useEffect(() => {
+    void refresh();
+    const onFocus = () => void refresh();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refresh]);
+
+  const tone =
+    eagle === 'connected'
+      ? { dot: 'bg-ok', text: 'Eagle 已连接' }
+      : eagle === 'disconnected'
+        ? { dot: 'bg-warn', text: 'Eagle 未连接 · 下载可用' }
+        : { dot: 'bg-content-3', text: loading ? '正在检测 Eagle…' : 'Eagle 状态未知' };
+
+  return (
+    <button
+      type="button"
+      onClick={() => void refresh()}
+      title={eagle === 'connected' ? 'Eagle 已连接，点击重新检测' : '点击重新检测 Eagle 连接'}
+      // 顶栏整条是拖拽区（B-809 之外还要能点），按钮必须退出拖拽，否则点击被吃掉。
+      style={{ ['--wails-draggable' as string]: 'no-drag' }}
+      className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-[12px] text-content-2 shadow-[0_1px_2px_rgba(16,24,40,.04)] hover:bg-surface-2"
+    >
+      <span className={`h-[7px] w-[7px] flex-none rounded-full ${tone.dot}`} aria-hidden />
+      {tone.text}
+    </button>
+  );
+}
+
 export function TopBar() {
   const onDoubleClick = () => {
     runtime()?.WindowToggleMaximise?.();
@@ -153,11 +198,7 @@ export function TopBar() {
 
       <span className="flex-1" />
 
-      {/* TODO(阶段 4)：改为真实 Eagle 健康状态，并按 B-502/B-503 发布可用性 */}
-      <span className="inline-flex items-center gap-1.5 rounded-pill border border-line bg-surface px-2.5 py-1 text-[12px] text-content-2 shadow-[0_1px_2px_rgba(16,24,40,.04)]">
-        <span className="h-[7px] w-[7px] flex-none rounded-full bg-warn" aria-hidden />
-        Eagle 未连接 · 下载可用
-      </span>
+      <EagleStatusPill />
 
       <WindowControls />
     </header>
