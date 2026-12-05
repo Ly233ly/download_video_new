@@ -501,14 +501,14 @@ func TestSettingsView_JSONFieldNames(t *testing.T) {
 	for _, key := range []string{
 		"theme", "proxyMode", "proxyUrl", "cacheRetentionDays", "downloadConcurrency",
 		"retryMax", "progressThrottleMs", "uploadSessionLimit", "outputDir",
-		"browserDownloadMode", "extensionOrigin", "lastUpdateCheck",
+		"browserDownloadMode", "extensionOrigin", "lastUpdateCheck", "autostart",
 	} {
 		if _, ok := decoded[key]; !ok {
 			t.Errorf("SettingsView 缺少字段 %q（前端逐字依赖）", key)
 		}
 	}
-	if len(decoded) != 12 {
-		t.Errorf("SettingsView 字段数 = %d，期望 12", len(decoded))
+	if len(decoded) != 13 {
+		t.Errorf("SettingsView 字段数 = %d，期望 13", len(decoded))
 	}
 }
 

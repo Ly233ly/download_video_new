@@ -89,6 +89,12 @@
             ? settings.fallbackTitles : {};
         const declaredMetadata = settings.metadata && typeof settings.metadata === "object" ? settings.metadata : {};
         const selection = logic.adapterPrimarySelection(adapter);
+        // 信息流列表（`capture.catalog`）每张卡都是独立内容，不按"当前播放器"过滤。
+        // 上层发现"容器里一个播放器都没有"（详情页）时会显式传 `catalog: false` 让这里
+        // 回退到主播放器语义，否则正在看的视频会被整条丢掉（2026-12-05 实测 K25）。
+        const catalog = typeof settings.catalog === "boolean"
+            ? settings.catalog
+            : (typeof logic.adapterCatalog === "function" && logic.adapterCatalog(adapter));
         const primaryIndex = logic.selectPrimaryVideoIndex(adapter, videos);
         const plans = [];
         for (let position = 0; position < videos.length; position += 1) {
@@ -96,7 +102,7 @@
             const index = Number.isInteger(video.index) ? video.index : position;
             // `all`（含"没有适配器"的降级）时全部上报为独立候选；其余取值只认声明选出的
             // 主播放器，选不出来（-1）就没有候选。
-            if (selection !== "all" && index !== primaryIndex) continue;
+            if (!catalog && selection !== "all" && index !== primaryIndex) continue;
             const sources = Array.isArray(video.sources) ? video.sources.map(value => String(value || "")) : [];
             const hasBlobSource = sources.some(source => source.startsWith("blob:"));
             const hasDirectSource = sources.some(source => /^https?:/i.test(source));
@@ -274,9 +280,17 @@
     }
 
     function absoluteImageUrl(value) {
+        const raw = String(value || "").trim();
+        // 空值必须先挡掉：`new URL("", location.href)` 会返回**页面地址本身**，
+        // 于是"没有声明封面"会变成一个合法但打不开的 URL（2026-12-05 抖音精选实测：
+        // 弹窗缩略图 src 变成 `https://www.douyin.com/jingxuan`，图片加载失败 → 占位图）。
+        if (!raw || raw === "#") return "";
         try {
-            const url = new URL(String(value || ""), location.href);
-            return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+            const url = new URL(raw, location.href);
+            if (!["http:", "https:"].includes(url.protocol)) return "";
+            // 页面自身的地址不是图片：显式排除，避免"空 → 页面地址"这类退化值穿透。
+            if (url.href === location.href) return "";
+            return url.href;
         } catch (_error) {
             return "";
         }
@@ -375,36 +389,139 @@
         return absoluteImageUrl(declaredMetadataValue(logic, adapter, "cover", container));
     }
 
+    /**
+     * 从 `<video>` 向上找**最近一层带封面图**的祖先（参考项目
+     * `videoArtwork(video) || backgroundArtwork(video)` 的等价实现）。
+     *
+     * 2026-12-05 实测（`capture-20261205-07.jsonl`）：候选里的 `thumbnailUrl` 全是空串，
+     * 而同一个播放器往上第 3 层 `div.modalPlayer` 里就有 640×360 的 `p3-pc-sign` 封面。
+     * 原因是我们按适配器容器取图，容器层数比真实封面所在层浅。这里改成"逐层向上、
+     * 最近的带图祖先就用它"，与用户肉眼看到的"这张卡有没有封面"一致。
+     */
+    function nearestArtworkImages(video, limit = 3) {
+        const usable = image => {
+            const source = absoluteImageUrl(image.currentSrc || image.src
+                || image.getAttribute?.("data-src") || "");
+            if (!source || /^data:/i.test(source)) return "";
+            const width = Math.max(Number(image.naturalWidth) || 0,
+                Math.round(image.getBoundingClientRect?.().width || 0));
+            const height = Math.max(Number(image.naturalHeight) || 0,
+                Math.round(image.getBoundingClientRect?.().height || 0));
+            if (width && height) {
+                const short = Math.min(width, height);
+                const long = Math.max(width, height);
+                // 头像（接近正方形且长边 <200）不是封面。
+                if (long < 200 && short / long > 0.9) return "";
+                if (width < 96 || height < 54) return "";
+            }
+            return source;
+        };
+        let node = video?.parentElement;
+        for (let depth = 0; node && node !== document.documentElement && depth < 8; depth += 1) {
+            const sources = Array.from(node.querySelectorAll?.("img") || [])
+                .map(usable)
+                .filter(Boolean);
+            if (sources.length) return sources.slice(0, limit);
+            node = node.parentElement;
+        }
+        return [];
+    }
+
     /** 容器内的"大图"（≥160×90，按可视权重排序）——通用封面链的附近图片来源。 */
-    function containerArtwork(container) {
-        if (!container?.querySelectorAll) return [];
-        return Array.from(container.querySelectorAll("img"))
-            .filter(image => Math.max(image.naturalWidth, image.width) >= 160 && Math.max(image.naturalHeight, image.height) >= 90)
-            .sort((left, right) => elementScore(right) - elementScore(left))
+    function containerArtwork(container) {        if (!container?.querySelectorAll) return [];
+        const fromSrcset = image => {
+            const raw = image.getAttribute?.("srcset") || image.getAttribute?.("data-srcset") || "";
+            const first = raw.split(",")[0]?.trim().split(/\s+/)[0] || "";
+            return first || image.getAttribute?.("data-src") || "";
+        };
+        const images = Array.from(container.querySelectorAll("img"))
+            // 信息流卡片里封面常是**懒加载**：`src` 为空、真实地址在 `data-src`/`srcset`，
+            // 而且未进入视口时 `naturalWidth`/`width` 都是 0。旧版只按这两项过滤，会把
+            // 除首屏外所有卡片的封面都丢掉（2026-12-05 抖音精选实测：第 1 张有图，其余全是占位）。
+            // 现在用"已解码尺寸 / layout 尺寸 / 懒加载属性"三者择一判定，再按显示面积排序，
+            // 头像这种小图仍会被 96×54 的下限挡掉。
+            .map(image => {
+                const box = typeof image.getBoundingClientRect === "function"
+                    ? image.getBoundingClientRect() : { width: 0, height: 0 };
+                const width = Math.max(image.naturalWidth || 0, image.width || 0, box.width || 0);
+                const height = Math.max(image.naturalHeight || 0, image.height || 0, box.height || 0);
+                const lazySource = fromSrcset(image) || image.getAttribute("data-src") || "";
+                return {
+                    image,
+                    source: absoluteImageUrl(image.currentSrc || image.src || lazySource),
+                    width,
+                    height,
+                    lazy: Boolean(lazySource)
+                };
+            })
+            .filter(item => item.source && !/^data:/i.test(item.source))
+            // 头像/图标排除：宽高都已知且接近正方形（1:1）的小图不是封面。信息流的
+            // 作者头像正好是 100×100，旧逻辑会把它当"大图"选走（2026-12-05 实测）。
+            .filter(item => {
+                if (!item.width || !item.height) return true;
+                const short = Math.min(item.width, item.height);
+                const long = Math.max(item.width, item.height);
+                if (long < 200 && short / long > 0.9) return false;
+                return item.width >= 96 && item.height >= 54;
+            })
+            // 先按显示面积（已加载的封面面积最大），再按既有元素评分。
+            .sort((left, right) => ((right.width * right.height) - (left.width * left.height))
+                || (elementScore(right.image) - elementScore(left.image)))
             .slice(0, 4)
-            .map(image => absoluteImageUrl(image.currentSrc || image.src))
+            .map(item => item.source)
             .filter(Boolean);
+        if (images.length) return images;
+        // 容器里没有可用大图时，向上找一层：详情页的播放器容器常常只包 `<video>`，
+        // 封面/背景图在它的兄弟节点里（2026-12-05 实测：详情页只拿到占位图）。
+        const parent = container.parentElement;
+        if (parent && parent !== document.documentElement) {
+            const fromParent = Array.from(parent.querySelectorAll("img"))
+                .map(image => {
+                    const box = typeof image.getBoundingClientRect === "function"
+                        ? image.getBoundingClientRect() : { width: 0, height: 0 };
+                    const width = Math.max(image.naturalWidth || 0, image.width || 0, box.width || 0);
+                    const height = Math.max(image.naturalHeight || 0, image.height || 0, box.height || 0);
+                    return { source: absoluteImageUrl(image.currentSrc || image.src || fromSrcset(image)), width, height };
+                })
+                .filter(item => item.source && item.width >= 160 && item.height >= 90)
+                .sort((left, right) => (right.width * right.height) - (left.width * left.height))
+                .slice(0, 2)
+                .map(item => item.source);
+            if (fromParent.length) return fromParent;
+        }
+        const background = backgroundArtwork(container);
+        return background ? [background] : [];
     }
 
     function discoverStructuredPageResolver(logic) {
+        const videoUrlMeta = metadataContent('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
         const pageUrl = logic?.chooseStructuredVideoPageUrl?.(location.href, {
             ogType: metadataContent('meta[property="og:type"]'),
             twitterCard: metadataContent('meta[name="twitter:card"]'),
             canonicalUrl: metadataContent('meta[property="og:url"], link[rel="canonical"]'),
             playerUrl: metadataContent('meta[name="twitter:player"]'),
-            videoUrl: metadataContent('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]')
+            videoUrl: videoUrlMeta
         }) || "";
-        if (!pageUrl || _pageResolverSent.has(pageUrl)) return false;
+        if (!pageUrl) return false;
         const duration = Number(metadataContent('meta[property="video:duration"], meta[property="og:video:duration"]')) || 0;
+        // 证据门槛（2026-12-05）：抖音精选这类页面会命中 `chooseStructuredVideoPageUrl`
+        // 但 meta 里**没有任何媒体信息**——候选地址就是页面本身、时长为 0、封面为空，
+        // 入列后表现为"标题=页面标题、点下载下到的是网页"。没有 og:video 也没有时长时，
+        // 这条通道不成立，交给通用播放器发现与声明通道。
+        if (!videoUrlMeta && !(duration > 0)) return false;
         const width = Number(metadataContent('meta[property="og:video:width"]')) || 0;
         const height = Number(metadataContent('meta[property="og:video:height"]')) || 0;
         const groupKey = `page:${logic.stableVisualKey(pageUrl, 0, duration)}`;
+        // 去重键必须带上"这条内容"的身份（groupKey），不能只用页面地址：抖音精选、
+        // Instagram 这类同一 URL 原地换视频的页面，按 pageUrl 去重会让刷新后的新视频
+        // 永远进不来（2026-12-05 修）。
+        if (_pageResolverSent.has(groupKey)) return false;
         const title = metadataContent('meta[property="og:title"], meta[name="twitter:title"]')
             || String(document.title || "网页视频").slice(0, 220);
         const thumbnailUrl = absoluteImageUrl(metadataContent(
             'meta[property="og:image"], meta[property="og:image:secure_url"], meta[name="twitter:image"]'
         ));
-        _pageResolverSent.add(pageUrl);
+        _pageResolverSent.set(groupKey, { thumbnailUrl });
         chrome.runtime.sendMessage({
             Message: "addMedia",
             url: pageUrl,
@@ -569,7 +686,9 @@
         };
     }
 
-    var _pageResolverSent = new Set();
+    // 去重表：`groupKey -> { thumbnailUrl }`。用 Map 而不是 Set，是为了区分"发过但当时
+    // 没有封面"，这种候选后续补到封面时要允许补发一次（K26 根因：卡片 DOM 比播放器晚就绪）。
+    var _pageResolverSent = new Map();
     var _pageResolverSchedule = null;
     var _pageResolverStarted = false;
     var _pageResolverObserving = false;
@@ -638,7 +757,32 @@
 
         const adapter = adapterForCurrentPage(logic);
         const candidates = [];
-        for (const video of Array.from(document.querySelectorAll("video")).slice(0, 32)) {
+        // 信息流列表（`capture.catalog`）：只收卡片容器里的播放器，每张卡都是独立内容。
+        const catalog = typeof logic.adapterCatalog === "function" && logic.adapterCatalog(adapter);
+        const catalogContainer = catalog && typeof logic.adapterCatalogContainer === "function"
+            ? logic.adapterCatalogContainer(adapter) : "";
+        // 选择器由适配器声明带入，写错不该让整轮扫描抛错（浏览器会抛 SyntaxError）。
+        const inCatalogCard = video => {
+            if (!catalogContainer) return true;
+            try {
+                return Boolean(video.closest(catalogContainer));
+            } catch (error) {
+                return true;
+            }
+        };
+        let scopedVideos = Array.from(document.querySelectorAll("video"));
+        let catalogEffective = catalog;
+        if (catalog && catalogContainer) {
+            const insideCards = scopedVideos.filter(inCatalogCard);
+            if (insideCards.length) {
+                scopedVideos = insideCards;
+            } else {
+                // 详情页（`/video/<id>`）的播放器不在列表卡片里：退回普通模式，
+                // 否则"正在看的这个视频"会被容器约束整条丢掉（2026-12-05 实测）。
+                catalogEffective = false;
+            }
+        }
+        for (const video of scopedVideos.slice(0, 32)) {
             if (video.readyState < 2) continue;
             const rect = video.getBoundingClientRect();
             const content = nearbyVideoContent(video, logic);
@@ -667,17 +811,26 @@
         const fallbackTitles = {};
         const declaredMetadata = {};
         candidates.forEach((candidate, index) => {
-            fallbackTitles[index] = pageResolverTitle(candidate.video, candidate.container);
+            const containerTitle = pageResolverTitle(candidate.video, candidate.container);
+            fallbackTitles[index] = containerTitle;
             // `metadata` 声明（[14 §5.5]）：昵称/描述用于标题模板，封面用于封面链最高优先级。
+            // 2026-12-05：声明选择器全落空时（抖音精选弹层没有 data-e2e），退一步用
+            // 容器文本里的「@作者」与容器标题——否则标题只能落到 document.title。
+            const declaredNickname = declaredMetadataValue(logic, adapter, "nickname", candidate.container);
+            const declaredDescription = declaredMetadataValue(logic, adapter, "description", candidate.container);
+            const pageTitle = String(document.title || "");
             declaredMetadata[index] = {
-                nickname: declaredMetadataValue(logic, adapter, "nickname", candidate.container),
-                description: declaredMetadataValue(logic, adapter, "description", candidate.container),
+                nickname: declaredNickname
+                    || logic.selectAuthorHandle?.(candidate.container?.innerText || "") || "",
+                description: declaredDescription
+                    || (containerTitle && containerTitle !== pageTitle ? containerTitle : ""),
                 cover: declaredArtwork(logic, adapter, candidate.container)
             };
         });
         const plans = planAdapterDiscovery(logic, adapter, {
             pageUrl: location.href,
             videos: candidates.map(candidate => candidate.snapshot),
+            catalog: catalogEffective,
             signals: candidates.map((candidate, index) => ({
                 index,
                 values: collectAdapterSignals(candidate.container, adapter)
@@ -687,20 +840,76 @@
         });
         for (const plan of plans) {
             const candidate = candidates[plan.index];
-            if (!candidate || _pageResolverSent.has(plan.pageUrl)) continue;
+            if (!candidate) continue;
             const video = candidate.video;
             const duration = Number(video.duration);
             const groupKey = `page:${logic.stableVisualKey(plan.pageUrl, 0, duration)}`;
+            // 同页面原地换视频（抖音精选、IG 无限流）也要生成新候选：去重看内容身份，
+            // 不看页面地址（2026-12-05 修；此前刷新后新视频永远进不来）。
+            const sentBefore = _pageResolverSent.get(groupKey);
             const frameDataUrl = captureVideoFrame(video);
-            // 封面链（[14 §5.5]）：声明封面 → `<video poster>` → 容器大图 → `og:image`/JSON-LD，
-            // 最后退回容器背景图。旧版只有 poster，抖音这类 `poster` 为空的播放器就永远没封面。
-            const thumbnailUrl = logic.selectThumbnail?.({
-                declared: declaredMetadata[plan.index]?.cover ? [declaredMetadata[plan.index].cover] : [],
-                exact: [videoArtwork(video)],
-                nearby: containerArtwork(candidate.container),
-                metadata: metadataArtwork()
-            }) || videoArtwork(video) || backgroundArtwork(video);
-            _pageResolverSent.add(plan.pageUrl);
+            // 封面链（[14 §5.5]，2026-12-05 照参考项目收口）：声明封面 → `<video poster>`
+            // → **播放器自身向上找的 `background-image`** → 容器里最大的那张图 → `og:image`。
+            // 顺序固定、不再交给"附近图片里挑最大的"：信息流卡片的头像 100×100 面积不小，
+            // 排序一抖就会把头像当封面（参考项目也是固定顺序，见
+            // `download_video/chrome-extension/js/content-script.js:417`）。
+            const videoBackground = backgroundArtwork(video);
+            const containerCovers = nearestArtworkImages(video);
+            const thumbnailUrl = declaredMetadata[plan.index]?.cover
+                || videoArtwork(video)
+                || videoBackground
+                || containerCovers[0]
+                || metadataArtwork()[0]
+                || "";
+            // 发送时机（K26 根因）：候选在播放器 `readyState>=2` 时立刻发出，但那一刻卡片
+            // 的文字与封面图往往还没渲染完（实测：标题退化成 `document.title`、按钮文字
+            // "进入全屏H"，`thumbnailUrl` 为空）。发出去之后又被 `_pageResolverSent` 与后台
+            // 按 URL 去重挡住，永远补不上。这里改成：半成品先不发；发过之后如果补到了封面，
+            // 允许补发一次 `update`。
+            const documentTitle = String(document.title || "").trim();
+            const hasThumbnail = Boolean(thumbnailUrl);
+            const hasCardTitle = Boolean(plan.title && plan.title !== documentTitle);
+            if (sentBefore) {
+                // 已经发过：只有"当时没封面、现在有封面"才补发一次更新，其余跳过。
+                if (!hasThumbnail || sentBefore.thumbnailUrl) continue;
+                _pageResolverSent.set(groupKey, { ...sentBefore, thumbnailUrl });
+                chrome.runtime.sendMessage({
+                    Message: "addMedia",
+                    update: true,
+                    url: plan.pageUrl,
+                    href: location.href,
+                    extraExt: "mp4",
+                    mime: "video/mp4",
+                    requestId: `page-resolver-${groupKey}`,
+                    requestHeaders: {
+                        referer: location.href,
+                        origin: location.origin,
+                        "user-agent": navigator.userAgent
+                    },
+                    mediaMeta: {
+                        resolver: "page",
+                        role: "video",
+                        streamId: groupKey,
+                        title: plan.title,
+                        label: "页面已加载 · 最佳可用",
+                        catalogItem: catalog === true,
+                        width: Number(video.videoWidth) || 0,
+                        height: Number(video.videoHeight) || 0,
+                        duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+                        thumbnailUrl,
+                        frameDataUrl,
+                        groupKey,
+                        qualitySource: "desktop_page_resolver",
+                        separateAv: true,
+                        drm: false
+                    }
+                }, () => { void chrome.runtime.lastError; });
+                continue;
+            }
+            // 首次发送：卡片还没文字、也没封面时先不发（不记去重），等下一次 DOM 变动再来，
+            // 否则会把半成品候选锁死成"页面标题 + 占位图"。
+            if (!hasThumbnail && !hasCardTitle) continue;
+            _pageResolverSent.set(groupKey, { thumbnailUrl });
             chrome.runtime.sendMessage({
                 Message: "addMedia",
                 url: plan.pageUrl,
@@ -719,6 +928,8 @@
                     streamId: groupKey,
                     title: plan.title,
                     label: "页面已加载 · 最佳可用",
+                    // 信息流列表：这张卡本身就是一条独立内容，界面按"真实候选"处理。
+                    catalogItem: catalog === true,
                     width: Number(video.videoWidth) || 0,
                     height: Number(video.videoHeight) || 0,
                     duration: Number.isFinite(duration) && duration > 0 ? duration : 0,

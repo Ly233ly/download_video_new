@@ -155,6 +155,42 @@ export function rowMeta(plan: PlanView): string {
 }
 
 /**
+ * Eagle 导入状态的一行说明（A2，2026-12-05）。
+ *
+ * 空串 = 没有导入记录或与导入无关。只投影后端状态，不推断：
+ * 后端没给 `eagleImport` 时不能显示"未导入"，那可能只是这一版还没跑过导入循环。
+ */
+export function eagleCaption(plan: PlanView): string {
+  switch (plan.eagleImport) {
+    case 'imported':
+      return '已导入 Eagle';
+    case 'failed':
+      return plan.eagleImportError ? `Eagle 导入失败：${plan.eagleImportError}` : 'Eagle 导入失败';
+    case 'queued':
+    case 'waiting':
+      return 'Eagle 导入排队中';
+    case 'running':
+      return '正在导入 Eagle';
+    case 'skipped':
+      return '已跳过 Eagle 导入';
+    default:
+      return '';
+  }
+}
+
+/** 是否该显示「补导到 Eagle」：已完成、设了导入意图、且尚未导入成功。 */
+export function showsImportEagle(plan: PlanView): boolean {
+  return (
+    plan.status === 'completed' &&
+    plan.importToEagle &&
+    plan.eagleImport !== 'imported' &&
+    plan.eagleImport !== 'running' &&
+    plan.eagleImport !== 'queued' &&
+    plan.eagleImport !== 'waiting'
+  );
+}
+
+/**
  * 下载路径的中文名（[05 §4] 的 P1–P6）。
  *
  * 完整路径属于 [09 §3.1] 的「详情」展开，它与固定行高冲突、排在阶段 6（[16 §4.5]）；

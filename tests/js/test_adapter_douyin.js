@@ -198,4 +198,104 @@ function player(overrides = {}) {
     console.log("H 公共代码整洁 OK");
 }
 
+{
+    // —— I 信息流（feed）hook：一次响应多条的容器（`itemsPath`），滚动加载的每条都要成候选 ——
+    const feedUrl = "https://www.douyin.com/aweme/v1/web/tab/feed/?device_platform=webapp&count=10";
+    const feedPayload = {
+        aweme_list: [
+            {
+                aweme_id: "7600000000000000001",
+                desc: "feed 第一条",
+                video: {
+                    duration: 15000,
+                    cover: { url_list: ["https://p3-pc.douyinpic.com/cover-a.jpeg"] },
+                    play_addr: { url_list: ["https://v3-web.douyinvod.com/a.mp4"], height: 1080, data_size: 1048576 },
+                    bit_rate_audio: [{ audio_meta: { url_list: { main_url: "https://v3-web.douyinvod.com/a.m4a" }, bitrate: 64000 }, size: 120000 }]
+                }
+            },
+            {
+                aweme_id: "7600000000000000002",
+                desc: "feed 第二条",
+                video: {
+                    duration: 8000,
+                    cover: { url_list: ["https://p3-pc.douyinpic.com/cover-b.jpeg"] },
+                    play_addr: { url_list: ["https://v3-web.douyinvod.com/b.mp4"], height: 720, data_size: 524288 }
+                }
+            }
+        ]
+    };
+    const feedCandidates = logic.pageDataHookCandidates(declared, feedPayload, { url: feedUrl, pageUrl: "https://www.douyin.com/?recommend=1" });
+    const feedVideo = feedCandidates.filter((item) => item.role === "video");
+    const feedAudio = feedCandidates.filter((item) => item.role === "audio");
+    assert.strictEqual(feedVideo.length, 2, "信息流两条视频都要产出候选");
+    assert.strictEqual(feedAudio.length, 1, "只有带 bit_rate_audio 的那条产出音频轨");
+    assert.deepStrictEqual(feedVideo.map((item) => item.groupKey).sort(), ["7600000000000000001", "7600000000000000002"],
+        "每条按 aweme_id 独立成组");
+    assert.deepStrictEqual(feedVideo.map((item) => item.title).sort(), ["feed 第一条", "feed 第二条"]);
+    assert.strictEqual(feedVideo[0].qualitySource, "page_hook");
+    assert.strictEqual(feedVideo[0].duration > 0, true, "时长取自 video.duration/1000");
+    assert.strictEqual(feedVideo[0].requestHeaders.referer, "https://www.douyin.com/?recommend=1");
+    // 同一个接口重复请求（页面翻页会把上一页再要一遍）不重复入列
+    const again = logic.pageDataHookCandidates(declared, feedPayload, { url: feedUrl, pageUrl: "https://www.douyin.com/?recommend=1" });
+    assert.strictEqual(again.length, feedCandidates.length);
+    // 详情接口仍走单条 hook，不被 feed 声明抢走
+    const detail = logic.pageDataHookCandidates(declared, { aweme_detail: feedPayload.aweme_list[0] },
+        { url: "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7600000000000000001", pageUrl: "https://www.douyin.com/video/7600000000000000001" });
+    assert.deepStrictEqual(detail.filter((item) => item.role === "video").map((item) => item.groupKey), ["7600000000000000001"]);
+    // 内容脚本只订阅声明的 URL 匹配串：feed 模式必须下发，否则页面 hook 永远等不到响应
+    const hookConfig = logic.pageDataHookConfig(declared);
+    assert.deepStrictEqual(hookConfig.patterns.includes("aweme/v1/web/tab/feed"), true, "feed hook 必须下发给页面 hook");
+    assert.deepStrictEqual(hookConfig.patterns.includes("aweme/v1/web/aweme/detail"), true);
+    console.log("I 信息流 hook OK");
+}
+
+
+// 精选弹层（2026-12-05）：容器文本「@作者 · 日期 + 文案」取作者与标题。
+// 真实采集见 docs/17 K24 与 capture-20261205.jsonl。
+{
+    const text = [
+        "00:05 / 10:04",
+        "第1章：引言",
+        "下一章",
+        "发送",
+        "7627 52 6273 665",
+        "听抖音",
+        "@焊保王 · 10月4日",
+        "第2集：先学懂再画板？完全不用！|教你零基础直接画",
+        "本期从零演示370电机驱动板从想法到生产的完整流程"
+    ].join("\n");
+    assert.strictEqual(logic.selectAuthorHandle(text), "焊保王");
+    assert.strictEqual(logic.selectAuthorHandle("点赞 7627 52 6273 665"), "");
+    assert.strictEqual(logic.selectAuthorHandle("@12345 · 1月1日"), "");
+    const title = logic.selectContentTitle({
+        captions: [],
+        headings: [],
+        lines: text.split("\n"),
+        imageAlts: [],
+        fallback: "抖音精选电脑版 - 抖音旗下优质视频平台"
+    });
+    assert.strictEqual(title.includes("抖音精选电脑版"), false, "容器标题不能退回页面标题");
+    assert.strictEqual(title.includes("先学懂再画板"), true);
+    console.log("J 精选弹层作者/标题 OK");
+}
+
+
+// 精选弹层容器与裸流声明（2026-12-05，真实采集 domIndex 证据）：
+// `modal-video-container` 是弹层最外层，`feed-video-nickname`/`video-desc` 在它内部；
+// 抖音走 yt-dlp 页面解析，裸 `douyinvod` 分片没有视频身份，不参与候选。
+{
+    const capture = declared.capture;
+    assert.strictEqual(capture.containers.includes('[data-e2e="modal-video-container"]'), true,
+        "精选弹层容器必须声明");
+    // 参考项目 `content-script.js:312` 用 `video.closest('[data-e2e="feed-item"]')` 限定
+    // "这张卡"；`feed-item` 必须排在弹层容器之前，否则 closest 会落在整个弹层上，
+    // 同一弹层里多个视频会取到彼此的标题。
+    assert.ok(capture.containers.indexOf('[data-e2e="feed-item"]') <
+        capture.containers.indexOf('[data-e2e="modal-video-container"]'),
+        "feed-item 必须优先于 modal-video-container");
+    assert.strictEqual(capture.ignoreUnboundStream, true, "抖音裸流必须不参与候选");
+    assert.strictEqual(capture.allowUnboundStream, true, "保留声明以便回退");
+    console.log("K 精选容器/裸流声明 OK");
+}
+
 console.log("Douyin adapter (L1 declarative) OK");

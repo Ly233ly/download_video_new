@@ -423,11 +423,13 @@ queued ──► running：phase（downloading → merging → validating）随�
 
 `invalid_url` · `blocked_local_target` · `blob_not_downloadable` · `fixed_range_fragment` · `invalid_merge_mode` · `invalid_container` · `missing_media` · `manifest_invalid` · `manifest_no_matching_stream` · `merge_failed` · `headers_too_large` · `subtitle_too_large` · `page_media_unavailable` · `invalid_setting` · `wechat_spec_invalid` · `wechat_key_invalid` · `wechat_original_unverifiable` · `output_no_streams` · `output_no_video` · `output_no_audio` · `output_duration_mismatch` · `wechat_original_resolution_mismatch` · `wechat_quality_resolution_mismatch` · `wechat_size_mismatch` · `wechat_incomplete` · `disk_full` · `download_redirect_cross_origin` · `upload_incomplete` · `upload_aborted` · `upload_abandoned` · `browser_mode_size_exceeded` · `upload_offset_mismatch` · `context_expired`
 
+> `autostart_unavailable` 是设置页「开机自启」写系统启动项失败（注册表被组策略/安全软件拦截、或读不到程序路径）。它不落 `settings` 表，失败时同一补丁里的其他键也不写（[09 §3.4](09-UI.md)）。
+>
 > `invalid_setting` 用于设置写入的输入校验（[04 §3.3.5](04-INTERFACES.md)）：补丁里有非法取值、未知键，或与库中现值合并后不成立（例如 `proxy_mode = manual` 却没有地址）时，**整批拒绝、一个键都不写**。它不属于下载过程，登记在此只是为了让"不可重试的输入类错误"只有一个清单（B-407 相关的缓存清理方式取值非法同样报它）。
 
 ### 7.3 计划与文件
 
-`plan_not_found` · `plan_not_retryable` · `plan_state_changed` · `plan_file_missing` · `plan_file_not_owned` · `plan_not_importable` · `output_name_exhausted` · `open_folder_unavailable`
+`plan_not_found` · `plan_not_retryable` · `plan_state_changed` · `plan_file_missing` · `plan_file_not_owned` · `plan_not_importable` · `output_name_exhausted` · `open_folder_unavailable` · `autostart_unavailable`
 
 ### 7.4 要求
 

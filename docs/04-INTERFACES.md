@@ -431,6 +431,7 @@ type Result<T> =
 | 计划 | `PlanClearTerminal` | — | `{removed:int}` |
 | 计划 | `PlanOpenOutput` | `id` | — |
 | 计划 | `PlanImport` | `id` | `PlanView` |
+| 计划 | `PlanImportEagle` | `id` | —（错误 `eagle_unavailable` / `eagle_rejected` / `eagle_already_imported`；A-04，2026-12-05） |
 | 计划 | `PlanCreateFromCandidate` | `{candidateId, qualityLabel, importToEagle, deleteAfterImport}` | `PlanView` |
 | 任务 | `JobsList` | `{status[], offset, limit}` | `Paged<JobView>` |
 | 任务 | `JobRetry` | `id` | `JobView` |
@@ -561,7 +562,7 @@ type Result<T> =
 
 #### 3.3.5 `SettingsView` / `SettingsPatch`
 
-**`SettingsView` 覆盖 `settings` 表的全部已知键**（[03 §2.4](03-DATA.md) 的 12 个）。类型、默认值与取值范围**只在 [03 §2.4](03-DATA.md) 定义**，本表只做「键 → 视图字段 → 界面呈现」的映射。
+**`SettingsView` 覆盖 `settings` 表的全部已知键**（[03 §2.4](03-DATA.md) 的 13 个），并额外带一个**系统状态字段** `autostart`（HKCU 的 Run 键是否已登记本程序，不落库、每次查询）。类型、默认值与取值范围**只在 [03 §2.4](03-DATA.md) 定义**，本表只做「键 → 视图字段 → 界面呈现」的映射。
 
 | 视图字段 | 类型 | `settings` 键（[03 §2.4](03-DATA.md)） | 桌面端界面呈现 |
 | --- | --- | --- | --- |
@@ -574,11 +575,12 @@ type Result<T> =
 | `downloadConcurrency` · `progressThrottleMs` · `uploadSessionLimit` | int | `download_concurrency` / `progress_throttle_ms` / `upload_session_limit` | **不在桌面设置页呈现**（[09 §3.4](09-UI.md) 未列该项）：实测取值见 [13 §7.4](13-ROADMAP.md) 的 `05 N4` / `05 N3`；上传会话数为 P6 相关（阶段 2.5） |
 | `retryMax` | int | `retry_max` | **不在桌面设置页呈现**；它同时是 §3.3.2 的 `PlanView.retryMax` 的来源 |
 | `outputDir` · `extensionOrigin` | string | `output_dir` / `extension_origin` | **不在桌面设置页呈现**：`outputDir` 空表示默认目录（[01 §8](01-ARCHITECTURE.md)）；`extensionOrigin` 只是开发调试用的白名单覆盖值（§2.2） |
+| `autostart` | bool | **无（系统状态）** | 启动组（[09 §3.4](09-UI.md)）：写系统启动项，`SettingsPatch.autostart` 只改注册表；写入失败返回 `autostart_unavailable`（[05 §7.3](05-DOWNLOAD.md)） |
 
 | 规则 | 说明 |
 | --- | --- |
 | 布尔转换 | 库里以 `INTEGER` 0/1 存的键（[03 §2.4](03-DATA.md)）在本视图与 §2.5 的 `/api/mode` 里一律是 JSON `bool`——转换只做一次 |
-| `SettingsPatch` | `SettingsView` 字段的**子集**：只含要修改的键，未出现的键保持不变；未知键**拒绝**；取值校验按 [03 §2.4](03-DATA.md) 的范围 |
+| `SettingsPatch` | `SettingsView` 字段的**子集**：只含要修改的键，未出现的键保持不变；未知键**拒绝**；取值校验按 [03 §2.4](03-DATA.md) 的范围。`autostart` 例外：它写系统启动项，失败时同一补丁里的其他键也不写 |
 | 保存失败 | 必须返回 §3.1 的错误结果；界面留在当前页并保留用户输入（[09 §3.4](09-UI.md)） |
 | 不含秘密 | 本视图不含任何秘密（B2、[03 §6](03-DATA.md)） |
 

@@ -33,6 +33,11 @@ type Deps struct {
 	Publisher Publisher
 	// Eagle 是 Eagle 可用性探测（阶段 4）。为 nil 时视为不可用（[02 B-211]：禁用补导入口）。
 	Eagle EagleProbe
+	// EagleImport 是 Eagle 自动导入客户端（A1/A2）。为 nil 时整套自动导入关闭：
+	// 计划完成不会入队，补导接口也会明确报错（[12 §3.3] 不静默降级）。
+	//
+	// 与 [Deps.Eagle] 分开注入：探测与写入是两种能力，测试可以只给探测。
+	EagleImport EagleClient
 	// Resolver 解析主机名，用于创建期的内网目标判定（[03 §4.3]）。为 nil 时用系统解析器。
 	Resolver HostResolver
 	// ProxyURL 是装配层解析出的系统代理地址（无代理为空）。
@@ -47,6 +52,9 @@ type Deps struct {
 	// 抽出这一层是为了让单元测试能断言"该开的路径被开到了"，而不会真的在测试机上
 	// 弹出资源管理器窗口（[12 §5.2] 要求测试不产生外部副作用）。
 	OpenTarget func(path string, openFile bool) error
+	// Autostart 管理「登录后自启」（[09 §3.5]）。为 nil 时用 platform 的实现
+	// （非 Windows 上该实现明确返回"不支持"，界面据此禁用开关，不静默成功）。
+	Autostart platform.Autostart
 	// Now 注入时钟，供测试固定时间（[12 §5.2] 的 T4）。为 nil 时用 time.Now。
 	Now func() time.Time
 	// Version 是产品版本，供健康接口展示。由装配层注入——版本常量的权威位置在 app 包，
@@ -71,6 +79,10 @@ type Service struct {
 	// 它不在 Store 里：会话是**一次执行**的上下文，进程重启即作废
 	// （[05 §9] 的恢复语义对 P6 不适用——字节在浏览器侧）。
 	uploads *uploadRegistry
+	// eagleImport 是 Eagle 自动导入的运行时（A2）：客户端 + 唤醒通道 + 串行闸门。
+	eagleImport *eagleImportRuntime
+	// autostart 管理登录自启（[09 §3.5]），见 [Deps.Autostart]。
+	autostart platform.Autostart
 }
 
 // New 装配 Service。缺少 Store 属于装配错误：启动期直接失败，不留半成品（[12 §3.2]）。
@@ -100,13 +112,23 @@ func New(deps Deps) (*Service, error) {
 			return platform.OpenFolder(path)
 		}
 	}
+	// 自启实现按平台构造：非 Windows 返回"不支持"，服务层据此让开关明确报错。
+	// 构造失败（读不到 exe 路径）只降级为"没有自启能力"，不阻塞启动。
+	autostart := deps.Autostart
+	if autostart == nil {
+		if impl, err := platform.NewAutostart(); err == nil {
+			autostart = impl
+		}
+	}
 	return &Service{
-		store:      deps.Store,
-		tools:      deps.Tools,
-		proxyURL:   strings.TrimSpace(deps.ProxyURL),
-		openTarget: openTarget,
-		plan:       newPlanRuntime(deps),
-		uploads:    newUploadRegistry(),
+		store:       deps.Store,
+		tools:       deps.Tools,
+		proxyURL:    strings.TrimSpace(deps.ProxyURL),
+		openTarget:  openTarget,
+		plan:        newPlanRuntime(deps),
+		uploads:     newUploadRegistry(),
+		eagleImport: newEagleImportRuntime(deps.EagleImport),
+		autostart:   autostart,
 	}, nil
 }
 

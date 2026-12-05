@@ -69,7 +69,7 @@ var schemaStatements = []string{
     created_at      REAL NOT NULL,
     updated_at      REAL NOT NULL,
     completed_at    REAL,
-    FOREIGN KEY(plan_id) REFERENCES plans(id)
+    FOREIGN KEY(plan_id) REFERENCES plans(id) ON DELETE CASCADE
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_jobs_due     ON jobs(status, next_attempt_at, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC)`,

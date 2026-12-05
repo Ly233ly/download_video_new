@@ -1,4 +1,4 @@
-# 项目上下文 · 从零重写「留底下载器」
+﻿# 项目上下文 · 从零重写「留底下载器」
 
 > **这份文档是给新的对话窗口的起点，也是唯一的交接文档。它不是规范。**
 > 规范是 `docs/01` ~ `docs/18` 与 `docs/adr/`——**规格内容只在那里定义**（设计原则 3）。
@@ -6,7 +6,7 @@
 >
 > **维护规则**：每轮对话结束时更新——已解决的从"待办"移除，未解决的继续留在待办；重要里程碑压成一行记到 §2。
 >
-> 最后更新：2026-12-05（本轮：Behance 页两种视频来源——自有 Adobe CCV 播放器与内嵌 Vimeo——打通；新增 `adapters/ccv`、Behance 去掉裸流放行、扩展所有帧上报 pageData；清单相对地址继承签名 query、HLS 独立音轨合并、下载链路接系统代理与 DNS 预检放行；扩展清单候选真实清晰度选择；修复「页面声明候选被当页面占位过滤」导致 popup 零候选；**Vimeo 独立观看页**根因是播放器在顶层用 blob+MSE、`playerConfig` 只在 `player.vimeo.com/video/<id>`，扩展新增声明式「远程 HTML + 脚本标记抽 JSON」通道（`pageData.request` 的 `html`/`scriptMarkers`/`credentials` 字段 + 内建 `{videoId}` 占位），阅读页经后台带会话 Cookie 取播放器页出清单，用户真机实测通过；修 Instagram 无限流的两处隐形截断——hook 限流改为每 hook 独立 40 条 + 整次总上限 200、轮播内层从父 media 继承短码/文案/作者/封面、hook 级 `titleTemplate`（行标题变成 `@作者 · 文案`）、候选 `mediaIndex/mediaCount` 全链路透传、轮播帖详情按「视频 1/N」拆分并支持「全部下载」；**弹窗 v2 重构**：主从双栏 600×574（左 344 / 右 256）、候选行 80px、任务行 104px、批量条与「已选」pill、空态占满整栏、设置从标签页改为右侧浮层（372px，三组真实项，去掉无接口的假开关）、详情移除重复说明、双轨预览压矮；新增 `design/preview/` 独立验收工具（真实 CSS/JS + chrome 桩 + 六套夹具 → 六态 1200×1148 截图 + `spec-v2.json` 124 项几何断言 ±2px + 59 项行为断言，`RESULT: PASS`）；扩展测试 27 个。**2026-12-05 用户实测四条反馈的修复**：IG 帖子页/弹窗当前帖抓不到——帖子页是 SSR，数据在 `<script type="application/json" data-sjs>` 的 `xdt_api__v1__media__shortcode__web_info` 里，改用 `pageData.request` 的 HTML 模式（`html: true` + `scriptMarkers` + `credentials: include` + 标记键前缀路径 + `request.titleTemplate`），后台 HTML 响应上限放宽到 3 MiB（帖子页约 1.9 MB），离线夹具与 F 段测试锁住；设置浮层改 `height: auto` 贴合内容、点遮罩空白处可关闭（旧判断用的是已改名的 `bridgePanel-settings`）、「技术信息」块只在有字幕轨时渲染、复制链接移到文件名标签右侧；**v3（同日）**：设置改为只覆盖右列的抽屉（`left:344px`、宽 256，左列候选保持可见可点，点外面或 Esc 关闭），详情面板按内容签名跳过重绘并在重建时恢复 `scrollTop`——无限流下轮播帖「视频 1/N」不再一滑就回顶（`shoot.py` 新增「60/60/60」「点设置外面即关闭」两条行为断言，六态 124 几何 + 57 行为全 PASS）；顺带修好 ⓘ 气泡不消失——气泡挂在 `document.body`、旧代码却用 `root.querySelector` 去删（永远删不到），hover 几次就叠几个、切到任务页仍悬着；改为模块变量持有单实例 + 全局 `pointerover` + 重绘/切换/失焦/点击统一收起（断言「只留一个、离开即收」）。三项已由用户在 Chrome 真机复验通过（2026-12-05）；**「打开所在文件夹」两处修复**：`/api/plan/open` 从 501 占位改为真实实现（body `{id,target}`，非法 400、未知 id 404），服务层统一做「已完成」目录归属校验与存在性检查，平台层 `OpenFolder` 改为打开目录本身（不再用 `explorer /select,`——产物名带空格与「·」，会被命令行切碎，这是桌面端点了没反应的真因）、新增 `OpenFile` 走 `rundll32 url.dll,FileProtocolHandler`；桌面端 `PlanOpenOutput` 委托同一服务方法，错误消息不再带 `plan_file_missing:` 前缀；单测 8 服务 + 6 平台 + 3 HTTP，真机 `target:"folder"` 返回 `{"opened":true,"target":"folder"}` 并弹出目录）
+> 最后更新：2026-12-05（本轮续：①弹窗顶栏改**自绘标题栏**——`main.go` 开 `Frameless: true`，`TopBar.tsx` 内置置顶/最小化/最大化·还原/关闭四个窗口键（`--wails-draggable` 拖拽区 + `no-drag` 按钮区、双击最大化），系统标题栏不再出现；②抖音精选弹层：结构化 meta 通道加证据门槛（无 `og:video` 且无时长时不产占位候选）、新增 `selectAuthorHandle`（从容器文本行首 `@作者 · 日期` 取昵称）与容器标题回退，适配器补 `[class*="modalPlayer"]`/`[class*="slider-video"]` 容器；③开发者采集新增 `domIndex`（全部 `data-e2e`）、每个 `<video>` 的祖先链/容器文本/附近图片、`bodyHtml`（整页截断在 `<head>` 时仍能拿到播放器结构），并用 `environment.captureBuild` 标记采集代码版本；④抖音精选改**信息流列表模式**——适配器新增 `capture.catalog` / `catalogContainer` / `ignoreUnboundStream`（`Capture.Catalog` + `validateCatalog`，A-119），采集侧逐卡上报、绕过 `primarySelection` 过滤，滚动/切换视频持续新增候选；⑤修**详情页回退**——`catalog` 是页面形态而非站点属性，容器内没有播放器时（`/video/<id>`）自动 `catalogEffective=false` 回到主播放器语义（否则"正在看的视频"整条丢失），并由 `applyTabLocationChange` 在 pathname 变化时清空旧页候选（同列表切 `?modal_id=` 仍累积）；⑥修**封面只在首屏出现**——`containerArtwork` 的尺寸过滤把懒加载封面（`src` 空、真实地址在 `data-src`/`srcset`、`naturalWidth=0`）全部丢掉，改为"已解码尺寸 / 布局尺寸 / 懒加载属性"三者择一，并在容器无大图时向父节点再找一层；⑦抖音精选信息流卡片封面/标题：真机仍占位，根因定位为 `absoluteImageUrl("")` 把空封面退化成页面地址（弹窗 `<img src=页面地址>` 加载失败），已修，**2026-12-05 20:56 真机 PASS**（9 帖封面/标题正确，见 [docs/17](docs/17-VERIFICATION.md) §3.8 K27）；本轮已清理调试采集/日志/临时缓存 ⑧**软件图标换成用户提供的蓝色下箭头**（`build/appicon.png` + 重新生成 `build/windows/icon.ico`，7 档 16–256）；⑨设置页新增**开机自启**（写 HKCU 的 Run 键，不落库；失败返回 `autostart_unavailable`），真机读写往返 PASS
 
 ---
 
@@ -20,7 +20,7 @@
 | **远程仓库** | <https://github.com/Ly233ly/download_video_new>（`origin`，分支 `main`） |
 | **旧项目** | `E:\Users\MSI\Desktop\codex_download`（**只读，永不修改**） |
 | **开发方式** | 全 AI 开发，**文档是权威**，实现服从文档 |
-| **当前状态** | 阶段 3 完成并部署；扩展↔桌面端链路已打通；点名站点中 **站酷 / B 站 / 新片场 / 抖音 / Vimeo / Behance（自有 CCV 播放器 + 内嵌 Vimeo）** 已真机成功（B 站双轨合并、新片场直链+页面 API、抖音 hook+分轨合并、Vimeo/CCV 清单选档+独立音轨）。**Instagram** 后端 E2E 通过（DASH 双轨合并），扩展侧 **2026-12-05 真机通过**（首页无限流多帖出帖子级标题 `@作者 · 文案`、轮播帖「视频 1/N」与全部下载、清单档位选择）；P6 浏览器下载模式待真机验证。调试采集已升级为完整采集（完整头/Cookie/HTML，单条 1 MB）。**现场交接、取证与部署步骤见 [docs/handover.md](docs/handover.md)** |
+| **当前状态** | 阶段 3 完成并部署；扩展↔桌面端链路已打通；点名站点中 **站酷 / B 站 / 新片场 / 抖音 / Vimeo / Behance / Instagram 均已真机出候选并可下载**；弹窗 v2（主从双栏 + 自绘标题栏 + 逐卡上报）已交付；「打开所在文件夹」、Eagle 自动导入/补导已实现并经真机 E2E |
 
 ---
 
@@ -36,6 +36,7 @@
 | 环境 | **Go 1.27.1**（`C:\Users\MSI\go-sdk\go`）· **Wails CLI v2.16.0**（`C:\Users\MSI\go\bin`）· WebView2 Runtime · **`wails build` 实测通过，不需要 C 编译器**（见 §3.4） |
 | 代码 | Go 11 个包 · 前端 19 个 ts/tsx · **扩展 27 个 JS 测试**（2026-12-05 增补）；阶段 3 新增 `internal/adapter/`、`internal/media/{manifest,merge,page,route}.go`、扩展 `adapter*` 引擎、`build/gen-site-adapters.ps1`。门禁：`build/check-go.ps1` 全绿（gofmt / vet / golangci-lint v2.15.0 0 issues） |
 | git | 本地仓已建；`6b9813b`（弹窗 v2 + IG 帖子页通道）已推送 `origin/main`；「打开所在文件夹」修复待提交；`docs/handover.md` 是未跟踪文件 |
+| 抖音精选（信息流卡片） | **真机已验证（2026-12-05 20:56）**：抓取/逐卡上报/滚动累积/封面/标题/下载全通；信息流 9 帖封面与标题正确，详情页单卡正常。根因记录见 [docs/17](docs/17-VERIFICATION.md) §3.8 **K27**（空封面 URL 退化） |
 
 ### 已完成的关键事项（不需要重做）
 
@@ -62,6 +63,8 @@
 | 2026-12-05 | ① **Behance 两种视频来源打通**：自有视频是 Adobe CCV 播放器（`www-ccv.adobe.io/v1/player/ccv/<ID>/embed` 内联 `ccv$serverData`，含 `m3u8URL`/`mp4URL`），新增 `adapters/ccv` 并移除 behance 的 `allowUnboundStream`（裸分片不再冒充完整视频）；扩展改为**所有帧**上报 `pageData`（Vimeo 内嵌播放器在 iframe 里）。② **清单链路**：相对变体继承主清单 query（Vimeo/CCV 的 `hdnts`/`pathsig` 签名），HLS `#EXT-X-MEDIA:TYPE=AUDIO` 独立音轨合并；下载链路接系统代理（ffmpeg `-http_proxy`）与 DNS 预检代理放行。③ **清晰度选择**：扩展清单模式读主清单真实档位、提交 `qualityLabel`，后端 `selectManifestVariant` 按高度选流。④ 修复「页面声明候选被判成页面占位」而被内容页规则过滤（popup 零候选的真因，`test_declared_media_kind.js` 锁住）。真机：用户实测 Behance 页两种视频均可下；后端 E2E：Vimeo 240p（36 MB，h264+aac 778 s）、CCV 1080p（h264 1920×1080+aac）、扩展采集地址 720p 直接下成功 |
 | 2026-12-05 补 | **Vimeo 独立观看页打通**：观看页播放器在顶层用 `<video src="blob:...">` + MSE 直连 DASH，页面无 `window.playerConfig`、无播放器 iframe（只剩 `player.vimeo.com/static/proxy.html` 通信桥），pageData 永远取不到数据。修复：`pageData.request` 增加声明式 `html`/`scriptMarkers`/`credentials` 三个字段与内建 `{videoId}` 占位；观看页无内联数据时扩展后台（`<all_urls>` 权限、不受页面 CORS 限制）代发 `GET https://player.vimeo.com/video/<id>`（`credentials:"include"`），从 HTML 里按 `playerConfig` 标记抽内联 JSON，再按 `request.streams` 产出 HLS 候选。后端用同一播放器页清单验证 1080p：`p_4a0dc877d0a03a428a6c305eb466f13a` completed，h264 1920×1080 778.53 s + aac 778.58 s；**用户真机实测通过**（重载扩展后 Vimeo 观看页出多档清单候选、可下载） |
 | 2026-12-05 补2 | **弹窗 v2 交付后用户四条反馈的修复**：① IG **帖子页/弹窗**抓不到当前帖——帖子页是 SSR，数据只在首屏 HTML 的 `<script type="application/json" data-sjs>`（`adp_PolarisPostRootQueryRelayPreloader_*` → `xdt_api__v1__media__shortcode__web_info.items[]`），`pageData.hooks` 看不到、`pageData.request` 又受 1 MiB 上限；改法：`adapters/instagram` 增加 `pageData.request`（`html: true` + `scriptMarkers` + `credentials: "include"` + `{videoId}` + 标记键前缀路径 + `titleTemplate`），扩展新增 `request.titleTemplate`、后台 HTML 模式上限 3 MiB（`PAGE_API_HTML_BYTE_LIMIT`），Go 侧同步校验；夹具 `fixtures/post-page.html` + `test_adapter_instagram.js` F 段。② 设置浮层改 `height:auto`（贴合内容、超长才滚动），遮罩空白处可关闭（旧代码判断的是改名前的 `#bridgePanel-settings`）。③ 「技术信息」块只在有字幕轨时渲染，复制链接移到文件名标签右侧。验收：六态 124 几何 + 59 行为 PASS、27 扩展测试、`go test ./internal/...` 全绿 |
+| 2026-12-05 补3 | **抖音精选信息流逐卡上报 + 卡片封面/标题收口**：① `capture.catalog`/`catalogContainer`（A-119）让列表页每张卡成为独立候选，详情页容器为空时回退主播放器；② SPA 换页按 pathname 清空旧页候选；③ 封面根因 `absoluteImageUrl("")` 把空值退化成页面地址（`new URL('', location.href)`）→ 改为挡空值并排除 `location.href`；④ 半成品候选压住不发、补到封面后 `update: true` 补发。真机 2026-12-05 20:56 **PASS**（9 帖封面/标题正确）。K27 |
+| 2026-12-05 补4 | **图标与开机自启**：① `build/appicon.png` 换成用户给的蓝色下箭头（1024×1024），用 7 档（16/24/32/48/64/128/256）重新生成 `build/windows/icon.ico`（`main.go` 里 `//go:embed` 用它做窗口/任务栏图标）；② 设置页新增「启动 · 开机自启」（开启/关闭）：`internal/platform/autostart_{windows,other}.go` 读写 HKCU 的 Run 键，`SettingsView.autostart` 是**现场查询的系统状态**（不落 `settings` 表），`SettingsPatch.autostart` 只写注册表；失败返回新码 `autostart_unavailable` 且同一补丁的其他键也不写。验证：真机 `TestAutostartRegistryRoundTrip`（`LIUDI_AUTOSTART_E2E=1`）PASS、服务层 3 个用例、前端 145 tests（含 2 个开机自启用例） |
 
 ---
 

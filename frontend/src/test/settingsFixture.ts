@@ -28,6 +28,7 @@ export function makeSettings(overrides: Partial<SettingsView> = {}): SettingsVie
     browserDownloadMode: false,
     extensionOrigin: '',
     lastUpdateCheck: 0,
+    autostart: false,
     ...overrides,
   };
 }
@@ -107,6 +108,7 @@ export interface SettingsDataState {
   saving: boolean;
   proxyNotice: SettingsNotice | null;
   retentionNotice: SettingsNotice | null;
+  eagleNotice: SettingsNotice | null;
   cache: CacheStatus | null;
   cacheError: string | null;
   clearing: CacheClearMode | null;
@@ -126,6 +128,7 @@ export const InitialSettingsState: SettingsDataState = {
   saving: false,
   proxyNotice: null,
   retentionNotice: null,
+  eagleNotice: null,
   cache: null,
   cacheError: null,
   clearing: null,

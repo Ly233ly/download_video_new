@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/Ly233ly/download_video_new/internal/platform"
 )
 
 // 设置业务（[04 §3.3.5]、[03 §2.4]）。
@@ -82,6 +84,9 @@ type SettingsView struct {
 	BrowserDownloadMode bool    `json:"browserDownloadMode"`
 	ExtensionOrigin     string  `json:"extensionOrigin"`
 	LastUpdateCheck     float64 `json:"lastUpdateCheck"`
+	// Autostart 是「登录系统后自动启动」的**当前系统状态**（不是库里的配置项）：
+	// 由 `platform.Autostart` 现场查询，用户可能在任务管理器里手动关掉。
+	Autostart bool `json:"autostart"`
 }
 
 // SettingsPatch 是设置补丁（[04 §3.3.5]）：**只含要改的键**，未出现的键保持不变。
@@ -101,6 +106,8 @@ type SettingsPatch struct {
 	ProgressThrottleMS  *int    `json:"progressThrottleMs,omitempty"`
 	UploadSessionLimit  *int    `json:"uploadSessionLimit,omitempty"`
 	OutputDir           *string `json:"outputDir,omitempty"`
+	// Autostart 只写系统启动项（HKCU Run），不落 `settings` 表（[09 §3.5]）。
+	Autostart *bool `json:"autostart,omitempty"`
 }
 
 // UnmarshalJSON 让**未知键直接失败**（[04 §3.3.5]："未知键拒绝"）。
@@ -124,7 +131,8 @@ func (p *SettingsPatch) UnmarshalJSON(data []byte) error {
 func (p SettingsPatch) empty() bool {
 	return p.Theme == nil && p.ProxyMode == nil && p.ProxyURL == nil &&
 		p.CacheRetentionDays == nil && p.DownloadConcurrency == nil && p.RetryMax == nil &&
-		p.ProgressThrottleMS == nil && p.UploadSessionLimit == nil && p.OutputDir == nil
+		p.ProgressThrottleMS == nil && p.UploadSessionLimit == nil && p.OutputDir == nil &&
+		p.Autostart == nil
 }
 
 // Settings 读取全部已知键的当前值（[04 §3.3.5]）。
@@ -154,6 +162,12 @@ func (s *Service) Settings(ctx context.Context) (SettingsView, error) {
 	view.BrowserDownloadMode = decodeBoolSetting(raw, settingBrowserDownloadMode, view.BrowserDownloadMode)
 	view.ExtensionOrigin = strings.TrimSpace(decodeStringSetting(raw, settingExtensionOrigin, view.ExtensionOrigin))
 	view.LastUpdateCheck = decodeFloatSetting(raw, settingLastUpdateCheck, view.LastUpdateCheck)
+	// 开机自启来自系统（HKCU Run），不是库里的键：查询失败不影响其余设置（规则 1）。
+	if s.autostart != nil {
+		if enabled, err := s.autostart.Enabled(ctx); err == nil {
+			view.Autostart = enabled
+		}
+	}
 	return view, nil
 }
 
@@ -179,6 +193,17 @@ func (s *Service) SettingsUpdate(ctx context.Context, patch SettingsPatch) (Sett
 	merged := applyPatchToView(current, patch)
 	if err := validateProxyPair(merged.ProxyMode, merged.ProxyURL); err != nil {
 		return SettingsView{}, err
+	}
+
+	// 开机自启先做：它写的是系统注册表而不是库，失败时不应留下"库改了一半"的状态。
+	// 开关读的是系统真值（`Settings` 每次现场查询），所以成功后无需再落库。
+	if patch.Autostart != nil {
+		if s.autostart == nil {
+			return SettingsView{}, newError(CodeAutostartUnavailable, platform.ErrAutostartUnsupported)
+		}
+		if err := s.autostart.Set(ctx, *patch.Autostart); err != nil {
+			return SettingsView{}, newError(CodeAutostartUnavailable, err)
+		}
 	}
 
 	if err := s.writeSettings(ctx, patch); err != nil {

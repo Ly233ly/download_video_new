@@ -74,6 +74,8 @@ interface SettingsState {
   saving: boolean;
   proxyNotice: SettingsNotice | null;
   retentionNotice: SettingsNotice | null;
+  /** 开机自启的保存结果（独立于代理/保留期，避免互相覆盖）。 */
+  autostartNotice: SettingsNotice | null;
 
   cache: CacheStatus | null;
   /** 缓存统计读取失败的原因（读不到就显示失败，不显示过期数字）。 */
@@ -102,6 +104,8 @@ interface SettingsState {
   editRetentionDays(text: string): void;
   saveProxy(): Promise<void>;
   saveRetention(): Promise<void>;
+  /** 切换开机自启（写系统启动项，不落 settings 表）。 */
+  setAutostart(next: boolean): Promise<void>;
   clearCache(mode: CacheClearMode): Promise<void>;
 }
 
@@ -203,6 +207,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     saving: false,
     proxyNotice: null,
     retentionNotice: null,
+    autostartNotice: null,
     cache: null,
     cacheError: null,
     clearing: null,
@@ -324,6 +329,33 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
         return;
       }
       await save(patch, 'proxy', () => ({ tone: 'info', text: '代理设置已保存' }));
+    },
+
+    async setAutostart(next) {
+      if (get().saving) {
+        return;
+      }
+      if (!bindingsReady()) {
+        set({ missingBindings: true, autostartNotice: recoverable(BACKEND_MISSING) });
+        return;
+      }
+      set({ saving: true, autostartNotice: null });
+      const result = await bindings.settingsUpdate({ autostart: next });
+      set({ saving: false });
+      if (!result.ok) {
+        // 失败不回滚界面：开关读的是后端返回的系统状态，下次 load 会显示真值。
+        set({ autostartNotice: recoverable(result.message) });
+        return;
+      }
+      set({
+        view: result.value,
+        autostartNotice: {
+          tone: 'info',
+          text: result.value.autostart
+            ? '已开启：登录 Windows 后自动在后台启动'
+            : '已关闭：不再随系统启动',
+        },
+      });
     },
 
     async saveRetention() {

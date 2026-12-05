@@ -59,6 +59,8 @@
     const MAX_REQUEST_BODY_BYTES = 8 * 1024;
     const MAX_REDIRECTS = 10;
     const MAX_HTML_CHARS = 256 * 1024;
+// 2026-12-05：body 单独留档（整页截断在 <head> 的站点靠它取播放器附近的 DOM）。
+const MAX_BODY_CHARS = 512 * 1024;
     const MAX_STORAGE_ITEMS = 200;
     const MAX_STORAGE_VALUE_CHARS = 8 * 1024;
     const MAX_STORAGE_TOTAL_CHARS = 256 * 1024;
@@ -439,8 +441,7 @@
     function summarizeVideo(video) {
         const item = video || {};
         return {
-            currentSrc: describeMediaUrl(item.currentSrc),
-            src: describeMediaUrl(item.src),
+            currentSrc: describeMediaUrl(item.currentSrc),            src: describeMediaUrl(item.src),
             poster: fullUrl(item.poster),
             readyState: toInt(item.readyState, 0),
             duration: toNumber(item.duration, 0),
@@ -460,8 +461,56 @@
             autoplay: item.autoplay === true,
             loop: item.loop === true,
             controls: item.controls === true,
-            buffered: summarizeBuffered(item.buffered)
+            buffered: summarizeBuffered(item.buffered),
+            // 2026-12-05：播放器附近的 DOM 摘要（选择器只能从真实结构推出来）。
+            dom: summarizeVideoDom(item.dom)
         };
+    }
+
+    /** 播放器附近 DOM 的摘要（`debug-capture.js` 的 `collectVideoDom` 产物）。 */
+    function summarizeVideoDom(dom) {
+        const item = dom && typeof dom === "object" ? dom : {};
+        const ancestors = Array.isArray(item.ancestors) ? item.ancestors : [];
+        const images = Array.isArray(item.images) ? item.images : [];
+        return {
+            ancestors: ancestors.slice(0, 8).map(node => ({
+                tag: clipText(node && node.tag, 40),
+                e2e: clipText(node && node.e2e, 80),
+                id: clipText(node && node.id, 80),
+                cls: clipText(node && node.cls, 200),
+                text: clipText(node && node.text, 240)
+            })),
+            containerText: clipText(item.containerText, 600),
+            images: images.slice(0, 4).map(image => ({
+                src: fullUrl(image && image.src),
+                alt: clipText(image && image.alt, 160),
+                // 封面排查（K26）：懒加载图在未进入视口时 `nw/nh` 与 `bw/bh` 都是 0，
+                // 真实地址只在 `srcset`/`data-src` 里；这几项决定过滤器的判定结果。
+                nw: Math.max(0, Number(image && image.nw) || 0),
+                nh: Math.max(0, Number(image && image.nh) || 0),
+                bw: Math.max(0, Number(image && image.bw) || 0),
+                bh: Math.max(0, Number(image && image.bh) || 0),
+                srcset: clipText(image && image.srcset, 400),
+                dataSrc: clipText(image && image.dataSrc, 400)
+            })),
+            artwork: {
+                poster: fullUrl(item.artwork && item.artwork.poster),
+                background: fullUrl(item.artwork && item.artwork.background),
+                container: Array.isArray(item.artwork && item.artwork.container)
+                    ? item.artwork.container.slice(0, 3).map(value => fullUrl(value)).filter(Boolean)
+                    : []
+            }
+        };
+    }
+
+    /** 页面 `data-e2e` 标记的摘要（最多 80 条）。 */
+    function summarizeDomIndex(items) {
+        const source = Array.isArray(items) ? items : [];
+        return source.slice(0, 80).map(entry => ({
+            e2e: clipText(entry && entry.e2e, 80),
+            tag: clipText(entry && entry.tag, 40),
+            text: clipText(entry && entry.text, 160)
+        }));
     }
 
     function summarizeVideos(videos, limit) {
@@ -674,8 +723,16 @@
             duration: toNumber(item.duration, 0),
             estimatedSize: toNumber(item.estimatedSize !== undefined ? item.estimatedSize : item.size, 0),
             streamId: String(item.streamId || meta.streamId || ""),
+            // 候选类别与"信息流卡片"标记：排查时区分"没抓到"和"被界面折叠"
+            // （2026-12-05 抖音精选：8 条卡片被当成 resolver 占位折成 1 条）。
+            kind: String(item.kind || meta.kind || ""),
+            catalogItem: item.catalogItem === true,
             resolver: String(meta.resolver || item.resolver || ""),
-            groupKey: String(item.groupKey || meta.groupKey || "")
+            groupKey: String(item.groupKey || meta.groupKey || ""),
+            // 封面/标题诊断（K26）：直接记录候选**发送时**的产物，用来区分
+            // "没取到图" 与 "取到了但界面没显示"，不必再靠推断。
+            thumbnailUrl: fullUrl(item.thumbnailUrl || meta.thumbnailUrl),
+            title: clipText(item.title || meta.title || "", 120)
         };
     }
 
@@ -802,9 +859,12 @@
                 html: html.html,
                 htmlLength: html.htmlLength,
                 htmlTruncated: html.htmlTruncated,
+                bodyHtml: clipText(input.bodyHtml, MAX_BODY_CHARS),
+                bodyHtmlLength: toInt(input.bodyHtmlLength, 0),
                 scripts: urlList(input.scripts, MAX_SCRIPT_URLS),
                 iframes: urlList(input.iframes, MAX_IFRAME_URLS),
                 globals: summarizeGlobals(input.globals, MAX_GLOBALS),
+                domIndex: summarizeDomIndex(input.domIndex),
                 storage: summarizeStorage(input.storage),
                 performance: summarizePerformance(input.performance, MAX_RESOURCE_ENTRIES),
                 userAgent: clipText(input.userAgent, 512)
@@ -821,6 +881,9 @@
             },
             environment: {
                 extensionVersion: String(input.extensionVersion || ""),
+                // 采集代码版本戳：用来判断"这次采集是不是新扩展产出的"（改了扩展但没在
+                // chrome://extensions 重新加载时，采集里仍是旧戳）。每次改采集相关代码就+1。
+                captureBuild: "2026-12-05.artwork3",
                 tabId: toInt(input.tabId, -1)
             }
         };
@@ -882,6 +945,15 @@
         }
     }
 
+    /** body 单独截断（2026-12-05）：整页 <head> 太肥，body 才是播放器所在，优先保它。 */
+    function shrinkBody(page, maxChars) {
+        if (!page || typeof page.bodyHtml !== "string") return;
+        if (page.bodyHtml.length > maxChars) {
+            page.bodyHtml = maxChars > 0 ? page.bodyHtml.slice(0, maxChars) : "";
+            page.bodyHtmlTruncated = true;
+        }
+    }
+
     function shrinkStorage(section, maxValueChars) {
         if (!section || !Array.isArray(section.items)) return;
         section.items.forEach(item => {
@@ -913,6 +985,7 @@
             copy => {
                 if (copy.pageData) delete copy.pageData.shape;
                 shrinkHtml(copy.page, 64 * 1024);
+                shrinkBody(copy.page, 256 * 1024);
                 if (copy.page) {
                     shrinkStorage(copy.page.storage && copy.page.storage.local, 1024);
                     shrinkStorage(copy.page.storage && copy.page.storage.session, 1024);
@@ -926,6 +999,7 @@
             copy => {
                 if (copy.pageData) delete copy.pageData.shape;
                 shrinkHtml(copy.page, 0);
+                shrinkBody(copy.page, 128 * 1024);
                 if (copy.page) {
                     shrinkStorage(copy.page.storage && copy.page.storage.local, 256);
                     shrinkStorage(copy.page.storage && copy.page.storage.session, 256);

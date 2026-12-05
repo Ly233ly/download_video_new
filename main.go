@@ -71,8 +71,12 @@ func main() {
 	}
 
 	// 窗口尺寸是阶段 1 的临时值；最终值属 [09 §9] 的 U4（阶段 6）。
+	// 2026-12-05（用户要求，参考 FlClash）：去掉系统标题栏，改为无边框窗口 +
+	// 自绘顶栏窗口键（置顶 / 最小化 / 最大化 / 关闭）。拖拽与缩放仍由 Wails 处理：
+	// 前端在可拖拽区域声明 `--wails-draggable: drag`，按钮区声明 `no-drag`。
 	err := wails.Run(&options.App{
 		Title:     app.WindowTitle(), // B-103：含版本号，测试构建带 [测试版]
+		Frameless: true,
 		Width:     1180,
 		Height:    760,
 		MinWidth:  940,

@@ -294,8 +294,22 @@ func (db *DB) CountPlans(ctx context.Context, statuses []string) (int, error) {
 //
 // 只删记录，**不碰文件**：`已完成` 目录里的产物是用户资产（[05 §11]、B-402/B-405）。
 // 运行中的计划不应走到这里——service 会先拒绝（[05 §10]）。
+//
+// 同时删除该计划的 Eagle 导入任务：`jobs.plan_id` 有外键指向 `plans(id)`，且历史库
+// 上的表是**没有** `ON DELETE CASCADE` 的旧 DDL（`CREATE TABLE IF NOT EXISTS` 不会
+// 改已有表），先删计划会撞外键、界面表现为「删除已完成计划报内部错误」（2026-12-05
+// 真机实测 500）。先删依赖行再删计划，对新旧两种表结构都成立。
 func (db *DB) RemovePlan(ctx context.Context, id string) error {
-	res, err := db.sql.ExecContext(ctx, `DELETE FROM plans WHERE id = ?`, id)
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("删除计划失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE plan_id = ?`, id); err != nil {
+		return fmt.Errorf("删除计划失败: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM plans WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("删除计划失败: %w", err)
 	}
@@ -305,6 +319,9 @@ func (db *DB) RemovePlan(ctx context.Context, id string) error {
 	}
 	if n == 0 {
 		return ErrPlanNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("删除计划失败: %w", err)
 	}
 	return nil
 }

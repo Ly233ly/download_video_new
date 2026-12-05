@@ -76,6 +76,21 @@ func (u *UI) PlanRemove(id string) error {
 	return u.svc.PlanRemove(context.Background(), id)
 }
 
+// PlanImportEagle 把一条已完成计划补导进 Eagle（A4）。
+//
+// 与 PlanOpenOutput 同一套"把 Service 错误转成人话"的处理：Wails 直接把
+// error 字符串抛给前端，界面上不应出现 `eagle_unavailable:` 这种码前缀。
+func (u *UI) PlanImportEagle(id string) error {
+	if err := u.svc.RetryEagleImport(context.Background(), id); err != nil {
+		var serviceErr *service.Error
+		if errors.As(err, &serviceErr) && serviceErr.Message != "" {
+			return errors.New(serviceErr.Message)
+		}
+		return err
+	}
+	return nil
+}
+
 // PlanOpenOutput 打开计划输出所在的文件夹（B-309）。
 //
 // 走 `Service.PlanOpen` 而不是自己 `PlanGet` + `platform.OpenFolder`：归属校验

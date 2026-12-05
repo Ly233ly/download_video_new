@@ -66,6 +66,10 @@ const (
 	CodePlanNotImportable     = "plan_not_importable"
 	CodeOutputNameExhausted   = "output_name_exhausted"
 	CodeOpenFolderUnavailable = "open_folder_unavailable"
+	// CodeAutostartUnavailable 表示开机自启没有写进系统（[09 §3.5] 的启动项）。
+	// 常见原因是注册表被组策略/安全软件拦截，或程序路径读取失败；
+	// 它是**输入类不重试**：用户再点一次保存通常还是同样的结果，界面要保留开关原值。
+	CodeAutostartUnavailable = "autostart_unavailable"
 
 	// CodeInternal 是**兜底码**，不属于 05 的清单：只在"程序自身出错但没有更贴切的码"时使用。
 	// 它让绑定层永远能拿到一个机器码，而不是把原始错误或堆栈透出去（[12 §3.3] 的 E2）。
@@ -123,6 +127,7 @@ var codeMessages = map[string]string{
 	CodePlanNotImportable:     "当前状态不支持补导",
 	CodeOutputNameExhausted:   "无法生成可用的输出文件名",
 	CodeOpenFolderUnavailable: "无法打开所在文件夹",
+	CodeAutostartUnavailable:  "无法修改开机自启，可能被系统策略或安全软件阻止",
 
 	CodeInternal: "程序内部错误",
 }

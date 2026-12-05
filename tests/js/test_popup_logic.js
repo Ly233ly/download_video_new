@@ -387,6 +387,65 @@ function candidate(overrides = {}) {
         1,
         "a site without a content-bound alternative must keep its only complete manifest usable"
     );
+
+    // 信息流列表（capture.catalog）：页面解析候选本身就是一条内容，不能被当成
+    // "同标签已抓到真实媒体 → 它只是兜底占位"折起来；没有 catalogItem 的占位仍折叠。
+    const catalogCandidates = logic.groupCandidates([
+        candidate({
+            requestId: "catalog-card-1",
+            webUrl: "https://www.douyin.com/video/7703164770387529010",
+            pageUrl: "https://www.douyin.com/jingxuan?modal_id=7703164770387529010",
+            title: "第一张卡",
+            groupKey: "page:player-aaa",
+            resolver: "page",
+            catalogItem: true,
+            role: "video",
+            duration: 214.209,
+            ext: "mp4",
+            type: "video/mp4",
+            url: "https://www.douyin.com/video/7703164770387529010",
+            getTime: 4_000
+        }),
+        candidate({
+            requestId: "catalog-card-2",
+            webUrl: "https://www.douyin.com/video/7714630585033035051",
+            pageUrl: "https://www.douyin.com/jingxuan?modal_id=7703164770387529010",
+            title: "第二张卡",
+            groupKey: "page:player-bbb",
+            resolver: "page",
+            catalogItem: true,
+            role: "video",
+            duration: 210.211,
+            ext: "mp4",
+            type: "video/mp4",
+            url: "https://www.douyin.com/video/7714630585033035051",
+            getTime: 4_100
+        }),
+        candidate({
+            requestId: "plain-placeholder",
+            webUrl: "https://www.douyin.com/jingxuan",
+            title: "抖音精选电脑版",
+            groupKey: "page:player-ccc",
+            resolver: "page",
+            role: "video",
+            duration: 214.209,
+            ext: "mp4",
+            type: "video/mp4",
+            url: "https://www.douyin.com/jingxuan",
+            getTime: 4_200
+        })
+    ]);
+    const catalogView = logic.partitionGroups(catalogCandidates);
+    assert.strictEqual(catalogView.visible.length, 2, "两张 catalog 卡片都要可见");
+    assert.deepStrictEqual(
+        catalogView.visible.map(group => group.title).sort(),
+        ["第一张卡", "第二张卡"].sort(),
+        "catalog 卡片按标题保留，页面占位不占卡片"
+    );
+    assert.ok(
+        catalogView.visible.every(group => group.title !== "抖音精选电脑版"),
+        "没有 catalogItem 的页面占位不能被当成真实内容显示"
+    );
 }
 
 {

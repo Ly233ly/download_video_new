@@ -589,6 +589,8 @@ const MEDIA_URL_EXTENSIONS = new Set([
             availableQualities: normalizeQualities(item?.availableQualities),
             qualitySource: cleanText(item?.qualitySource, 40),
             resolver: cleanText(item?.resolver, 40).toLowerCase(),
+            // 信息流列表里的"页面已加载"候选：界面按真实内容处理，不折成占位。
+            catalogItem: item?.catalogItem === true,
             reconstructedRange: Boolean(item?.reconstructedRange),
             unboundPageMedia: Boolean(item?.unboundPageMedia),
             // A site favicon identifies the website, not the video. Keep it
@@ -975,10 +977,13 @@ const MEDIA_URL_EXTENSIONS = new Set([
         // 拿到视频的唯一途径。
         const realMedia = group => group.videos.length > 0
             || group.manifests.length > 0
-            || group.attachments.some(item => item.kind === "file");
+            || group.attachments.some(item => item.kind === "file")
+            // 信息流列表（`capture.catalog`）：页面解析候选本身就是一条独立内容，
+            // 不能被当成"重复的占位"折起来（抖音精选每张卡都走这条路）。
+            || group.items.some(item => item.catalogItem === true);
         const hasRealMedia = all.some(realMedia);
         const resolverOnly = group => group.items.length > 0
-            && group.items.every(item => item.kind === "resolver");
+            && group.items.every(item => item.kind === "resolver" && item.catalogItem !== true);
         const redundantResolver = group => hasRealMedia && resolverOnly(group);
         const hidden = group => Boolean(technicalReason(group))
             || (!showSegments && redundantResolver(group));

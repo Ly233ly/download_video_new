@@ -188,6 +188,11 @@ function planFor(adapter, input) {
 
 {
     // current-player：两个播放器里只报正在播的那个。
+    // 2026-12-05：抖音改成信息流列表（`capture.catalog`）后不再按主播放器过滤，
+    // 这里用"同一声明、关掉 catalog"的副本覆盖 current-player 语义本身。
+    const singleAdapter = Object.assign({}, strictAdapter, {
+        capture: Object.assign({}, strictAdapter.capture, { catalog: false })
+    });
     assert.strictEqual(strictAdapter.capture.primarySelection, "current-player");
     const pausedSmall = player({ index: 0, paused: true, rect: { left: 0, top: 0, width: 100, height: 100 } });
     const playing = player({ index: 1, paused: false, currentTime: 12, rect: { left: 0, top: 0, width: 360, height: 640 } });
@@ -195,7 +200,7 @@ function planFor(adapter, input) {
         { index: 0, values: ["video_7000000000000000000"] },
         { index: 1, values: ["video_7000000000000000001"] }
     ];
-    const primary = planFor(strictAdapter, { videos: [pausedSmall, playing], signals });
+    const primary = planFor(singleAdapter, { videos: [pausedSmall, playing], signals });
     assert.strictEqual(primary.length, 1);
     assert.strictEqual(primary[0].index, 1);
     assert.strictEqual(primary[0].videoId, "7000000000000000001");
@@ -209,6 +214,48 @@ function planFor(adapter, input) {
     assert.strictEqual(all.length, 2);
     assert.deepStrictEqual(all.map(item => item.index), [0, 1]);
     console.log("G 段 OK：current-player 只报正在播的那个，all 全部上报");
+}
+
+{
+    // 信息流列表（`capture.catalog`，2026-12-05 为抖音精选增补）：卡片容器内每个播放器
+    // 都是独立内容，不按主播放器过滤；容器约束由 content-script 采集侧执行。
+    assert.strictEqual(logic.adapterCatalog(strictAdapter), true);
+    assert.strictEqual(logic.adapterCatalog(looseAdapter), false);
+    assert.strictEqual(logic.adapterCatalogContainer(strictAdapter), strictAdapter.capture.catalogContainer);
+    assert.strictEqual(logic.adapterCatalogContainer(looseAdapter), "");
+    const catalogSignals = [
+        { index: 0, values: ["video_7000000000000000010"] },
+        { index: 1, values: ["video_7000000000000000011"] },
+        { index: 2, values: ["video_7000000000000000012"] }
+    ];
+    const catalogPlans = planFor(strictAdapter, {
+        videos: [
+            player({ index: 0 }),
+            player({ index: 1, paused: false, currentTime: 30 }),
+            player({ index: 2 })
+        ],
+        signals: catalogSignals
+    });
+    assert.strictEqual(catalogPlans.length, 3);
+    assert.deepStrictEqual(catalogPlans.map(item => item.index), [0, 1, 2]);
+    console.log("H 段 OK：信息流列表逐卡上报（catalog 不受 current-player 影响）");
+
+    // 详情页回退（2026-12-05 实测）：`/video/<id>` 的播放器不在卡片容器里，
+    // 采集侧传 `catalog: false` 时这里必须回到主播放器语义，否则正在看的视频会丢。
+    const detailPlans = planFor(strictAdapter, {
+        catalog: false,
+        videos: [
+            player({ index: 0 }),
+            player({ index: 1, paused: false, currentTime: 30 })
+        ],
+        signals: [
+            { index: 0, values: ["video_7000000000000000020"] },
+            { index: 1, values: ["video_7000000000000000021"] }
+        ]
+    });
+    assert.strictEqual(detailPlans.length, 1);
+    assert.strictEqual(detailPlans[0].index, 1);
+    console.log("H 段 OK：详情页回退到主播放器（catalog:false 覆盖声明）");
 }
 
 {

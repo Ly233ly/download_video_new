@@ -11,7 +11,7 @@ import { useSettingsStore } from '../stores/settings';
 import { useThemeStore } from '../stores/theme';
 
 /**
- * 设置页（[09 §3.4]，分组顺序照文档：网络代理 → 文件管理 → 外观 → 更新 → 关于）。
+ * 设置页（[09 §3.4]，分组顺序照文档：网络代理 → 文件管理 → 启动 → 外观 → 更新 → 关于）。
  *
  * 状态全部来自 `stores/settings` 与 `stores/theme`——页面**不直接调绑定层**
  * （[16 §3] 的 S2），也不做业务判断（B-313）：能不能存、取什么值由 Go 侧说了算。
@@ -26,7 +26,8 @@ import { useThemeStore } from '../stores/theme';
  *    不影响手动清理"；两个清理按钮都是显式动作，与保留期无关。
  *
  * 本页**刻意没有**「浏览器下载模式」开关（B-220、[09 §3.4] :131-135）：它的写入方
- * 只有扩展弹窗，桌面端重复提供会造出第二个状态源。
+ * 只有扩展弹窗，桌面端重复提供会造出第二个状态源。曾经用一条提示解释"为什么没有"，
+ * 2026-12-05 按要求删掉——不显示不等于提供第二个状态源。
  *
  * 刷新时机：[09 `PF-1`] 禁止轮询，[16 §4.3] 禁止组件内 `setInterval` 做状态同步。
  * 因此只有"挂载 / 窗口重新聚焦时读一次"（`stores/settings.start`，与 `stores/plans`
@@ -41,6 +42,7 @@ export function SettingsPage() {
   const saving = useSettingsStore((state) => state.saving);
   const proxyNotice = useSettingsStore((state) => state.proxyNotice);
   const retentionNotice = useSettingsStore((state) => state.retentionNotice);
+  const autostartNotice = useSettingsStore((state) => state.autostartNotice);
   const cache = useSettingsStore((state) => state.cache);
   const cacheError = useSettingsStore((state) => state.cacheError);
   const clearing = useSettingsStore((state) => state.clearing);
@@ -53,6 +55,7 @@ export function SettingsPage() {
   const editRetentionDays = useSettingsStore((state) => state.editRetentionDays);
   const saveProxy = useSettingsStore((state) => state.saveProxy);
   const saveRetention = useSettingsStore((state) => state.saveRetention);
+  const setAutostart = useSettingsStore((state) => state.setAutostart);
   const clearCache = useSettingsStore((state) => state.clearCache);
   const refreshCache = useSettingsStore((state) => state.refreshCache);
   const start = useSettingsStore((state) => state.start);
@@ -95,14 +98,31 @@ export function SettingsPage() {
     appError === null ? '' : `未能从桌面端读取版本（${appError}）；界面构建版本 ${__APP_VERSION__}`;
   const lastCheck = view === null ? '' : formatDateTime(view.lastUpdateCheck);
 
-  const cacheParts =
+  // 统计做成 FlClash 式 metric tile：上面小标签、中间大数值、下面计数说明。
+  const cacheTiles =
     cache === null
       ? []
       : [
-          `临时 ${formatBytes(cache.tempBytes) || '未知'}（${cache.tempPlans} 个计划目录）`,
-          `预览 ${formatBytes(cache.previewBytes) || '未知'}（${cache.previewFiles} 个文件）`,
-          `调试素材 ${formatBytes(cache.debugBytes) || '未知'}（${cache.debugFiles} 个文件）`,
-          `日志 ${formatBytes(cache.logBytes) || '未知'}（${cache.logFiles} 个文件）`,
+          {
+            label: '临时',
+            value: formatBytes(cache.tempBytes) || '未知',
+            note: `${cache.tempPlans} 个计划目录`,
+          },
+          {
+            label: '预览',
+            value: formatBytes(cache.previewBytes) || '未知',
+            note: `${cache.previewFiles} 个文件`,
+          },
+          {
+            label: '调试素材',
+            value: formatBytes(cache.debugBytes) || '未知',
+            note: `${cache.debugFiles} 个文件`,
+          },
+          {
+            label: '日志',
+            value: formatBytes(cache.logBytes) || '未知',
+            note: `${cache.logFiles} 个文件`,
+          },
         ];
 
   return (
@@ -119,13 +139,6 @@ export function SettingsPage() {
         <NoticeBar tone="error">设置未能从桌面端读取：{loadError}</NoticeBar>
       )}
       {!missingBindings && status === 'loading' && <NoticeBar>正在读取设置…</NoticeBar>}
-
-      {/* [09 §3.4] :131-135 / B-220：开关在扩展弹窗里，这里说明为什么不重复提供 */}
-      <NoticeBar>
-        <b>这里没有「浏览器下载模式」开关。</b>
-        该开关属于单次下载的临时选择，放在浏览器扩展弹窗的设置页里——桌面端不重复提供，
-        避免两处状态不一致。
-      </NoticeBar>
 
       {/* ===== 网络代理 ===== */}
       <Card>
@@ -176,75 +189,98 @@ export function SettingsPage() {
         </Row>
       </Card>
 
-      {/* ===== 文件管理 ===== */}
+      {/* ===== 文件管理（FlClash 卡片式，2026-12-05 按要求重做） =====
+          一块卡片装一件事：图标方块 + 标题 + 指标瓦片（metric tile）+ 右侧动作，
+          清理结果与保留期放在卡片内独立分区，不再把统计和三个按钮挤成一行。 */}
       <Card>
-        <Row label="程序缓存">
+        <div className="flex items-start gap-[12px] px-[17px] pb-[10px] pt-[14px]">
+          <div className="mt-[1px] grid h-[40px] w-[40px] flex-none place-items-center rounded-[12px] bg-accent-soft text-accent">
+            <CacheIcon />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-semibold text-content">程序缓存</div>
+            <div className="mt-[2px] text-[11.5px] leading-[1.6] text-content-3">
+              手动清理不碰「已完成」目录，也不会删掉活动任务的缓存（B-405）。
+            </div>
+          </div>
+          <div className="flex flex-none flex-wrap items-center justify-end gap-[6px]">
+            <Button
+              variant="primary"
+              disabled={!editable || clearing !== null}
+              onClick={() => {
+                void clearCache('manual');
+              }}
+            >
+              清理缓存
+            </Button>
+            <Button
+              disabled={!editable || clearing !== null}
+              onClick={() => {
+                void clearCache('auto');
+              }}
+            >
+              按保留期清理
+            </Button>
+            <Button
+              disabled={!editable || clearing !== null}
+              onClick={() => {
+                void refreshCache();
+              }}
+            >
+              刷新
+            </Button>
+          </div>
+        </div>
+
+        {/* 指标瓦片：label 小字 / 数值大字 / 计数说明，照 FlClash 仪表盘的数值卡 */}
+        <div className="grid grid-cols-4 gap-[8px] px-[17px] pb-[14px] pl-[69px]">
           {cache === null ? (
-            <span className="text-[12px] text-content-3">
+            <span className="col-span-4 text-[11.5px] text-content-3">
               {cacheError === null ? '缓存统计读取中…' : '缓存统计未能读取'}
             </span>
           ) : (
-            cacheParts.map((part) => (
-              <span key={part} className="text-[12px] text-content-3">
-                {part}
-              </span>
+            cacheTiles.map((tile) => (
+              <div
+                key={tile.label}
+                className="rounded-[10px] border border-line bg-surface-2 px-[10px] py-[8px]"
+              >
+                <div className="text-[11px] text-content-3">{tile.label}</div>
+                <div className="mt-[1px] text-[17px] font-semibold leading-[1.35] text-content">
+                  {tile.value}
+                </div>
+                <div className="text-[10.5px] text-content-3">{tile.note}</div>
+              </div>
             ))
           )}
-          <Button
-            disabled={!editable || clearing !== null}
-            onClick={() => {
-              void clearCache('manual');
-            }}
-          >
-            清理缓存
-          </Button>
-          <Button
-            disabled={!editable || clearing !== null}
-            onClick={() => {
-              void clearCache('auto');
-            }}
-          >
-            按保留期清理
-          </Button>
-          <Button
-            disabled={!editable || clearing !== null}
-            onClick={() => {
-              void refreshCache();
-            }}
-          >
-            刷新统计
-          </Button>
-          {clearing !== null && (
-            <span className="text-[12px] text-content-3">
-              正在{clearing === 'manual' ? '清理缓存' : '按保留期清理'}…请稍候
-            </span>
-          )}
-          <FullLine tone="muted">
-            手动清理不碰「已完成」目录，也不会删掉活动任务的缓存（B-405）。
-          </FullLine>
-          {cacheError !== null && (
-            <FullLine>
+        </div>
+
+        {(clearing !== null || cacheError !== null || clearError !== null || clearResult !== null) && (
+          <div className="flex flex-col gap-2 px-[17px] pb-[12px]">
+            {clearing !== null && (
+              <FullLine>
+                正在{clearing === 'manual' ? '清理缓存' : '按保留期清理'}…请稍候
+              </FullLine>
+            )}
+            {cacheError !== null && (
               <NoticeBar tone="error">缓存统计未能读取：{cacheError}</NoticeBar>
-            </FullLine>
-          )}
-          {clearError !== null && (
-            <FullLine>
+            )}
+            {clearError !== null && (
               <NoticeBar tone="error">缓存清理失败：{clearError}</NoticeBar>
-            </FullLine>
-          )}
-          {clearResult !== null && (
-            <FullLine>
+            )}
+            {clearResult !== null && (
               <NoticeBar tone={clearResult.failed > 0 ? 'error' : 'info'}>
                 {clearResult.mode === 'auto' ? '按保留期清理完成：' : '清理完成：'}
                 释放 {formatBytes(clearResult.freedBytes) || '未知'}，删除{' '}
-                {clearResult.removedFiles} 个文件，跳过 {clearResult.skippedActive}{' '}
-                个活动任务目录，失败 {clearResult.failed} 项。
+                {clearResult.removedFiles} 个文件，跳过 {clearResult.skippedActive} 个活动任务目录，
+                失败 {clearResult.failed} 项。
               </NoticeBar>
-            </FullLine>
-          )}
-        </Row>
+            )}
+          </div>
+        )}
 
-        <Row label="自动保留期">
+        {/* 保留期：同一张卡片的独立分区，分割线分开 */}
+        <div className="flex flex-wrap items-center gap-[10px] border-t border-line px-[17px] py-[13px]">
+          <span className="w-[84px] flex-none text-[13px] text-content-2">自动保留期</span>
           <input
             type="text"
             inputMode="numeric"
@@ -266,12 +302,42 @@ export function SettingsPage() {
           >
             保存保留期
           </Button>
+          <span className="w-full text-[11.5px] leading-[1.6] text-content-3">
+            {retentionHintText}
+          </span>
           {retentionNotice !== null && (
-            <FullLine>
+            <div className="w-full">
               <NoticeBar tone={retentionNotice.tone}>{retentionNotice.text}</NoticeBar>
+            </div>
+          )}
+        </div>
+      </Card>
+
+      {/* ===== 启动（2026-12-05 按用户要求新增） =====
+          写的是系统启动项（HKCU Run），不是 settings 表：开关状态以后端现场查询为准，
+          读不到系统状态时按钮禁用，不假装"已关闭"。 */}
+      <Card>
+        <Row label="开机自启">
+          <Segmented
+            label="开机自启"
+            value={view?.autostart === true ? 'on' : 'off'}
+            disabled={!editable || saving}
+            onChange={(next) => {
+              void setAutostart(next === 'on');
+            }}
+            options={[
+              { value: 'on', label: '开启' },
+              { value: 'off', label: '关闭' },
+            ]}
+          />
+          <span className="text-[12px] text-content-3">
+            登录 Windows 后自动在后台启动；已在运行时再启动只会聚焦已有窗口
+          </span>
+          {autostartNotice !== null && (
+            <FullLine>
+              <NoticeBar tone={autostartNotice.tone}>{autostartNotice.text}</NoticeBar>
             </FullLine>
           )}
-          <FullLine tone="muted">{retentionHintText}</FullLine>
         </Row>
       </Card>
 
@@ -373,6 +439,27 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function FullLine({ tone = 'muted', children }: { tone?: 'muted' | 'err'; children: ReactNode }) {
   const color = tone === 'err' ? 'text-err' : 'text-content-3';
   return <div className={`w-full text-[11.5px] leading-[1.6] ${color}`}>{children}</div>;
+}
+
+/** 程序缓存图标（数据库/归档抽屉）。 */
+function CacheIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <ellipse cx="12" cy="5.5" rx="7.5" ry="3" />
+      <path d="M4.5 5.5v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6" />
+      <path d="M4.5 11.5v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6" />
+    </svg>
+  );
 }
 
 /** 分段控件——[09 §4.7]：描边容器 + 选中段强调色填充白字 600。 */

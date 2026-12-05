@@ -250,10 +250,19 @@ function applyTabLocationChange(tabId, url, source = "history") {
     const normalizedTabId = Number(tabId) || 0;
     const normalizedUrl = String(url || "");
     if (normalizedTabId <= 0 || isSpecialPage(normalizedUrl)) return false;
-    if (lastPageUrlByTab.get(normalizedTabId) === normalizedUrl) return false;
+    const previousUrl = lastPageUrlByTab.get(normalizedTabId) || "";
+    if (previousUrl === normalizedUrl) return false;
     lastPageUrlByTab.set(normalizedTabId, normalizedUrl);
 
-    if (globalThis.EagleBridgeCandidateLogic.shouldClearCapturedCandidates(
+    // 2026-12-05：SPA 里**换了页面类型**（如抖音 `?modal_id=…` 列表 ↔ `/video/<id>` 详情）
+    // 时，上一页的候选已经不属于当前内容，继续留着会显示"当前视频没出现、旁边全是旧卡片"。
+    // 只比 pathname：同一列表内切 modal（query 变化）仍然累积。
+    const pathOf = value => {
+        try { return new URL(value).pathname || "/"; } catch (_error) { return ""; }
+    };
+    const pageTypeChanged = Boolean(previousUrl) && pathOf(previousUrl) !== pathOf(normalizedUrl);
+
+    if (pageTypeChanged || globalThis.EagleBridgeCandidateLogic.shouldClearCapturedCandidates(
         source,
         G.autoClearMode
     )) {
@@ -570,6 +579,9 @@ function mediaMetaInfoFields(meta, frameId) {
             : undefined,
         qualitySource: typeof meta.qualitySource === "string" ? meta.qualitySource.slice(0, 40) : undefined,
         resolver: ["youtube", "page"].includes(meta.resolver) ? meta.resolver : undefined,
+        // 信息流列表（`capture.catalog`）里每张卡都是独立内容：这类"页面已加载"候选
+        // 虽然仍走页面解析下载，但界面上**不能**当成可折叠的占位（[14 §5.6]）。
+        catalogItem: meta.catalogItem === true ? true : undefined,
         reconstructedRange: Boolean(meta.reconstructedRange),
         separateAv: Boolean(meta.separateAv),
         drm: Boolean(meta.drm)
@@ -844,7 +856,11 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
         // **唯一**的媒体来源（B 站实测：`__playinfo__` 不再内联、DOM 只有 blob），
         // 再按 B-205 隐藏等于永远零候选。补上最小可用的轨道身份——`role` 优先用
         // 声明命中，其次按 MIME 推断；`groupKey` 把同标签页同站点的音/视频轨归到一组。
-        const unboundDeclared = unboundPageMedia && siteAllowsUnboundStream(webInfo?.url);
+        // 2026-12-05：站点声明 `capture.ignoreUnboundStream: true`（抖音精选实测）时
+        // 整类裸流不参与候选——该站走 `<video>` + 页面解析器，裸流只是同一媒体的
+        // 无身份分片（多个视频混在 `network:<tab>:<host>` 一组，表现为「14 条」）。
+        const unboundDeclared = unboundPageMedia && siteAllowsUnboundStream(webInfo?.url)
+            && !siteIgnoresUnboundStream(webInfo?.url);
         if (unboundDeclared) {
             info.role = info.role || declaredRole || (/^audio\//i.test(String(info.type || "")) ? "audio" : "video");
             info.groupKey = info.groupKey
@@ -967,6 +983,20 @@ function siteAllowsUnboundStream(pageUrl) {
     if (!hostname || hostname === "page") return false;
     const match = globalThis.EagleBridgeCandidateLogic?.matchAdapter?.(siteAdaptersCache, hostname);
     return match?.capture?.allowUnboundStream === true;
+}
+
+/**
+ * 站点声明 `capture.ignoreUnboundStream: true` 时，裸流一律不产候选（2026-12-05）。
+ *
+ * 抖音精选实测：播放器是 `<video>` + 页面解析器，裸 `douyinvod` 分片没有视频身份，
+ * 只能按「标签页 + 域名」归组，多个视频的音/视频轨会混成一张卡（14 条）。
+ */
+function siteIgnoresUnboundStream(pageUrl) {
+    if (!siteAdaptersCache.length) return false;
+    const hostname = siteHostOf(pageUrl);
+    if (!hostname || hostname === "page") return false;
+    const match = globalThis.EagleBridgeCandidateLogic?.matchAdapter?.(siteAdaptersCache, hostname);
+    return match?.capture?.ignoreUnboundStream === true;
 }
 
 /**
@@ -1416,6 +1446,24 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
     // 从 content-script 或 catch-script 传来的媒体url
     if (Message.Message == "addMedia") {
         if (Number.isInteger(sender?.tab?.id)) {
+            // 补发更新（K26）：页面卡片比播放器晚就绪，首次入列时可能没封面。内容脚本在
+            // 补到封面后用 `update: true` 再发一次，这里把它合并进已有候选并推给弹窗，
+            // 不走 `findMedia`（否则会被按 URL 去重直接丢掉）。
+            const updateThumbnail = Message.update === true
+                && Message.mediaMeta && typeof Message.mediaMeta.thumbnailUrl === "string"
+                ? Message.mediaMeta.thumbnailUrl.slice(0, 4096) : "";
+            if (updateThumbnail) {
+                const target = (cacheData[sender.tab.id] || []).find(item => item.url === Message.url);
+                if (target && !target.thumbnailUrl) {
+                    target.thumbnailUrl = updateThumbnail;
+                    saveMediaData(cacheData);
+                    chrome.runtime.sendMessage({ Message: "popupAddData", data: { ...target } }, function () {
+                        void chrome.runtime.lastError;
+                    });
+                    sendResponse("ok");
+                    return true;
+                }
+            }
             findMedia({
                 url: Message.url,
                 tabId: sender.tab.id,

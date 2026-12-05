@@ -206,6 +206,25 @@
         return page.href;
     }
 
+    /**
+     * 从容器文本里取作者 handle（2026-12-05）。
+     *
+     * 抖音精选这类弹层播放器把「@作者 · 日期 + 文案」直接渲染成文本，没有
+     * `data-e2e`/`itemprop` 可挂；`metadata` 声明的选择器全落空，标题只能退回页面标题。
+     * 这里只认"行首 @handle"这一通用社交格式，取不到就返回空，绝不猜站点。
+     */
+    function selectAuthorHandle(text) {
+        const source = String(text || "");
+        const match = source.match(/(?:^|\n)\s*@([^\s·@|/]{1,40})(?=\s|$|·)/);
+        if (!match) return "";
+        const handle = String(match[1] || "").trim();
+        if (handle.length < 2) return "";
+        // 排除明显不是作者的 @：纯数字（点赞数）、`@抖音小助手` 这类官方提示不拦，
+        // 交给模板与长度兜底。
+        if (/^\d+$/.test(handle)) return "";
+        return handle.slice(0, 60);
+    }
+
     function selectContentTitle(signals = {}) {
         const fallback = String(signals.fallback || "").replace(/\s+/g, " ").trim().slice(0, 220);
         const noisyExact = /^(?:显示更多|展开|收起|播放|暂停|重播|静音|取消静音|全屏|退出全屏|more|show more|play|pause|replay|mute|unmute|fullscreen)$/i;
@@ -706,6 +725,26 @@
             }
         }
         return bestPosition < 0 ? -1 : adapterVideoIndex(items[bestPosition], bestPosition);
+    }
+
+    /**
+     * 适配器声明 `capture.catalog: true` 时，本页是**信息流列表**：
+     * 每张卡（`capture.catalogContainer`）里的播放器都是独立内容，要全部上报，
+     * 不能只取 current-player（抖音精选滚动/切换视频"只抓到一个"就是这条）。
+     */
+    function adapterCatalog(adapter) {
+        const capture = (adapter && adapter.capture) || {};
+        return capture.catalog === true;
+    }
+
+    /** 信息流卡片容器（配合 `capture.catalog`）；没声明就是不限容器。 */
+    function adapterCatalogContainer(adapter) {
+        const capture = (adapter && adapter.capture) || {};
+        const raw = capture.catalogContainer;
+        if (typeof raw !== "string") return "";
+        const selector = raw.trim();
+        // 选择器被截断会变成另一个（错的）选择器；超长直接当作没声明。
+        return selector.length > 200 ? "" : selector;
     }
 
     function adapterAllowsCapture(adapter, input = {}) {
@@ -2004,6 +2043,7 @@
         chooseNearbyContentPageUrl,
         chooseStructuredVideoPageUrl,
         selectContentTitle,
+        selectAuthorHandle,
         createBoundedScheduler,
         createKeyedBoundedScheduler,
         createLocationChangeTracker,
@@ -2024,6 +2064,8 @@
         primaryVideoScore,
         selectPrimaryVideoIndex,
         adapterAllowsCapture,
+        adapterCatalog,
+        adapterCatalogContainer,
         adapterMetadataField,
         pickDeclaredValue,
         parsePagePath,

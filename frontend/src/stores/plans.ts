@@ -75,6 +75,8 @@ interface PlansState {
   stop(id: string): Promise<void>;
   retry(id: string): Promise<void>;
   openFolder(id: string): Promise<void>;
+  /** 补导到 Eagle（A4）：失败原因进 `rowErrors`，成功等后端推送刷新。 */
+  importEagle(id: string): Promise<void>;
   askRemove(id: string): void;
   cancelRemove(): void;
   remove(id: string): Promise<void>;
@@ -280,6 +282,25 @@ export const usePlansStore = create<PlansState>((set, get) => {
       if (!result.ok) {
         set((state) => ({ rowErrors: { ...state.rowErrors, [id]: result.message } }));
       }
+    },
+
+    async importEagle(id) {
+      if (!bindingsReady()) {
+        set((state) => ({ rowErrors: { ...state.rowErrors, [id]: BACKEND_MISSING } }));
+        return;
+      }
+      set((state) => ({
+        rowErrors: without(state.rowErrors, id),
+        pending: { ...state.pending, [id]: true },
+      }));
+      const result = await bindings.planImportEagle(id);
+      set((state) => ({ pending: { ...state.pending, [id]: false } }));
+      if (!result.ok) {
+        // 失败原因来自后端（Eagle 未连接 / 文件已不在 / 已导入过），原样展示。
+        set((state) => ({ rowErrors: { ...state.rowErrors, [id]: result.message } }));
+        return;
+      }
+      // 成功不在这里改 `plan`：状态由后端 `planChanged` 推送，避免界面先乐观后回滚。
     },
 
     askRemove(id) {

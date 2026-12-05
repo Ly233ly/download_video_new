@@ -649,6 +649,8 @@ func (s *Service) runPlan(ctx context.Context, plan store.Plan) {
 	// 终态**立即**推送，不受 200 ms 节流限制（[04 §4.2]）。
 	// 完成后不再需要地址与会话凭据：文件已经交付，秘密没有继续驻留内存的理由（[03 §6]）。
 	s.plan.forgetSource(plan.ID)
+	// A2：完成后登记 Eagle 导入（不阻塞终态推送；失败只记日志）。
+	s.enqueueEagleImport(writeCtx, plan, result.FinalPath)
 	s.publishPlanByID(writeCtx, plan.ID)
 }
 

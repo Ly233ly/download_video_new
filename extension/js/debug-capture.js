@@ -273,6 +273,107 @@
             }
         };
 
+        // 播放器附近的 DOM（2026-12-05 增）：标题/封面选择器只能从真实结构里推出来。
+        // 只记录"能定位元素"的最小信息，不抓整段 HTML（page.html 仍按原上限截断）。
+        function collectVideoDom(video) {
+            var info = { ancestors: [], containerText: "", images: [], artwork: {} };
+            try {
+                var node = video;
+                for (var depth = 0; node && node.nodeType === 1 && depth < 8; depth += 1) {
+                    info.ancestors.push({
+                        tag: String(node.tagName || "").toLowerCase(),
+                        e2e: clip(node.getAttribute ? node.getAttribute("data-e2e") || "" : "", 80),
+                        id: clip(node.id || "", 80),
+                        cls: clip(String(node.className || ""), 200),
+                        text: clip(String(node.innerText || "").replace(/\s+/g, " ").trim(), 240)
+                    });
+                    node = node.parentElement;
+                }
+                var container = video.closest('[data-e2e], article, [role="dialog"], figure, div');
+                if (container) {
+                    info.containerText = clip(String(container.innerText || "").replace(/\s+/g, " ").trim(), 600);
+                    var images = container.querySelectorAll("img");
+                    for (var index = 0; index < images.length && info.images.length < 4; index += 1) {
+                        var image = images[index];
+                        var box = safe(function () {
+                            var rect = image.getBoundingClientRect();
+                            return { w: Math.round(rect.width), h: Math.round(rect.height) };
+                        }, { w: 0, h: 0 });
+                        info.images.push({
+                            src: clip(image.currentSrc || image.src || "", 2048),
+                            alt: clip(image.getAttribute("alt") || "", 160),
+                            // 封面排查（K26）：判定"是不是懒加载、有没有布局尺寸"要靠这几项。
+                            nw: Number(image.naturalWidth) || 0,
+                            nh: Number(image.naturalHeight) || 0,
+                            bw: box.w,
+                            bh: box.h,
+                            srcset: clip(image.getAttribute("srcset") || image.getAttribute("data-srcset") || "", 400),
+                            dataSrc: clip(image.getAttribute("data-src") || "", 400)
+                        });
+                    }
+                    // 封面探针（K26）：与生产代码一致——从 `<video>` 逐层向上找**最近一层**
+                    // 带可用封面的祖先；头像（接近正方形且长边 <200）排除。
+                    var artworkNode = video.parentElement;
+                    for (var level = 0; artworkNode && artworkNode !== document.documentElement && level < 8; level += 1) {
+                        var artworkSources = [];
+                        Array.prototype.forEach.call(artworkNode.querySelectorAll("img"), function (image) {
+                            if (artworkSources.length >= 3) return;
+                            var source = String(image.currentSrc || image.src
+                                || image.getAttribute("data-src") || "").trim();
+                            if (!/^https?:/i.test(source)) return;
+                            var naturalWidth = Number(image.naturalWidth) || 0;
+                            var naturalHeight = Number(image.naturalHeight) || 0;
+                            var rect = safe(function () { return image.getBoundingClientRect(); }, { width: 0, height: 0 });
+                            var width = Math.max(naturalWidth, Math.round(rect.width) || 0);
+                            var height = Math.max(naturalHeight, Math.round(rect.height) || 0);
+                            if (width && height) {
+                                var shortSide = Math.min(width, height);
+                                var longSide = Math.max(width, height);
+                                if (longSide < 200 && shortSide / longSide > 0.9) return;
+                                if (width < 96 || height < 54) return;
+                            }
+                            artworkSources.push(source);
+                        });
+                        if (artworkSources.length) {
+                            info.artwork.container = artworkSources;
+                            break;
+                        }
+                        artworkNode = artworkNode.parentElement;
+                    }
+                }
+                // 参考项目同款：从 `<video>` 往上找 `background-image`（抖音封面常挂在这条链上）。
+                var node = video;
+                for (var depth = 0; node && node !== document.documentElement && depth < 8; depth += 1) {
+                    var style = safe(function () { return getComputedStyle(node); }, null);
+                    var match = String(style && style.backgroundImage || "").match(/url\((?:["']?)(https?:[^"')]+)/i);
+                    if (match) {
+                        info.artwork.background = clip(match[1], 2048);
+                        break;
+                    }
+                    node = node.parentElement;
+                }
+                info.artwork.poster = clip(video.poster || video.getAttribute("poster") || "", 2048);
+            } catch (_error) { /* 采集不能因为某个节点异常整体失败 */ }
+            return info;
+        }
+
+        // 页面里所有 `data-e2e` 标记（最多 80 个）：抖音这类站点用它们标播放器/标题。
+        function collectDomIndex(limit) {
+            var items = [];
+            try {
+                var nodes = document.querySelectorAll("[data-e2e]");
+                for (var index = 0; index < nodes.length && items.length < limit; index += 1) {
+                    var element = nodes[index];
+                    items.push({
+                        e2e: clip(element.getAttribute("data-e2e") || "", 80),
+                        tag: String(element.tagName || "").toLowerCase(),
+                        text: clip(String(element.innerText || "").replace(/\s+/g, " ").trim(), 160)
+                    });
+                }
+            } catch (_error) { /* 同上 */ }
+            return items;
+        }
+
         var videos = [];
         safe(function () {
             var videoNodes = document.querySelectorAll("video");
@@ -309,7 +410,11 @@
                     autoplay: video.autoplay === true,
                     loop: video.loop === true,
                     controls: video.controls === true,
-                    buffered: buffered
+                    buffered: buffered,
+                    // 2026-12-05：抖音精选这类"播放器埋在弹层里"的页面，标题/封面只能从
+                    // 播放器附近的 DOM 取。采集时把它们一并记下来，才能据此写选择器
+                    // （此前只记 src/poster，`poster` 为空时无从定位标题节点）。
+                    dom: collectVideoDom(video)
                 });
             }
         }, null);
@@ -359,6 +464,18 @@
             var text = String(document.documentElement.outerHTML || "");
             htmlLength = text.length;
             html = text.length > maxHtmlChars ? text.slice(0, maxHtmlChars) : text;
+        }, null);
+
+        // body 单独再截一份（上限小于整页）：脚本多的页面整页截断在 <head>，
+        // body 才是渲染后的播放器/标题/封面所在。
+        var maxBodyChars = typeof options.maxBodyChars === "number" ? options.maxBodyChars : 524288;
+        var bodyHtml = "";
+        var bodyHtmlLength = 0;
+        safe(function () {
+            if (!document.body) return;
+            var text = String(document.body.innerHTML || "");
+            bodyHtmlLength = text.length;
+            bodyHtml = text.length > maxBodyChars ? text.slice(0, maxBodyChars) : text;
         }, null);
 
         var scripts = [];
@@ -444,10 +561,15 @@
             userAgent: navigator.userAgent || "",
             videos: videos,
             metas: metas,
+            domIndex: collectDomIndex(80),
             audioCount: audioCount,
             frameCount: window.frames ? window.frames.length : 0,
             html: html,
             htmlLength: htmlLength,
+            // 2026-12-05：`html` 从 `<html>` 开头截 256K，脚本多的页面（抖音）根本到不了
+            // `<body>`；单独再记一份 body 标记，才能看到渲染后的播放器/标题结构。
+            bodyHtml: bodyHtml,
+            bodyHtmlLength: bodyHtmlLength,
             scripts: scripts,
             iframes: iframes,
             globals: globals,
@@ -591,9 +713,12 @@
             frameCount: probe.frameCount,
             html: probe.html || "",
             htmlLength: probe.htmlLength || 0,
+            bodyHtml: probe.bodyHtml || "",
+            bodyHtmlLength: probe.bodyHtmlLength || 0,
             scripts: probe.scripts || [],
             iframes: probe.iframes || [],
             globals: probe.globals || [],
+            domIndex: probe.domIndex || [],
             storage: probe.storage || {},
             performance: probe.performance || {},
             videos: probe.videos || [],

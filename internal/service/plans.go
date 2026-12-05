@@ -72,6 +72,13 @@ type PlanView struct {
 	CanStop   bool `json:"canStop"`
 	CanOpen   bool `json:"canOpen"`
 	CanImport bool `json:"canImport"`
+
+	// EagleImport 是导入任务的当前状态（A2/A4）：空串表示没有登记过；
+	// 其余取 jobs 表的状态（queued/waiting/running/imported/failed/skipped）。
+	// 界面据此显示「已导入 Eagle」「导入失败（可补导）」等结果，不必自己推。
+	EagleImport string `json:"eagleImport,omitempty"`
+	// EagleImportError 是导入失败的短原因（已是可直接展示的文案）。
+	EagleImportError string `json:"eagleImportError,omitempty"`
 }
 
 // Paged 是列表返回（[04 §3.1] 的 `Paged<T>`，[04 §3.1] 的 B3 要求列表必须有分页或硬上限）。
@@ -416,6 +423,12 @@ func (s *Service) planView(plan store.Plan) PlanView {
 	// 未探测过时**视为不可用**——宁可禁用，也不假装可用。
 	view.CanImport = plan.Status == store.PlanStatusCompleted && plan.FinalPath != "" &&
 		plan.ImportToEagle && s.plan.eagleAvailable()
+	// A2：导入任务的真实状态由 jobs 表给出；查不到（或读库出错）时留空，
+	// 界面应把它当作"没有导入记录"而不是"导入失败"。
+	if job, err := s.store.JobByPlan(context.Background(), plan.ID); err == nil {
+		view.EagleImport = job.Status
+		view.EagleImportError = job.ErrorMessage
+	}
 	return view
 }
 

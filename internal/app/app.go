@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/Ly233ly/download_video_new/internal/api"
+	"github.com/Ly233ly/download_video_new/internal/eagle"
 	"github.com/Ly233ly/download_video_new/internal/logging"
 	"github.com/Ly233ly/download_video_new/internal/media"
 	"github.com/Ly233ly/download_video_new/internal/platform"
@@ -168,12 +169,20 @@ func Bootstrap(opts Options) (*Core, error) {
 		return nil, err
 	}
 
+	// Eagle 客户端（A1）：只连 127.0.0.1:41595。Eagle 没装/没启动时探测返回
+	// false、导入返回可重试错误，不影响启动（[02 B-211]）。
+	eagleClient := eagle.New()
+
 	svc, err := service.New(service.Deps{
 		Store:     db,
 		Tools:     core.tools,
 		Publisher: events,
 		Runner:    runner,
 		ProxyURL:  proxyURL,
+		// Eagle 探测与导入共用同一个本机客户端（A1/A2）：探测只看 `/app/info`，
+		// 导入走 `/item/add`；两者都不出回环（[08]）。
+		Eagle:       eagleClient,
+		EagleImport: eagleClient,
 		// 版本必须注入：`/health` 的 `version` 与前端显示都取自这里，
 		// 而 [12 §8.1] 规定产品版本只有一个来源（本包的 Version 常量）。
 		Version: Version,
@@ -211,6 +220,8 @@ func Bootstrap(opts Options) (*Core, error) {
 		core.closeResources()
 		return nil, err
 	}
+	// A2：Eagle 导入循环与调度共用 runCtx，关闭时一起退出。
+	svc.StartEagleImports(core.runCtx)
 
 	slog.Info("启动完成", "component", "app", "event", "bootstrapped")
 	return core, nil

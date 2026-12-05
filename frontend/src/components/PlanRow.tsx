@@ -1,10 +1,12 @@
 import {
   canRemove,
+  eagleCaption,
   failureReason,
   progressCaption,
   progressPercent,
   routeNotice,
   rowMeta,
+  showsImportEagle,
   showsProgressBar,
   statusLabel,
   statusTone,
@@ -16,12 +18,11 @@ import { Button } from './Button';
 /**
  * 固定行高（[16 §4.5]：`estimateSize` 必须是**常量函数**，禁止 `measureElement` 测量式）。
  *
- * 取"内容最高的一行"的高度：设计稿的一行含标题、来源、进度条、说明、路径与操作，
- * 按 [09 §4.5] 的字号算下来内容约 165px，加上下内边距 30px 定成 200px，留一点余量
- * 以免字体度量差异把操作行挤出可视区。具体像素值与行内布局属 [16 §7] 的 `F5`
- * （阶段 6 定稿）。
+ * 2026-12-05 按要求压到 104px（原来 200px 让单条任务孤零零地漂在卡片中间）：
+ * 一行 = 标题 + 来源/路径 + 进度条 + 说明（含 Eagle 结果），操作固定在右侧。
+ * 路径并进说明行并截断，不再单独占一行——固定行高下多一行就会挤掉操作。
  */
-export const PLAN_ROW_HEIGHT = 200;
+export const PLAN_ROW_HEIGHT = 104;
 
 /** 状态徽标配色（设计稿 `.b-run` / `.b-ok` / `.b-err` / `.b-wait` / `.b-mute`）。 */
 const TONE_CLASS: Record<StatusTone, string> = {
@@ -47,6 +48,7 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
   const stop = usePlansStore((state) => state.stop);
   const retry = usePlansStore((state) => state.retry);
   const openFolder = usePlansStore((state) => state.openFolder);
+  const importEagle = usePlansStore((state) => state.importEagle);
   const askRemove = usePlansStore((state) => state.askRemove);
 
   if (!plan) {
@@ -62,6 +64,7 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
     .join(' · ');
   const reason = failureReason(plan);
   const done = plan.status === 'completed';
+  const eagleNote = eagleCaption(plan);
 
   return (
     <li
@@ -78,8 +81,10 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
               transform: `translateY(${offset}px)`,
             }
       }
-      // 设计稿 .row：内边距 15px 17px、行间 1px 描边、hover 次级表面（不用反白）
-      className="flex items-start gap-3 border-b border-line px-[17px] py-[15px] transition-colors duration-100 hover:bg-surface-2"
+      // 设计稿 .row：内边距 15px 17px、行间 1px 描边、hover 次级表面（不用反白）。
+      // 2026-12-05 压成紧凑行（[16 §4.5] 固定行高）：内容左侧生长，操作固定在右侧，
+      // 单条任务也不会漂在卡片中间。
+      className="flex items-center gap-3 border-b border-line px-[17px] py-[11px] transition-colors duration-100 hover:bg-surface-2"
     >
       {/* 设计稿 .thumb（64×40、圆角 6）：本阶段没有预览图（[04 §7] 的 I7），
           只放占位。设计稿的微渐变取值未登记在 [09 §4.4] 的 token 里，
@@ -89,9 +94,11 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
         className="h-10 w-16 flex-none rounded-[6px] border border-line bg-surface-2"
       />
 
-      <div className="flex h-full min-w-0 flex-1 flex-col">
-        <p className="truncate font-semibold">{plan.outputName}</p>
-        <p className="mt-[3px] truncate text-[12.5px] text-content-3">{rowMeta(plan)}</p>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <p className="truncate text-[13.5px] font-semibold leading-[1.35]">{plan.outputName}</p>
+        <p className="mt-[1px] truncate text-[11.5px] leading-[1.4] text-content-3">
+          {rowMeta(plan)}
+        </p>
 
         {showsProgressBar(plan.status) && (
           <div
@@ -101,7 +108,7 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
             aria-valuemax={100}
             aria-valuenow={percent}
             // 设计稿 .bar：高 6、全圆角、轨道色底
-            className="mt-[9px] mb-[7px] h-[6px] overflow-hidden rounded-pill bg-track"
+            className="mt-[5px] mb-[3px] h-[5px] overflow-hidden rounded-pill bg-track"
           >
             <span
               className={`block h-full rounded-pill transition-[width] duration-300 ${done ? 'bg-ok' : 'bg-accent'}`}
@@ -115,7 +122,7 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
             这一行**不是** live region——进度每 200 ms 更新一次，做成 live region
             会把读屏器刷屏；只有失败信息那个 span 带 role="status"。 */}
         {(caption !== '' || rowError) && (
-          <p className="truncate text-[12.5px] text-content-3">
+          <p className="truncate text-[11.5px] leading-[1.4] text-content-3">
             {caption}
             {caption !== '' && rowError ? ' · ' : ''}
             {rowError && (
@@ -127,18 +134,32 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
         )}
 
         {reason !== null && (
-          <p className="mt-[6px] truncate text-[12.5px] text-content-3">{reason}</p>
+          <p className="mt-[1px] truncate text-[11.5px] leading-[1.4] text-content-3">{reason}</p>
         )}
 
-        {/* B-309：`completed` 必须显示最终路径。等宽字体按 [09 §4.5]（路径用等宽）。 */}
-        {done && plan.finalPath && (
-          <p className="mt-[6px] truncate rounded-[6px] border border-line bg-surface-2 px-[9px] py-[4px] font-mono text-[12px] text-content-2">
-            {plan.finalPath}
+        {/* A2：Eagle 导入结果也并进固定行高里，不新增行。 */}
+        {eagleNote !== '' && (
+          <p
+            className="mt-[1px] truncate text-[11.5px] leading-[1.4] text-content-3"
+            data-eagle-import
+          >
+            {eagleNote}
           </p>
         )}
 
-        {/* 操作固定在行底：行高固定，内容多少都不改变按钮位置（[16 §4.5]） */}
-        <div className="mt-auto flex flex-wrap items-center gap-2 pt-[10px]">
+        {/* B-309：`completed` 必须显示最终路径（等宽、单行截断，不另起卡片）。 */}
+        {done && plan.finalPath && (
+          <p className="mt-[1px] truncate font-mono text-[11px] leading-[1.4] text-content-3">
+            {plan.finalPath}
+          </p>
+        )}
+      </div>
+
+      {/* 操作固定在右侧：行高固定，内容多少都不改变按钮位置（[16 §4.5]）。
+          可用性一律用后端派生字段（canStop/canRetry/canOpen，[02 B-313]）：
+          重试还取决于错误码是否可重试、地址能否重建，前端无从判断，也不得猜。
+          缺字段时按钮不显示——这是"只投影真实状态"的必然结果。 */}
+      <div className="flex flex-none flex-wrap items-center justify-end gap-[6px]">
           {/* 可用性一律用后端派生字段（canStop/canRetry/canOpen，[02 B-313]）：
               重试还取决于错误码是否可重试、地址能否重建，前端无从判断，也不得猜。
               缺字段时按钮不显示——这是"只投影真实状态"的必然结果。 */}
@@ -157,19 +178,26 @@ export function PlanRow({ id, offset }: { id: string; offset?: number }) {
               打开所在文件夹
             </Button>
           )}
+          {showsImportEagle(plan) && (
+            <Button
+              // B-211：Eagle 不可用时禁用并说明文件会保留（由 canImport 给出）。
+              disabled={pending || !plan.canImport}
+              onClick={() => void importEagle(id)}
+            >
+              补导到 Eagle
+            </Button>
+          )}
           {canRemove(plan.status) && (
             <Button variant="danger" disabled={pending} onClick={() => askRemove(id)}>
               删除记录
             </Button>
           )}
-        </div>
+        <span
+          className={`flex-none rounded-pill px-2 py-[2px] text-[11.5px] font-semibold ${TONE_CLASS[statusTone(plan.status)]}`}
+        >
+          {statusLabel(plan.status)}
+        </span>
       </div>
-
-      <span
-        className={`flex-none rounded-pill px-2 py-[2px] text-[11.5px] font-semibold ${TONE_CLASS[statusTone(plan.status)]}`}
-      >
-        {statusLabel(plan.status)}
-      </span>
     </li>
   );
 }

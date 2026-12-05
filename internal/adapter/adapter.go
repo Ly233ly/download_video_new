@@ -80,6 +80,10 @@ const unboundStreamRoleMaxCount = 16
 // unboundStreamMatchMaxLen 是 `capture.unboundStreamRoles[].match` 的长度上限（字符数）。
 const unboundStreamMatchMaxLen = 200
 
+// catalogContainerMaxLen 是 `capture.catalogContainer` 的长度上限（字符数）。
+// 选择器不是文案，正常几行内就能写完；超长基本说明写错了字段。
+const catalogContainerMaxLen = 200
+
 // Adapter 是一份适配器声明的解析结果，字段与 `adapter.json` 一一对应。
 type Adapter struct {
 	// ID 必须等于其目录名（契约 A-114）。
@@ -166,6 +170,17 @@ type Capture struct {
 	// **pathname**，首个命中生效；未命中才回退 MIME 推断。声明了它就必须同时声明
 	// allowUnboundStream（契约 A-119：写了就起作用）。
 	UnboundStreamRoles []UnboundStreamRole `json:"unboundStreamRoles"`
+	// IgnoreUnboundStream 声明"本站的裸流请求一律不进候选"（[14 §5.6]）：抖音精选的
+	// CDN 请求是当前视频的分片与音轨，重复上报只会淹没页面解析候选。只在
+	// allowUnboundStream 为真时有意义（写了就起作用）。
+	IgnoreUnboundStream bool `json:"ignoreUnboundStream"`
+	// Catalog 声明"本页是信息流列表"（[14 §5.6]）：每张卡片容器里的播放器都是
+	// 独立内容，扩展不按 primarySelection 只取主播放器，而是逐卡上报候选。
+	// 滚动/切换视频因此能持续新增，而不是永远只有第一条。
+	Catalog bool `json:"catalog"`
+	// CatalogContainer 是信息流卡片的容器选择器（配合 Catalog）。未声明表示
+	// 不强求容器，页面上所有可播放的播放器都参与上报。
+	CatalogContainer string `json:"catalogContainer"`
 }
 
 // UnboundStreamRole 是裸流分轨声明里的一条（[14 §5.6]）。
@@ -494,6 +509,9 @@ func (a *Adapter) validate(dir, dirName string) error {
 		if err := a.validateUnboundStreamRoles(); err != nil {
 			return err
 		}
+		if err := a.validateCatalog(); err != nil {
+			return err
+		}
 	}
 	// `metadata` / `pageData` 是阶段 3 增补的两段展示与发现声明（[14 §5.5]）。
 	if err := a.validateMetadata(); err != nil {
@@ -530,6 +548,31 @@ func (a *Adapter) validate(dir, dirName string) error {
 		if err := checkCanonicalTemplate(a.ID, a.Identity.Canonical, a.Match.Hosts); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateCatalog 校验信息流列表声明（`capture.catalog` / `catalogContainer`，[14 §5.6]）。
+//
+// 两个字段只在 `catalog` 为真时有意义：单独写 `catalogContainer` 说明作者以为
+// 它在起作用，实际不会（契约 A-119），所以直接报错而不是默默忽略。
+func (a *Adapter) validateCatalog() error {
+	selector := strings.TrimSpace(a.Capture.CatalogContainer)
+	if !a.Capture.Catalog {
+		if selector != "" {
+			return fmt.Errorf("适配器 %s 声明了 capture.catalogContainer，但没声明 capture.catalog（契约 A-119：不逐卡上报时容器选择器不会生效）", a.ID)
+		}
+		return nil
+	}
+	if selector == "" {
+		return nil
+	}
+	if len([]rune(selector)) > catalogContainerMaxLen {
+		return fmt.Errorf("适配器 %s 的 capture.catalogContainer 超过 %d 字符（[14 §5.6]）",
+			a.ID, catalogContainerMaxLen)
+	}
+	if strings.ContainsAny(selector, "\r\n\x00") {
+		return fmt.Errorf("适配器 %s 的 capture.catalogContainer 含换行或空字节（[14 §5.6]）", a.ID)
 	}
 	return nil
 }

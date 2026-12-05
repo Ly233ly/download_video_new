@@ -150,7 +150,14 @@ function settle() {
     // ------------------------------- A 配置整形（纯函数）
 
     {
-        assert.deepStrictEqual(logic.pageDataHookConfig(douyin), { patterns: ["aweme/v1/web/aweme/detail"] });
+        assert.deepStrictEqual(logic.pageDataHookConfig(douyin), {
+            patterns: [
+                "aweme/v1/web/aweme/detail",
+                "aweme/v1/web/tab/feed",
+                "aweme/v1/web/aweme/post",
+                "aweme/v1/web/general/search/single"
+            ]
+        });
         assert.strictEqual(logic.pageDataHookConfig(null), null, "没有适配器时返回 null");
         assert.strictEqual(logic.pageDataHookConfig({ id: "no-hooks" }), null, "没有 pageData 时返回 null");
         assert.strictEqual(logic.pageDataHookConfig({ pageData: { hooks: [] } }), null, "hooks 为空时返回 null");

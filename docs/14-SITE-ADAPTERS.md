@@ -173,6 +173,9 @@ adapters/
 | `capture.primarySelection` | — | 见 §5.1 |
 | `capture.allowDirectStream` / `requireBlobSource` | — | **放宽或收紧通用约束的唯一入口** |
 | `capture.allowUnboundStream` | — | 布尔，缺省 `false`。`true` 表示本站的媒体地址**只出现在网络请求里**：允许把无法归属到页面播放器的裸媒体请求按候选提交（依据与边界见 §5.6） |
+| `capture.ignoreUnboundStream` | — | 布尔，缺省 `false`。与 `allowUnboundStream` 相反：本站的裸媒体请求**一律不进候选**（抖音精选的同标签页 CDN 分片/音轨会淹没页面解析候选）。声明它必须同时声明 `allowUnboundStream: true`（A-119） |
+| `capture.catalog` | — | 布尔，缺省 `false`。`true` 表示本页是**信息流列表**：每张卡片容器里的播放器都是独立内容，扩展不按 `primarySelection` 只取主播放器，而是逐卡上报，滚动/切换视频可持续新增候选（§5.6） |
+| `capture.catalogContainer` | — | 配合 `catalog`：卡片容器选择器（如 `[data-e2e="feed-item"]`）。声明了 `catalogContainer` 却没声明 `catalog` 直接报错（A-119）；不声明表示不限容器 |
 | `title.template` / `title.fallback` | — | `{nickname}` / `{description}` / `{id}` 模板；渲染为空时落到 `fallback` |
 | `metadata.{nickname,description,cover}.selectors` | — | 取值选择器，按声明顺序取**第一个非空**结果；收集范围先是候选容器、取不到再退到整篇文档（与 `identity.domSignals` 同口径，§5.4） |
 | `metadata.*.attribute` | — | 取值属性，缺省 `text`（`textContent`）；`cover` 另支持 `src` / `href` / `content` / `data-src`，取到后按页面地址绝对化 |
@@ -356,6 +359,21 @@ q 码来自流文件名（`<avid>_<stream>-<qn>.m4s`）：`302xx` 是音频档�
 
 **依据（2026-10-16 实测）**：B 站播放页 `https://www.bilibili.com/video/BV1n6Hr6kEU4/` 的页面 HTML 共 **149,396 字符**，其中 `__playinfo__` 只出现 **2 次且都是引用**——`if (window.__playinfo__) {` 与 `playUrl: window.__playinfo__`，**没有任何 JSON 赋值**：该全局变量已改由播放器 JS 在运行时填充，首屏不再内联。而 `adapters/bilibili/adapter.json` 的 `pageData.streams` 三条**全部**指向 `__playinfo__.data.dash.*` 与 `durl[]`（§10.1 的核对记的是 2026-10-08 的页面形态），于是页面内联数据通道永远产出 0 候选；网络层确实抓到了 `.m4s`，却又因 `unboundPageMedia` 被归入技术资源隐藏——界面上只显示「已捕获 0 个内容 · 已隐藏 1 个技术资源」。用户实测该改动后 B 站**已能抓到内容**。
 
+**信息流列表（`capture.catalog` / `catalogContainer`，2026-12-05 增补）**：抖音精选页（`/jingxuan`）是滚动列表，每张 `[data-e2e="feed-item"]` 卡片各有一个播放器。扩展原先按 `primarySelection: "current-player"` 每轮只上报一个播放器，用户切换/滚动后新视频永远进不来（"只能抓一次、只有一个"）。现在的分工：
+
+| 端 | 落点 | 要点 |
+| --- | --- | --- |
+| 桌面端（Go） | `Capture` 的 `Catalog bool` / `CatalogContainer string` 与 `validateCatalog` | 只声明 `catalogContainer` 而不声明 `catalog` 直接报错（A-119）；容器选择器 ≤200 字符、不含换行/空字节 |
+| 扩展端（逻辑层） | `extension/js/eagle-bridge-candidate-logic.js` 的 `adapterCatalog` / `adapterCatalogContainer` | 纯函数，供 `planAdapterDiscovery` 与采集侧共用 |
+| 扩展端（采集） | `extension/js/content-script.js` 的 `discoverPageResolvers` | `catalog` 为真时**只收卡片容器内的播放器**，并绕过 `primaryIndex` 过滤，逐卡生成候选；MutationObserver 已监听 DOM 变化，滚动加载的新卡片会被下一轮扫描收进来 |
+| 扩展端（背景侧） | `background.js` 的 `siteIgnoresUnboundStream(pageUrl)` | 与 `catalog` 配套：同标签页的 CDN 分片/音轨不再作为裸流候选上报，避免"14 条分片挤一张卡" |
+
+`catalog` 只影响"报哪些候选"，**不改变下载方式**：每个候选仍走页面地址（`identity.canonical`）交给解析器。界面侧这些候选带 `catalogItem: true`（`mediaMetaInfoFields` 白名单透传），`partitionGroups` 因此**不会**把它们当成"同标签已有真实媒体 → 页面占位可折"的冗余项藏起来（2026-12-05 实测：不加这个标记时弹窗只剩 1–2 张卡）。当前声明者：`adapters/douyin/adapter.json`（`catalog: true` + `catalogContainer: "[data-e2e=\"feed-item\"]"` + `ignoreUnboundStream: true`）。离线断言在 `tests/js/test_adapter_runtime.js` 的 H 段（catalog 三个播放器全报、`adapterCatalog` 真假、容器取值、详情页回退）与 `tests/js/test_popup_logic.js` 的 catalog 分组用例。
+
+**详情页回退（2026-12-05 实测补丁）**：`catalog` 是**页面形态**而不是站点属性。抖音的 `/video/<id>` 详情页没有卡片容器，如果照搬"只收容器内播放器"，正在看的那个视频会整条消失（用户实测："我正在看的这个视频没显示出来"）。采集侧的规则是：先在 `catalogContainer` 里找播放器，**一个都没找到就回退普通模式**（`catalogEffective = false`，传进 `planAdapterDiscovery` 的 `catalog` 字段覆盖声明），于是详情页按 `primarySelection: "current-player"` 上报当前播放器。配套：`background.js` 的 `applyTabLocationChange` 只在 **pathname 变化**（列表 ↔ 详情）时清空该标签页候选；同一列表里切 `?modal_id=` 只换 query，候选继续累积。
+
+**候选发送时机（2026-12-05 增补）**：`catalog` 逐卡上报必须区分"卡片已就绪"与"卡片还在渲染"——**未就绪的卡片不入列**：既没有取到封面、标题也仍等于 `document.title` 时，采集侧不发送、也不写去重表（`_pageResolverSent`），避免占位候选先占住 URL/`groupKey`。已入列的卡片随后补到封面时，允许一次 `update: true` 补发（同一 `groupKey`/页面地址），背景侧 `addMedia` 把它**合并**进已有候选、再推 `popupAddData` 刷新界面——这是合并语义而不是重复上报，弹窗里不得因此出现第二张卡；补发成功后不再重复发送。注意"拿到一张地址"不等于"拿到封面"：空封面经 URL 解析可能退化成页面地址（`absoluteImageUrl` 的坑见 [17 §3.8 K27](17-VERIFICATION.md)），这类值不应当作已就绪。
+
 **不要往"放宽直链"的方向解决**：本轮曾试过把 generic 的 `capture.allowDirectStream` / `requireBlobSource` 翻成放宽直链，**已回滚**。两条测试钉住了现状：`tests/js/test_adapter_douyin.js` 第 **178** 行断言"通用路径必须没有直连源"，`tests/js/test_adapter_runtime.js` 第 **41** 行断言"生成物里应有一份 `requireId` 不为真、只认 blob 源的兜底声明"。generic 现在是 `allowDirectStream: false` + `requireBlobSource: true`；bilibili 是 `allowDirectStream: false` + `requireBlobSource: false` + `allowUnboundStream: true`——三个字段各管一件事。**验证**：把真实播放页存成 `fixtures/`，按 §8 写离线测试——B 站侧见 `tests/js/test_adapter_bilibili.js`（DASH 流目录 → 候选的逐条断言、`durl` 兜底走同一声明）。
 
 ## 6. 代码适配器（L2）
@@ -486,6 +504,8 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 按 **契约 A-101**（能用 L1 表达的**禁止**写 L2）与 `T-ADP-01`（判据即「无越层声明（能用 L1 却写 L2）」），抖音所需的一切——`match.hosts`、`identity.urlRules`、`domSignals`、`canonical`、`requireId`、`capture.containers`、`primarySelection`、`allowDirectStream`/`requireBlobSource`、`title.template`/`fallback`——**都已在 `adapter.json` 中声明完毕，没有一项需要代码**。「谁在播、谁可见、谁已就绪」这类判断属于**通用发现代码**，由 `primarySelection` 的取值驱动，与站点无关；旧实现之所以写死 `videoIndex === douyinPrimaryIndex`，是因为旧版把站点判断放进了公共脚本，而新架构下这类分支按 **A-102** 只能待在适配器目录里——它已被声明覆盖，代码形态不再需要。
 
 **迁移状态：已移植并真机验证（2026-12-01/02）。** 旧实现已按新架构核对：候选发现走声明（`identity`/`capture`/`primarySelection`），页面解析走 `pageData.hooks`（2026-12-01 落地）与 yt-dlp（`requiresFreshCookies`），分轨默认合并 2026-12-02 修复并真机 PASS（证据见 [17 §3.7/§3.8 K10](17-VERIFICATION.md)）。M12 已执行通过（[11 §5](11-ACCEPTANCE.md)）。
+
+**信息流分页（2026-12-05 增补）**：只声明详情接口时，用户在推荐/关注流里往下滑不会产生新候选——信息流走的是分页接口，条目在 `aweme_list[]` 里（搜索在 `data[].aweme_info`）。`adapter.json` 的 `pageData.hooks` 现声明四条：详情、`aweme/v1/web/tab/feed`、`aweme/v1/web/aweme/post`、`aweme/v1/web/general/search/single`；后三条带 `itemsPath` + 条目级路径（`aweme_id` 作 `groupKeyPaths`，每条独立成组）。回归：`tests/js/test_adapter_douyin.js` 的 I 段（两条 feed 条目 → 两条视频候选、带音频的那条多一条音轨）、`tests/js/test_page_hook.js` 的 A 段（四条匹配串都下发给页面 hook）、`internal/adapter` 的 `TestLoad_RealAdapters`（hooks=4、feed 的 `itemsPath` 与 `groupKeyPaths` 已校验）。
 
 ### 10.1 阶段 3 后续落地的适配器（2026-10-08 起）
 

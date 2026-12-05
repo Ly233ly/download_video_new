@@ -97,7 +97,17 @@ export interface PlanView {
   canOpen: boolean;
   /** 补导 Eagle（B-211：Eagle 不可用时为 false）。阶段 4 用。 */
   canImport: boolean;
+  /**
+   * Eagle 导入任务状态（A2，2026-12-05）：空/缺失表示没有导入记录；
+   * 其余取 `jobs` 表状态（queued/waiting/running/imported/failed/skipped）。
+   */
+  eagleImport?: EagleImportStatus;
+  /** 导入失败的短原因（可直接展示）。 */
+  eagleImportError?: string;
 }
+
+/** Eagle 导入状态（Go 侧 `store.Job` 的状态白名单）。 */
+export type EagleImportStatus = 'queued' | 'waiting' | 'running' | 'imported' | 'failed' | 'skipped';
 
 /**
  * 分页信封（[04 §3.2] 的 `Paged<T>`）。
@@ -174,6 +184,8 @@ interface UiBinding {
   PlanRetry(id: string): Promise<unknown>;
   PlanRemove(id: string): Promise<void>;
   PlanOpenOutput(id: string): Promise<void>;
+  /** A4：把一条已完成计划补导进 Eagle。 */
+  PlanImportEagle(id: string): Promise<void>;
   SettingsGet(): Promise<unknown>;
   SettingsUpdate(patch: SettingsPatch): Promise<unknown>;
   CacheStatus(): Promise<unknown>;
@@ -378,14 +390,32 @@ export async function planRemove(id: string): Promise<Result<void>> {
 /**
  * 打开计划的输出所在目录（B-309 要求的入口）。
  *
- * ⚠ **后端尚未落地该方法**：[04 §3.2] 的 `PlanOpenOutput` 已在方法清单里，但
- * `internal/ui/plans.go` 目前只到 `PlanRemove`。落地之前点击会得到
- * "桌面端未提供打开所在文件夹接口"——界面如实显示，不假装成功。
+ * 后端已落地：`internal/ui/plans.go` 的 `PlanOpenOutput` → `Service.PlanOpen`，
+ * 归属校验与错误码与 HTTP `/api/plan/open` 共用同一实现。
  */
 export async function planOpenOutput(id: string): Promise<Result<void>> {
   const call = method('PlanOpenOutput');
   if (!call) {
     return notConnected('打开所在文件夹');
+  }
+  try {
+    await call(id);
+    return { ok: true, value: undefined };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/**
+ * 把已完成计划补导进 Eagle（A4）。
+ *
+ * 失败原因直接来自后端（Eagle 未连接 / 文件已不在原位置 / 已导入过），
+ * 界面原样展示，不猜测。
+ */
+export async function planImportEagle(id: string): Promise<Result<void>> {
+  const call = method('PlanImportEagle');
+  if (!call) {
+    return notConnected('补导到 Eagle');
   }
   try {
     await call(id);
@@ -409,10 +439,13 @@ export type ProxyMode = 'auto' | 'direct' | 'manual';
 export type CacheClearMode = 'manual' | 'auto';
 
 /**
- * 设置视图（[04 §3.3.5]）。**12 个键全部存在**，不是 `omitempty`。
+ * 设置视图（[04 §3.3.5]）。**13 个键全部存在**，不是 `omitempty`。
  *
  * 桌面设置页只呈现其中一部分（见 `SettingsPage`）；`browserDownloadMode` /
  * `extensionOrigin` 的写入方是扩展弹窗（B-220），桌面端只读、不回写。
+ *
+ * `autostart` 不在 `settings` 表里：它是**系统状态**（HKCU 的 Run 键），
+ * 后端每次读设置都现场查询，见 [09 §3.5] 与 `platform.Autostart`。
  */
 export interface SettingsView {
   theme: Theme;
@@ -427,13 +460,15 @@ export interface SettingsView {
   browserDownloadMode: boolean;
   extensionOrigin: string;
   lastUpdateCheck: number;
+  autostart: boolean;
 }
 
 /**
  * 设置补丁（[04 §3.3.5]）：只含要改的键。**未知键与非法取值由后端拒绝**。
  *
- * 这里刻意只声明桌面端允许提交的 9 个键：`browserDownloadMode` / `extensionOrigin` /
+ * 这里刻意只声明桌面端允许提交的键：`browserDownloadMode` / `extensionOrigin` /
  * `lastUpdateCheck` 不在其中（B-220 的写入方只有扩展弹窗），类型层面就挡住。
+ * `autostart` 虽然可写，但写的是系统启动项而不是 `settings` 表。
  */
 export interface SettingsPatch {
   theme?: Theme;
@@ -445,6 +480,7 @@ export interface SettingsPatch {
   progressThrottleMs?: number;
   uploadSessionLimit?: number;
   outputDir?: string;
+  autostart?: boolean;
 }
 
 /**
@@ -506,7 +542,8 @@ function parseSettings(value: unknown): Result<SettingsView> {
     isProxyMode(view.proxyMode) &&
     typeof view.proxyUrl === 'string' &&
     typeof view.cacheRetentionDays === 'number' &&
-    typeof view.lastUpdateCheck === 'number';
+    typeof view.lastUpdateCheck === 'number' &&
+    typeof view.autostart === 'boolean';
   if (!usable) {
     return { ok: false, message: '桌面端返回了无法识别的设置' };
   }
