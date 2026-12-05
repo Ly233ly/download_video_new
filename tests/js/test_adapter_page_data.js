@@ -176,6 +176,296 @@ const FIXTURE_DECLARATION = {
     assert.strictEqual(filtered.usable, true);
 }
 
+// --------------------------- B2 页面 API 二次请求声明（`pageData.request`）
+
+const FIXTURE_API_DECLARATION = {
+    id: "fixture-api",
+    pageData: {
+        jsonScripts: ["__NEXT_DATA__"],
+        titlePaths: ["__NEXT_DATA__.props.pageProps.detail.title"],
+        coverPaths: ["__NEXT_DATA__.props.pageProps.detail.cover"],
+        groupKeyPaths: ["__NEXT_DATA__.props.pageProps.detail.id"],
+        durationPaths: ["__NEXT_DATA__.props.pageProps.detail.duration"],
+        request: {
+            url: "https://api.example.invalid/v2/media/{vid}?appKey={appKey}&extend=userInfo",
+            params: {
+                vid: "__NEXT_DATA__.props.pageProps.detail.video.vid",
+                appKey: "__NEXT_DATA__.props.pageProps.detail.video.appKey"
+            },
+            headers: { accept: "application/json" },
+            mediaHeaders: { referer: "{pageOrigin}/" },
+            titlePaths: ["data.title"],
+            coverPaths: ["data.cover"],
+            groupKeyPaths: ["data.mid"],
+            durationPaths: ["data.duration"],
+            streams: [
+                {
+                    role: "video",
+                    path: "data.resource.progressive[]",
+                    urlPaths: ["url"],
+                    idPath: "quality",
+                    sizePath: "filesize",
+                    qualityMap: { "720p": "720P", "360p": "360P" },
+                    ext: "mp4"
+                }
+            ]
+        }
+    }
+};
+
+const PAGE_DATA_NEXT = {
+    __NEXT_DATA__: {
+        props: {
+            pageProps: {
+                detail: {
+                    id: 13867644,
+                    title: "页面标题",
+                    cover: "https://cover.example.invalid/c.jpg",
+                    duration: 331,
+                    video: { vid: "O5vZQVaavqR4DEMW", appKey: "61a2f329348b3bf77" }
+                }
+            }
+        }
+    }
+};
+
+{
+    const declaration = logic.pageDataDeclaration(FIXTURE_API_DECLARATION);
+    assert.strictEqual(declaration.usable, true);
+    assert.deepStrictEqual(declaration.jsonScripts, ["__NEXT_DATA__"], "jsonScripts 按声明保序");
+    assert.strictEqual(declaration.request.usable, true);
+    assert.deepStrictEqual(declaration.request.params, {
+        vid: "__NEXT_DATA__.props.pageProps.detail.video.vid",
+        appKey: "__NEXT_DATA__.props.pageProps.detail.video.appKey"
+    });
+    assert.deepStrictEqual(declaration.request.mediaHeaders, { referer: "{pageOrigin}/" });
+
+    // 取数入口三选一：只有 jsonScripts + request 也算可用。
+    assert.strictEqual(
+        logic.pageDataDeclaration({ pageData: { jsonScripts: ["__NEXT_DATA__"], request: FIXTURE_API_DECLARATION.pageData.request } }).usable,
+        true
+    );
+    // 没有取数入口 → 不可用；没有流目录也没有 request → 不可用。
+    assert.strictEqual(
+        logic.pageDataDeclaration({ pageData: { request: FIXTURE_API_DECLARATION.pageData.request } }).usable,
+        false
+    );
+    assert.strictEqual(
+        logic.pageDataDeclaration({ pageData: { jsonScripts: ["__NEXT_DATA__"], request: { ...FIXTURE_API_DECLARATION.pageData.request, streams: [] } } }).usable,
+        false
+    );
+
+    // 请求地址必须是 http(s)：别把 `javascript:` / 相对地址当接口。
+    for (const url of ["", "ftp://api.example.invalid/x", "/relative/path", "javascript:alert(1)"]) {
+        const broken = logic.pageDataDeclaration({
+            pageData: { jsonScripts: ["__NEXT_DATA__"], request: { ...FIXTURE_API_DECLARATION.pageData.request, url } }
+        });
+        assert.strictEqual(broken.request === null || broken.request.usable === false, true, `非法接口地址 ${url} 应被拒绝`);
+        assert.strictEqual(broken.usable, false);
+    }
+
+    // URL 占位符必须有来源（内建页面变量或 params），否则这段声明没意义。
+    const unknownPlaceholder = logic.pageDataDeclaration({
+        pageData: {
+            jsonScripts: ["__NEXT_DATA__"],
+            request: { ...FIXTURE_API_DECLARATION.pageData.request, url: "https://api.example.invalid/{token}" }
+        }
+    });
+    assert.strictEqual(unknownPlaceholder.request.usable, false, "无来源占位符 → request 不可用");
+    assert.strictEqual(unknownPlaceholder.usable, false);
+
+    // 参数名 / 参数路径非法（标量路径不允许 `[]`）→ 丢掉该参数；占位因此失去来源即不可用。
+    const badParams = logic.pageDataDeclaration({
+        pageData: {
+            jsonScripts: ["__NEXT_DATA__"],
+            request: {
+                ...FIXTURE_API_DECLARATION.pageData.request,
+                params: { vid: "__NEXT_DATA__.props.pageProps.detail.video.vid[]", "bad name": "a.b", appKey: "a.b" }
+            }
+        }
+    });
+    assert.strictEqual(badParams.request.params.vid, undefined, "路径带 [] 的参数被剔除");
+    assert.strictEqual(badParams.request.params["bad name"], undefined, "非法参数名被剔除");
+    assert.strictEqual(badParams.request.usable, false);
+
+    // 请求头：名字归一化、禁换行、禁 forbidden；媒体头只放行下载器认得的白名单。
+    const headerShaping = logic.pageDataDeclaration({
+        pageData: {
+            jsonScripts: ["__NEXT_DATA__"],
+            request: {
+                ...FIXTURE_API_DECLARATION.pageData.request,
+                headers: { Accept: "application/json", "X-Bad Name": "a", host: "evil.invalid", "x-multiline": "a\r\nb" },
+                mediaHeaders: { referer: "{pageOrigin}/", "user-agent": "ua", accept: "text/html" }
+            }
+        }
+    });
+    assert.deepStrictEqual(headerShaping.request.headers, { accept: "application/json" });
+    assert.deepStrictEqual(headerShaping.request.mediaHeaders, { referer: "{pageOrigin}/", "user-agent": "ua" });
+
+    // 声明里没有 request 时，`pageDataApiRequest` 静默返回 null（A-122）。
+    assert.strictEqual(logic.pageDataApiRequest(FIXTURE_DECLARATION, PAGE_DATA_NEXT, {}), null);
+    assert.strictEqual(logic.pageDataApiRequest(null, PAGE_DATA_NEXT, {}), null);
+}
+
+{
+    // 接口地址渲染：页面数据 → 模板占位（URL 参数按需编码）+ 请求头。
+    const request = logic.pageDataApiRequest(FIXTURE_API_DECLARATION, PAGE_DATA_NEXT, {
+        pageUrl: "https://www.example.invalid/a13867644"
+    });
+    assert.deepStrictEqual(request, {
+        url: "https://api.example.invalid/v2/media/O5vZQVaavqR4DEMW?appKey=61a2f329348b3bf77&extend=userInfo",
+        headers: { accept: "application/json" }
+    });
+
+    // 参数里的特殊字符要 URL 编码（页面数据不能直接拼进查询串）。
+    const encoded = logic.pageDataApiRequest(FIXTURE_API_DECLARATION, {
+        __NEXT_DATA__: {
+            props: {
+                pageProps: {
+                    detail: {
+                        id: 1,
+                        video: { vid: "a b#c", appKey: "k&v" }
+                    }
+                }
+            }
+        }
+    }, { pageUrl: "https://www.example.invalid/a1" });
+    assert.strictEqual(encoded.url, "https://api.example.invalid/v2/media/a%20b%23c?appKey=k%26v&extend=userInfo");
+
+    // 内建页面变量可用于请求头模板（跨域媒体下载的 Referer 指回站点主页）。
+    // `mediaHeaders` 只放行下载器认得的头（其余在声明整形阶段就丢了）。
+    const builtinRequest = logic.pageDataDeclaration(FIXTURE_API_DECLARATION).request;
+    assert.deepStrictEqual(
+        logic.pageDataApiMediaHeaders(builtinRequest, "https://www.example.invalid/a1"),
+        { referer: "https://www.example.invalid/" }
+    );
+    assert.deepStrictEqual(
+        logic.pageDataApiMediaHeaders(undefined, "https://www.example.invalid/a1"),
+        {},
+        "没声明就没有媒体头"
+    );
+
+    // 页面数据缺参数 → 整条请求放弃（不猜一个接口地址出来）。
+    assert.strictEqual(logic.pageDataApiRequest(FIXTURE_API_DECLARATION, { __NEXT_DATA__: { props: { pageProps: { detail: { video: { appKey: "k" } } } } } }, {
+        pageUrl: "https://www.example.invalid/a1"
+    }), null);
+    // 页面地址不是 http(s)（扩展内部页 / about:blank）→ 放弃。
+    assert.strictEqual(logic.pageDataApiRequest(FIXTURE_API_DECLARATION, PAGE_DATA_NEXT, { pageUrl: "about:blank" }), null);
+    assert.strictEqual(logic.pageDataApiRequest(FIXTURE_API_DECLARATION, PAGE_DATA_NEXT, {}), null);
+}
+
+// ------------------------------- B3 API 响应 → 候选（按画质去重，不按签名）
+
+const MOD_API_FIXTURE = {
+    status: 0,
+    message: "OK",
+    data: {
+        mid: "O5vZQVaavqR4DEMW",
+        title: "接口标题",
+        cover: "https://cover.example.invalid/api.jpg",
+        duration: 331,
+        resource: {
+            progressive: [
+                { quality: "4k", filesize: 103639553, url: "" },
+                { quality: "1080p", filesize: 43928309, url: "" },
+                { quality: "720p", filesize: 23305581, url: "https://us-xpc5-l2.xpccdn.com/asset/720.m4s?e=1&s=aaa" },
+                { quality: "360p", filesize: 6917696, url: "https://us-xpc5-l2.xpccdn.com/asset/360.mp4?e=1&s=bbb" }
+            ]
+        }
+    }
+};
+
+{
+    const candidates = logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, MOD_API_FIXTURE, {
+        pageUrl: "https://www.example.invalid/a13867644"
+    });
+    assert.strictEqual(candidates.length, 2, "只取 url 非空的档位（匿名拿不到 1080p/4K）");
+    const [first, second] = candidates;
+    assert.deepStrictEqual(
+        [first.role, first.url, first.label, first.extraExt, first.streamId, first.groupKey, first.title, first.thumbnailUrl],
+        [
+            "video",
+            "https://us-xpc5-l2.xpccdn.com/asset/720.m4s?e=1&s=aaa",
+            "720P",
+            "mp4",
+            "O5vZQVaavqR4DEMW:video:720p",
+            "O5vZQVaavqR4DEMW",
+            "接口标题",
+            "https://cover.example.invalid/api.jpg"
+        ]
+    );
+    assert.strictEqual(first.size, 23305581, "文件大小来自声明 sizePath");
+    assert.strictEqual(first.duration, 331, "时长来自响应 durationPaths");
+    assert.strictEqual(first.qualitySource, "page_api");
+    assert.deepStrictEqual(first.requestHeaders, { referer: "https://www.example.invalid/" }, "媒体头用声明渲染（主页 Referer）");
+    assert.strictEqual(first.dedupeKey, "page_api:O5vZQVaavqR4DEMW:video:720p");
+    assert.strictEqual(second.label, "360P");
+    assert.strictEqual(second.streamId, "O5vZQVaavqR4DEMW:video:360p");
+    assert.strictEqual(second.size, 6917696);
+
+    // 签名地址每次调用都会变，但 streamId / dedupeKey 必须稳定 —— 这是"按画质去重"的前提。
+    const resigned = JSON.parse(JSON.stringify(MOD_API_FIXTURE));
+    resigned.data.resource.progressive[2].url = "https://us-xpc5-l2.xpccdn.com/asset/720.m4s?e=2&s=ccc";
+    resigned.data.resource.progressive[3].url = "https://us-xpc5-l2.xpccdn.com/asset/360.mp4?e=2&s=ddd";
+    const resignedCandidates = logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, resigned, {
+        pageUrl: "https://www.example.invalid/a13867644"
+    });
+    assert.deepStrictEqual(
+        resignedCandidates.map(item => [item.streamId, item.dedupeKey]),
+        candidates.map(item => [item.streamId, item.dedupeKey]),
+        "换签名后同档位的 streamId/dedupeKey 不变"
+    );
+    assert.notStrictEqual(resignedCandidates[0].url, candidates[0].url, "地址确实换了（所以不能按地址去重）");
+
+    // 同一画质出现多次 → 只保留第一条。
+    const duplicated = JSON.parse(JSON.stringify(MOD_API_FIXTURE));
+    duplicated.data.resource.progressive.push({ quality: "720p", filesize: 1, url: "https://us-xpc5-l2.xpccdn.com/asset/720-alt.mp4" });
+    assert.strictEqual(
+        logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, duplicated, {}).filter(item => item.label === "720P").length,
+        1
+    );
+
+    // 上下文回落：响应没有标题/封面/分组键时用页面侧信息。
+    const fallback = logic.pageDataApiCandidates({
+        pageData: {
+            ...FIXTURE_API_DECLARATION.pageData,
+            request: { ...FIXTURE_API_DECLARATION.pageData.request, titlePaths: [], coverPaths: [], groupKeyPaths: [], durationPaths: [] }
+        }
+    }, { data: { resource: MOD_API_FIXTURE.data.resource } }, {
+        pageUrl: "https://www.example.invalid/a1",
+        title: "页面标题",
+        cover: "https://cover.example.invalid/page.jpg",
+        groupKey: "ctx-key",
+        duration: 99
+    });
+    assert.strictEqual(fallback.length, 2);
+    assert.strictEqual(fallback[0].title, "页面标题");
+    assert.strictEqual(fallback[0].thumbnailUrl, "https://cover.example.invalid/page.jpg");
+    assert.strictEqual(fallback[0].groupKey, "ctx-key");
+    assert.strictEqual(fallback[0].streamId.startsWith("ctx-key:video:"), true);
+    assert.strictEqual(fallback[0].duration, 99);
+
+    // 上限 40 条。
+    const many = {
+        data: {
+            mid: "g",
+            resource: {
+                progressive: Array.from({ length: 45 }, (_, index) => ({
+                    quality: `q${index}`, filesize: 1, url: `https://cdn.example.invalid/${index}.mp4`
+                }))
+            }
+        }
+    };
+    assert.strictEqual(logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, many, {}).length, 40);
+
+    // A-122：声明不可用 / 响应不是对象 → 空数组，且不抛异常。
+    assert.deepStrictEqual(logic.pageDataApiCandidates(FIXTURE_DECLARATION, MOD_API_FIXTURE, {}), []);
+    assert.deepStrictEqual(logic.pageDataApiCandidates(null, MOD_API_FIXTURE, {}), []);
+    assert.deepStrictEqual(logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, null, {}), []);
+    assert.deepStrictEqual(logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, "not-an-object", {}), []);
+    assert.deepStrictEqual(logic.pageDataApiCandidates(FIXTURE_API_DECLARATION, {}, {}), []);
+}
+
 // ------------------------------------------------------ C 流目录 → 候选
 
 const PAGE_DATA = {
@@ -412,8 +702,11 @@ const PAGE_DATA = {
         "抖音视频 7412345678901234567"
     );
 
-    // 抖音没有 pageData 声明 → 页面内联数据通道静默降级（A-122）。
-    assert.strictEqual(logic.pageDataDeclaration(douyin), null);
+    // 抖音的 pageData 只声明了页面 hook 通道（`hooks`，见 test_page_hook.js）：
+    // 内联数据通道（globals / scriptMarkers / jsonScripts）没有来源，仍按 A-122 降级。
+    const douyinPageData = logic.pageDataDeclaration(douyin);
+    assert.ok(douyinPageData, "抖音必须有 pageData 声明（页面 hook 通道）");
+    assert.strictEqual(douyinPageData.usable, false, "只有 hooks 时内联数据通道不可用");
     assert.deepStrictEqual(logic.pageDataStreamCandidates(douyin, PAGE_DATA, {}), []);
 
     // 生成物必须原样带上 `metadata` / `pageData`（build/gen-site-adapters.ps1 的透传白名单）。
@@ -468,10 +761,252 @@ const PAGE_DATA = {
     // 内容脚本一侧：只有拿到 {ok:true,data} 才上报，且按地址去重。
     const content = sourceOf(path.join("extension", "js", "content-script.js"));
     const report = bodyOf(content, "function reportDeclaredPageData(");
-    for (const required of ["collectPageData", "pageDataDeclaration", "pageDataStreamCandidates", "addMedia", "qualitySource: \"page_data\""]) {
+    for (const required of ["collectPageData", "pageDataDeclaration", "pageDataStreamCandidates", "addMedia", "qualitySource: \"page_data\"", "jsonScripts", "postDeclaredPageApi"]) {
         assert.strictEqual(report.includes(required), true, `上报函数应保留 ${required}`);
     }
     assert.strictEqual(report.includes("!declaration.usable"), true, "声明不可用时直接返回（A-122）");
+
+    // ------------------------------------------------- 二次请求（`pageData.request`）
+    // 采集侧：`jsonScripts` 只按 id 取脚本元素文本（Next.js 的 __NEXT_DATA__）。
+    assert.strictEqual(body.includes("jsonScripts"), true, "只读采集应支持 jsonScripts");
+    assert.strictEqual(body.includes("getElementById"), true, "jsonScripts 按 id 取脚本元素");
+    assert.strictEqual(body.includes("SCRIPT"), true, "jsonScripts 只认 script 元素");
+    assert.strictEqual(collector.includes("jsonScripts"), true, "采集入口应转交 jsonScripts");
+
+    // 发请求的是 background（扩展上下文，不受页面 CORS 限制）：只读 GET、有超时、
+    // 不带 cookie、响应和头都有上限，失败一律 {ok:false} 静默降级。
+    const apiCollector = bodyOf(background, "function collectDeclaredPageApi(");
+    for (const required of ["fetch(", "AbortController", "PAGE_API_TIMEOUT_MS", "credentials: \"omit\"", "PAGE_API_BYTE_LIMIT", "invalid_json", "PAGE_API_FORBIDDEN_HEADERS"]) {
+        assert.strictEqual(apiCollector.includes(required), true, `二次请求应保留 ${required}`);
+    }
+    assert.strictEqual(apiCollector.includes("eval("), false);
+    assert.strictEqual(apiCollector.includes("POST"), false, "页面 API 通道只发只读 GET");
+    assert.strictEqual(/if \(Message\.Message == "collectPageApiData"\)/.test(background), true, "message 路由应有 collectPageApiData");
+    assert.strictEqual(/const PAGE_DATA_JSON_SCRIPT_LIMIT = 8;/.test(background), true);
+    assert.strictEqual(/const PAGE_API_BYTE_LIMIT = 1 << 20;/.test(background), true);
+    assert.strictEqual(/const PAGE_API_TIMEOUT_MS = 8000;/.test(background), true);
+
+    // 内容脚本：请求由声明渲染（`pageDataApiRequest`），响应由声明解析
+    // （`pageDataApiCandidates`）；按稳定 dedupeKey 去重，且**不能**给这类候选
+    // 打 `resolver: "page"`（UI 的页面解析占位过滤会把它隐藏）。
+    const apiReport = bodyOf(content, "function postDeclaredPageApi(");
+    for (const required of ["collectPageApiData", "pageDataApiRequest", "pageDataApiCandidates", "qualitySource: \"page_api\"", "dedupeKey", "_pageApiAttemptCap", "estimatedSize"]) {
+        assert.strictEqual(apiReport.includes(required), true, `二次请求上报函数应保留 ${required}`);
+    }
+    assert.strictEqual(apiReport.includes("resolver:"), false, "page_api 候选不得带 resolver（会被 UI 当占位隐藏）");
+    assert.strictEqual(apiReport.includes("!declaration.request.usable"), true, "没有 request 声明时直接返回（A-122）");
+}
+
+// ------------------------- H itemsPath / dashPath（2026-12-04 增补，[14 §5.5]）
+//
+// `itemsPath`：一次响应里装多条媒体（流式 feed）时先拆元素数组，再对每个元素
+// 相对解析标题/封面/组键/时长与 `streams[].path`；每个元素产出自己的 groupKey。
+// `dashPath`：页面数据里只有一段 DASH MPD **字符串**时，按 role 拆出视频/音频
+// Representation；与 `path` 同时声明时 dash 优先、失败/零候选回退 path。
+
+// 刻意写成各种"不规范"的 XML：属性乱序、单引号、自闭合、Representation 内多个
+// BaseURL、相对地址、`&amp;` 实体、只有 AdaptationSet 有 contentType。
+const DASH_MANIFEST_FIXTURE = [
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+    "<MPD><Period>",
+    "<AdaptationSet contentType=\"video\">",
+    "<Representation height=\"720\" FBQualityLabel=\"720p\" mimeType=\"video/mp4\" width=\"720\" bandwidth=\"111\">",
+    "<BaseURL>https://cdn.example.invalid/v/720.mp4?q=1&amp;x=2</BaseURL>",
+    "</Representation>",
+    "<Representation mimeType='video/mp4' width='1080' height='1080'><BaseURL>/root/1080.mp4</BaseURL></Representation>",
+    "<Representation mimeType=\"video/mp4\">",
+    "<BaseURL>https://cdn.example.invalid/v/first.mp4</BaseURL>",
+    "<BaseURL>https://cdn.example.invalid/v/second.mp4</BaseURL>",
+    "</Representation>",
+    "<Representation mimeType=\"video/mp4\" />",
+    "</AdaptationSet>",
+    "<AdaptationSet contentType=\"audio\">",
+    "<Representation><BaseURL>https://cdn.example.invalid/a/audio.mp4</BaseURL></Representation>",
+    "</AdaptationSet>",
+    "</Period></MPD>"
+].join("");
+
+{
+    // H1. 没有 itemsPath 的旧声明：整段响应共用一个 groupKey，行为不变。
+    const legacyPageData = {
+        globals: ["__X__"],
+        groupKeyPaths: ["gid"],
+        titlePaths: ["title"],
+        streams: [{ role: "video", path: "videos[]", urlPaths: ["url"], idPath: "id", qualityMap: { 1: "1080P" } }]
+    };
+    const legacy = logic.pageDataDeclaration({ pageData: legacyPageData });
+    assert.strictEqual(legacy.itemsPath, "", "未声明 itemsPath 时应为空串（旧行为）");
+    const legacyPayload = {
+        gid: "G1",
+        title: "标题",
+        videos: [{ id: 1, url: "https://cdn.example.invalid/a.mp4" }, { id: 2, url: "https://cdn.example.invalid/b.mp4" }]
+    };
+    const legacyCandidates = logic.pageDataStreamCandidates(legacy, legacyPayload, { pageUrl: "https://page.example.invalid/" });
+    assert.strictEqual(legacyCandidates.length, 2);
+    assert.ok(legacyCandidates.every(item => item.groupKey === "G1"), "旧行为：整段响应共用一个 groupKey");
+    assert.deepStrictEqual(legacyCandidates.map(item => item.streamId), ["G1:video:1", "G1:video:2"]);
+    assert.deepStrictEqual(legacyCandidates.map(item => item.label), ["1080P", ""], "idPath + qualityMap 照旧");
+    assert.ok(legacyCandidates.every(item => item.title === "标题"));
+    // 同一个 payload 上声明 itemsPath 但没有对应数组 → 零候选（不是回退成根对象）。
+    assert.deepStrictEqual(
+        logic.pageDataStreamCandidates(
+            logic.pageDataDeclaration({ pageData: { ...legacyPageData, itemsPath: "data.items[]" } }),
+            legacyPayload,
+            { pageUrl: "https://page.example.invalid/" }
+        ),
+        []
+    );
+
+    // H2. itemsPath：每个元素相对解析，产出自己的 groupKey。
+    const declaration = logic.pageDataDeclaration({
+        pageData: {
+            globals: ["__X__"],
+            itemsPath: "data.items[]",
+            groupKeyPaths: ["id"],
+            titlePaths: ["title"],
+            durationPaths: ["duration"],
+            streams: [{ role: "video", path: "versions[]", urlPaths: ["url"] }]
+        }
+    });
+    assert.strictEqual(declaration.itemsPath, "data.items[]");
+    const payload = {
+        data: {
+            items: [
+                { id: "A", title: "甲", duration: 10.4, versions: [{ url: "https://cdn.example.invalid/a1.mp4" }] },
+                {
+                    id: "B",
+                    title: "乙",
+                    duration: 20,
+                    versions: [
+                        { url: "https://cdn.example.invalid/b1.mp4" },
+                        { url: "https://cdn.example.invalid/b2.mp4" }
+                    ]
+                }
+            ]
+        }
+    };
+    const candidates = logic.pageDataStreamCandidates(declaration, payload, { pageUrl: "https://page.example.invalid/" });
+    assert.strictEqual(candidates.length, 3);
+    assert.deepStrictEqual(candidates.map(item => item.groupKey), ["A", "B", "B"], "groupKey 必须来自各自元素");
+    assert.deepStrictEqual(candidates.map(item => item.title), ["甲", "乙", "乙"]);
+    assert.deepStrictEqual(candidates.map(item => item.duration), [10, 20, 20], "时长按元素取整");
+    assert.deepStrictEqual(candidates.map(item => item.streamId), ["A:video:1", "B:video:1", "B:video:2"]);
+    // 同一元素在数组里重复出现（镜像响应）→ 按 streamId 幂等去重。
+    const duplicated = JSON.parse(JSON.stringify(payload));
+    duplicated.data.items.push(JSON.parse(JSON.stringify(payload.data.items[0])));
+    const deduped = logic.pageDataStreamCandidates(declaration, duplicated, { pageUrl: "https://page.example.invalid/" });
+    assert.strictEqual(deduped.length, 3, "声明 itemsPath 时按 streamId 去重，重复元素不重复入列");
+
+    // H3. dashPath：视频/音频按 role 分派；label 来自 FBQualityLabel / 高度；
+    //     相对 BaseURL 按页面地址解析；`&amp;` 反转义；多个 BaseURL 只取第一个。
+    const dashDeclaration = logic.pageDataDeclaration({
+        pageData: {
+            globals: ["__X__"],
+            titlePaths: ["title"],
+            groupKeyPaths: ["gid"],
+            streams: [
+                { role: "video", dashPath: "manifest", path: "versions[]", urlPaths: ["url"] },
+                { role: "audio", dashPath: "manifest" }
+            ]
+        }
+    });
+    const dashPayload = {
+        gid: "G",
+        title: "DASH",
+        manifest: DASH_MANIFEST_FIXTURE,
+        versions: [{ url: "https://cdn.example.invalid/fallback.mp4" }]
+    };
+    const dashCandidates = logic.pageDataStreamCandidates(dashDeclaration, dashPayload, {
+        pageUrl: "https://page.example.invalid/watch/1"
+    });
+    const videos = dashCandidates.filter(item => item.role === "video");
+    const audios = dashCandidates.filter(item => item.role === "audio");
+    assert.strictEqual(videos.length, 3, "只收 video/* 的 Representation（自闭合无 BaseURL 的跳过）");
+    assert.deepStrictEqual(videos.map(item => item.label), ["720p", "1080p", ""]);
+    assert.deepStrictEqual(videos.map(item => item.url), [
+        "https://cdn.example.invalid/v/720.mp4?q=1&x=2",
+        "https://page.example.invalid/root/1080.mp4",
+        "https://cdn.example.invalid/v/first.mp4"
+    ]);
+    assert.ok(dashCandidates.every(item => item.groupKey === "G"));
+    assert.ok(!dashCandidates.some(item => item.url.includes("fallback")), "dashPath 有候选时不使用 path 兜底");
+    assert.strictEqual(audios.length, 1, "audio/* 的 Representation 只进 audio 流（contentType 分派）");
+    assert.strictEqual(audios[0].label, "音频", "音频没有 FBQualityLabel/height → 兜底「音频」");
+    assert.strictEqual(audios[0].url, "https://cdn.example.invalid/a/audio.mp4");
+    assert.deepStrictEqual(streamIdsOf(videos, audios), [
+        "G:video:720p", "G:video:1080p", "G:video:3", "G:audio:1"
+    ], "Representation 身份与签名地址无关（label > 高度 > 序号）");
+
+    // H4. dashPath 取不到 / 解析不出 / 零候选 → 回退 path。
+    for (const [name, broken] of [
+        ["清单缺失", undefined],
+        ["不是 MPD 字符串", "plain text"],
+        ["不是字符串", { xml: DASH_MANIFEST_FIXTURE }],
+        ["清单里没有 video Representation", "<MPD><Period><AdaptationSet contentType=\"audio\"><Representation><BaseURL>https://cdn.example.invalid/a.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>"]
+    ]) {
+        const fallbackCandidates = logic.pageDataStreamCandidates(dashDeclaration, {
+            ...dashPayload,
+            manifest: broken
+        }, { pageUrl: "https://page.example.invalid/watch/1" });
+        const fallbackVideos = fallbackCandidates.filter(item => item.role === "video");
+        assert.deepStrictEqual(fallbackVideos.map(item => item.url), ["https://cdn.example.invalid/fallback.mp4"],
+            `${name} 时应回退到 path 的地址`);
+        if (name !== "清单里没有 video Representation") {
+            assert.strictEqual(fallbackCandidates.filter(item => item.role === "audio").length, 0,
+                `${name} 时音频流没有 path 兜底，应零候选`);
+        }
+    }
+
+    // H5. hooks 也支持 itemsPath（响应是 feed 容器时逐元素成组）。
+    const hookDeclaration = {
+        pageData: {
+            hooks: [{
+                urlPattern: "api/graphql",
+                itemsPath: "data.items[]",
+                groupKeyPaths: ["pk"],
+                titlePaths: ["caption"],
+                streams: [{ role: "video", dashPath: "manifest", path: "versions[]", urlPaths: ["url"] }]
+            }]
+        }
+    };
+    const hookCandidates = logic.pageDataHookCandidates(hookDeclaration, {
+        data: {
+            items: [
+                { pk: 1, caption: "一", manifest: DASH_MANIFEST_FIXTURE },
+                { pk: 2, caption: "二", versions: [{ url: "https://cdn.example.invalid/fallback2.mp4" }] }
+            ]
+        }
+    }, { url: "https://www.instagram.invalid/api/graphql", pageUrl: "https://www.instagram.invalid/" });
+    assert.strictEqual(hookCandidates.length, 4, "第 1 个元素 3 档视频，第 2 个元素回退 1 条");
+    assert.deepStrictEqual(hookCandidates.map(item => item.groupKey), ["1", "1", "1", "2"]);
+    assert.deepStrictEqual(hookCandidates.map(item => item.title), ["一", "一", "一", "二"]);
+    assert.strictEqual(hookCandidates[3].url, "https://cdn.example.invalid/fallback2.mp4", "元素级 path 兜底");
+
+    // hooks 的旧行为（无 itemsPath）不变：整段响应共用一个 groupKey。
+    const legacyHook = {
+        pageData: {
+            hooks: [{
+                urlPattern: "detail",
+                groupKeyPaths: ["gid"],
+                streams: [{ role: "video", path: "videos[]", urlPaths: ["url"] }]
+            }]
+        }
+    };
+    const legacyHookCandidates = logic.pageDataHookCandidates(legacyHook, {
+        gid: "H1",
+        videos: [
+            { url: "https://cdn.example.invalid/x.mp4" },
+            { url: "https://cdn.example.invalid/y.mp4" }
+        ]
+    }, { url: "https://example.invalid/detail", pageUrl: "https://example.invalid/" });
+    assert.strictEqual(legacyHookCandidates.length, 2);
+    assert.ok(legacyHookCandidates.every(item => item.groupKey === "H1"));
+    assert.deepStrictEqual(legacyHookCandidates.map(item => item.streamId), ["H1:video:1", "H1:video:2"]);
+}
+
+/** H3 用：按"视频在前、音频在后"的顺序取 streamId。 */
+function streamIdsOf(videos, audios) {
+    return videos.map(item => item.streamId).concat(audios.map(item => item.streamId));
 }
 
 console.log("Adapter pageData/metadata engine OK");

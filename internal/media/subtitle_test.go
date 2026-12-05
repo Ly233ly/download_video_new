@@ -65,12 +65,6 @@ func (s *subtitleServer) count() int {
 	return s.hits
 }
 
-func (s *subtitleServer) seenPaths() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.paths...)
-}
-
 func (s *subtitleServer) header() http.Header {
 	s.mu.Lock()
 	defer s.mu.Unlock()

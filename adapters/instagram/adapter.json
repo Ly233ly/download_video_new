@@ -38,6 +38,125 @@
       "attribute": "content"
     }
   },
+  "pageData": {
+    "hooks": [
+      {
+        "urlPattern": "graphql/query",
+        "itemsPath": "data.xdt_api__v1__feed__timeline__connection.edges[].node.media",
+        "titlePaths": ["caption.text"],
+        "titleTemplate": "@{user.username} · {caption.text}",
+        "coverPaths": ["image_versions2.candidates[].url"],
+        "groupKeyPaths": ["code", "pk"],
+        "durationPaths": ["video_duration"],
+        "streams": [
+          {
+            "role": "video",
+            "dashPath": "video_dash_manifest",
+            "path": "video_versions[]",
+            "urlPaths": ["url"],
+            "ext": "mp4"
+          },
+          {
+            "role": "audio",
+            "dashPath": "video_dash_manifest",
+            "ext": "mp4"
+          }
+        ]
+      },
+      {
+        "urlPattern": "api/graphql",
+        "itemsPath": "data.xdt_api__v1__feed__timeline__connection.edges[].node.media",
+        "titlePaths": ["caption.text"],
+        "titleTemplate": "@{user.username} · {caption.text}",
+        "coverPaths": ["image_versions2.candidates[].url"],
+        "groupKeyPaths": ["code", "pk"],
+        "durationPaths": ["video_duration"],
+        "streams": [
+          {
+            "role": "video",
+            "dashPath": "video_dash_manifest",
+            "path": "video_versions[]",
+            "urlPaths": ["url"],
+            "ext": "mp4"
+          },
+          {
+            "role": "audio",
+            "dashPath": "video_dash_manifest",
+            "ext": "mp4"
+          }
+        ]
+      },
+      {
+        "urlPattern": "graphql/query",
+        "itemsPath": "data.xdt_api__v1__feed__timeline__connection.edges[].node.media.carousel_media[]",
+        "titlePaths": ["caption.text"],
+        "titleTemplate": "@{user.username} · {caption.text}",
+        "coverPaths": ["image_versions2.candidates[].url"],
+        "groupKeyPaths": ["code"],
+        "durationPaths": ["video_duration"],
+        "streams": [
+          {
+            "role": "video",
+            "dashPath": "video_dash_manifest",
+            "path": "video_versions[]",
+            "urlPaths": ["url"],
+            "ext": "mp4"
+          },
+          {
+            "role": "audio",
+            "dashPath": "video_dash_manifest",
+            "ext": "mp4"
+          }
+        ]
+      },
+      {
+        "urlPattern": "api/graphql",
+        "itemsPath": "data.xdt_api__v1__clips__home__connection_v2.edges[].node.media",
+        "titlePaths": ["caption.text"],
+        "titleTemplate": "@{user.username} · {caption.text}",
+        "coverPaths": ["image_versions2.candidates[].url"],
+        "groupKeyPaths": ["code", "pk"],
+        "durationPaths": ["video_duration"],
+        "streams": [
+          {
+            "role": "video",
+            "dashPath": "video_dash_manifest",
+            "path": "video_versions[]",
+            "urlPaths": ["url"],
+            "ext": "mp4"
+          },
+          {
+            "role": "audio",
+            "dashPath": "video_dash_manifest",
+            "ext": "mp4"
+          }
+        ]
+      },
+      {
+        "urlPattern": "api/graphql",
+        "itemsPath": "data.xdt_api__v1__clips__home__connection_v2.edges[].node.media.carousel_media[]",
+        "titlePaths": ["caption.text"],
+        "titleTemplate": "@{user.username} · {caption.text}",
+        "coverPaths": ["image_versions2.candidates[].url"],
+        "groupKeyPaths": ["code"],
+        "durationPaths": ["video_duration"],
+        "streams": [
+          {
+            "role": "video",
+            "dashPath": "video_dash_manifest",
+            "path": "video_versions[]",
+            "urlPaths": ["url"],
+            "ext": "mp4"
+          },
+          {
+            "role": "audio",
+            "dashPath": "video_dash_manifest",
+            "ext": "mp4"
+          }
+        ]
+      }
+    ]
+  },
   "resolve": {
     "engine": "yt-dlp",
     "requiresFreshCookies": true,

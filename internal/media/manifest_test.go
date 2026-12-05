@@ -32,6 +32,21 @@ const hlsMediaPlaylist = `#EXTM3U
 seg0.ts
 `
 
+// hlsMasterAlternateAudio 是一份"音频独立成 rendition"的主清单（Vimeo 的形态）：
+// 变体通过 `AUDIO="<group>"` 指向 `#EXT-X-MEDIA:TYPE=AUDIO` 的 URI，
+// 子清单里因此只有视频分片——只给 FFmpeg 一个输入会下出无声文件。
+// **DEFAULT=YES 的音频轨故意排在后面**，用来验证选轨优先默认标记而不是第一条。
+const hlsMasterAlternateAudio = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-high",NAME="Deutsch",LANGUAGE="de",DEFAULT=NO,URI="audio/de.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-high",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/en.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-low",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio/low.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,AUDIO="audio-low"
+v/360.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,AUDIO="audio-high"
+v/1080.m3u8
+`
+
 // dashManifest 是一份两档视频 + 一档音频的 DASH 清单。
 const dashManifest = `<?xml version="1.0" encoding="utf-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
@@ -172,6 +187,64 @@ func TestParseHLSManifest_SingleStream(t *testing.T) {
 	// 单流清单没有变体地址，输入就是清单自己。
 	if variants[0].Input != base {
 		t.Fatalf("输入 = %q，期望 %q", variants[0].Input, base)
+	}
+}
+
+// TestParseHLSManifest_AlternateAudio 验证"音频独立成 EXT-X-MEDIA"的解析：
+// 变体要挂上**绝对**音频地址；同组多条时 DEFAULT=YES 优先（[05 §5.3]）。
+func TestParseHLSManifest_AlternateAudio(t *testing.T) {
+	base := "https://cdn.example.com/hls/master.m3u8"
+	variants, _, err := parseHLSManifest(hlsMasterAlternateAudio, base)
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if len(variants) != 2 {
+		t.Fatalf("变体数 = %d，期望 2", len(variants))
+	}
+	// 低画质变体指向 audio-low 组；相对 URI 按主清单地址解析成绝对地址。
+	if want := "https://cdn.example.com/hls/audio/low.m3u8"; variants[0].AudioInput != want {
+		t.Fatalf("360p 音频地址 = %q，期望 %q", variants[0].AudioInput, want)
+	}
+	// 高画质变体指向 audio-high 组：德语轨在前、默认英语轨在后，
+	// 必须选 DEFAULT=YES 的英语——默认标记优先于清单顺序。
+	if want := "https://cdn.example.com/hls/audio/en.m3u8"; variants[1].AudioInput != want {
+		t.Fatalf("1080p 音频地址 = %q，期望 %q（DEFAULT=YES 应优先）", variants[1].AudioInput, want)
+	}
+}
+
+// TestParseHLSManifest_NoAlternateAudio 是回归用例：没有独立音频声明的清单
+// （单流清单、自带音频的主清单、AUDIO 组里没有 URI 的条目）AudioInput 必须为空，
+// 也就是继续走单输入 `-map 0:a:0?`。
+func TestParseHLSManifest_NoAlternateAudio(t *testing.T) {
+	const noURIMaster = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-main",NAME="English",DEFAULT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720,AUDIO="audio-main"
+v/720.m3u8
+`
+	cases := []struct {
+		name string
+		text string
+		base string
+	}{
+		{name: "单流清单", text: hlsMediaPlaylist, base: "https://cdn.example.com/hls/media.m3u8"},
+		{name: "音频混在变体里的主清单", text: hlsMaster, base: "https://cdn.example.com/hls/master.m3u8"},
+		{name: "音频条目没有 URI", text: noURIMaster, base: "https://cdn.example.com/hls/master.m3u8"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			variants, _, err := parseHLSManifest(tc.text, tc.base)
+			if err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+			for _, variant := range variants {
+				if variant.AudioInput != "" {
+					t.Fatalf("AudioInput = %q，期望为空（沿用单输入）", variant.AudioInput)
+				}
+				if !hasArg(variant.MapArgs, "0:a:0?") {
+					t.Fatalf("单输入时应映射 0:a:0?，实际 %v", variant.MapArgs)
+				}
+			}
+		})
 	}
 }
 
@@ -423,6 +496,117 @@ func TestRun_HLS_SelectsHighestAndMaps(t *testing.T) {
 	}
 	if !foundRatio {
 		t.Fatal("没有任何带 TimeRatio 的进度帧")
+	}
+}
+
+// TestRun_HLS_AlternateAudioInputs 是"下载产物无声"缺陷的端到端回归：
+// 音频独立成 EXT-X-MEDIA 时，FFmpeg 必须收到**两个** `-i`（选中的视频变体 +
+// 音频清单），并且音频映射到 1 号输入（`1:a:0?`）——不得再 map 0:a，
+// 否则子清单里没有音频可 map，产物只有视频轨。
+func TestRun_HLS_AlternateAudioInputs(t *testing.T) {
+	server := startManifestServer(t, "application/vnd.apple.mpegurl", hlsMasterAlternateAudio)
+	l := newLayout(t, "plan-hls-alt-audio")
+	runner := &scriptedRunner{body: mediaBody(64 * 1024), manifestDuration: 100}
+	d := newDownloader(t, Options{ToolRunner: runner})
+
+	req := l.request(server.URL+"/master", 0)
+	req.Kind = KindHLS
+
+	if _, err := d.Run(context.Background(), req, nil); err != nil {
+		t.Fatalf("下载失败: %v", err)
+	}
+
+	call := runner.lastFFmpeg(t)
+	// 输入 0 是选中的 1080p 变体；输入 1 是该变体 AUDIO 组里 DEFAULT=YES 的音频清单。
+	inputs := argValues(call.Args, "-i")
+	wantInputs := []string{server.URL + "/v/1080.m3u8", server.URL + "/audio/en.m3u8"}
+	if strings.Join(inputs, " ") != strings.Join(wantInputs, " ") {
+		t.Fatalf("-i 参数 = %v，期望 %v", inputs, wantInputs)
+	}
+	maps := argValues(call.Args, "-map")
+	if strings.Join(maps, " ") != "0:v:0? 1:a:0?" {
+		t.Fatalf("-map 参数 = %v，期望 [0:v:0? 1:a:0?]", maps)
+	}
+	// 不能再出现 0:a：0 号输入是只含视频分片的变体子清单。
+	if hasArg(maps, "0:a:0?") {
+		t.Fatalf("独立音频时不得 map 0:a:0?，实际 %v", maps)
+	}
+	if argValue(call.Args, "-c") != "copy" {
+		t.Fatalf("-c = %q，期望 copy（streamcopy，B-302）", argValue(call.Args, "-c"))
+	}
+}
+
+// TestRunManifestFFmpeg_AudioInputs 直接校验 FFmpeg 参数形态（不经清单解析）：
+//   - 有独立音频：两个 `-i`，映射 `0:v:0?` + `1:a:0?`；
+//   - 无独立音频：一个 `-i`，映射 `0:v:0?` + `0:a:0?`；
+//   - 请求头是**按输入**生效的：两个输入就要两处 `-headers`。
+func TestRunManifestFFmpeg_AudioInputs(t *testing.T) {
+	const video = "https://cdn.example.com/hls/v/1080.m3u8"
+	const audio = "https://cdn.example.com/hls/audio/en.m3u8"
+
+	cases := []struct {
+		name        string
+		choice      manifestChoice
+		headers     http.Header
+		wantInputs  []string
+		wantMaps    []string
+		wantHeaders int
+	}{
+		{
+			name: "有独立音频",
+			choice: manifestChoice{
+				Input:      video,
+				AudioInput: audio,
+				// 故意给单输入时的旧映射：runManifestFFmpeg 必须按独立音频改正它。
+				MapArgs: []string{"-map", "0:v:0?", "-map", "0:a:0?"},
+			},
+			wantInputs: []string{video, audio},
+			wantMaps:   []string{"0:v:0?", "1:a:0?"},
+		},
+		{
+			name: "无独立音频",
+			choice: manifestChoice{
+				Input:   video,
+				MapArgs: []string{"-map", "0:v:0?", "-map", "0:a:0?"},
+			},
+			wantInputs: []string{video},
+			wantMaps:   []string{"0:v:0?", "0:a:0?"},
+		},
+		{
+			name: "有独立音频时请求头按输入各带一次",
+			choice: manifestChoice{
+				Input:      video,
+				AudioInput: audio,
+			},
+			headers:     http.Header{"Authorization": []string{"Bearer secret-token"}},
+			wantInputs:  []string{video, audio},
+			wantMaps:    []string{"0:v:0?", "1:a:0?"},
+			wantHeaders: 2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &scriptedRunner{body: mediaBody(1024)}
+			d := newDownloader(t, Options{ToolRunner: runner})
+			dirs := workDirs{staging: filepath.Join(t.TempDir(), "manifest.mp4")}
+
+			if err := d.runManifestFFmpeg(
+				context.Background(), Request{Headers: tc.headers}, tc.choice, dirs, nil,
+			); err != nil {
+				t.Fatalf("调用 FFmpeg 失败: %v", err)
+			}
+
+			call := runner.lastFFmpeg(t)
+			if got := argValues(call.Args, "-i"); strings.Join(got, " ") != strings.Join(tc.wantInputs, " ") {
+				t.Fatalf("-i 参数 = %v，期望 %v", got, tc.wantInputs)
+			}
+			if got := argValues(call.Args, "-map"); strings.Join(got, " ") != strings.Join(tc.wantMaps, " ") {
+				t.Fatalf("-map 参数 = %v，期望 %v", got, tc.wantMaps)
+			}
+			if got := len(argValues(call.Args, "-headers")); got != tc.wantHeaders {
+				t.Fatalf("-headers 出现 %d 次，期望 %d（按输入各一次）", got, tc.wantHeaders)
+			}
+		})
 	}
 }
 

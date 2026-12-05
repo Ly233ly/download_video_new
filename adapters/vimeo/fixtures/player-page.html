@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!--
+  脱敏夹具：播放器页（player.vimeo.com/video/<id>）整页 HTML 的形状。
+
+  用途：验证 `pageData.request.html + scriptMarkers` 通道 —— 背景侧跨域取回整页 HTML，
+  内容脚本按 `playerConfig` 标记从内联脚本里抽出 JSON，再按 `request.streams` 产候选。
+
+  脱敏说明（docs/14 A-111 红线）：
+  - 所有地址主机统一换成 `player.example.invalid` / `example.invalid`；
+  - 真实签名（`request.signature` / `exp` / `acl` / `hmac`）、会话 cookie 段一律删除；
+  - video.id 用合成值 1248048594，结构与真实 playerConfig 一致（hls/dash/progressive
+    三个键都保留，用来覆盖声明里的三条流目录）。
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>示例播放器</title>
+  <meta property="og:title" content="【示例】脱敏后的播放器页标题">
+  <meta property="og:image" content="https://player.example.invalid/thumb/1248048594.jpg">
+  <link rel="stylesheet" href="https://player.example.invalid/assets/player.css">
+</head>
+<body class="vp-player-page">
+  <div id="player" class="player" data-video-id="1248048594">
+    <video id="video" class="video" playsinline muted></video>
+    <div class="player__overlay" aria-hidden="true"></div>
+  </div>
+
+  <!-- 诱饵脚本：先出现 `playerConfig` 这个词，但不是赋值目标；抽取逻辑必须跳过它。 -->
+  <script>
+    var playerFeatures = {"playerConfig": false, "mse": true, "hlsjs": true};
+  </script>
+
+  <!-- 真正的播放器配置：结构抄自真实播放器页，地址全部脱敏。 -->
+  <script>window.playerConfig = {"cdn_url":"https://player.example.invalid/cdn","player_url":"https://player.example.invalid/player","vimeo_url":"https://example.invalid","video":{"id":1248048594,"title":"【示例】脱敏后的播放器页标题","duration":653,"width":1920,"height":1080,"thumbnail_url":"https://player.example.invalid/thumb/1248048594.jpg","fps":24,"owner":{"id":1234,"name":"示例作者"}},"request":{"files":{"hls":{"default_cdn":"sample_cdn_a","separate_av":true,"captions":true,"cdns":{"sample_cdn_a":{"origin":"gcs","av1_url":"https://player.example.invalid/hls/a/av1/playlist.m3u8","avc_url":"https://player.example.invalid/hls/a/avc/playlist.m3u8","url":"https://player.example.invalid/hls/a/playlist.m3u8"},"sample_cdn_b":{"origin":"gcs","av1_url":"https://player.example.invalid/hls/b/av1/playlist.m3u8","avc_url":"https://player.example.invalid/hls/b/avc/playlist.m3u8","url":"https://player.example.invalid/hls/b/playlist.m3u8"}},"streams":[{"profile":"117","id":"hls-stream-0001","fps":24,"quality":"720p"},{"profile":"118","id":"hls-stream-0002","fps":24,"quality":"1080p"}]},"dash":{"default_cdn":"sample_cdn_a","separate_av":true,"cdns":{"sample_cdn_a":{"origin":"gcs","av1_url":"https://player.example.invalid/dash/a/av1/playlist.json","avc_url":"https://player.example.invalid/dash/a/avc/playlist.json","url":"https://player.example.invalid/dash/a/playlist.json"},"sample_cdn_b":{"origin":"gcs","av1_url":"https://player.example.invalid/dash/b/av1/playlist.json","avc_url":"https://player.example.invalid/dash/b/avc/playlist.json","url":"https://player.example.invalid/dash/b/playlist.json"}},"streams":[{"profile":"117","id":"dash-stream-0001","fps":24,"quality":"720p"},{"profile":"118","id":"dash-stream-0002","fps":24,"quality":"1080p"}]},"progressive":[{"profile":"118","quality":"720p","width":1280,"height":720,"url":"https://player.example.invalid/progressive/720.mp4"}]}}};</script>
+
+  <script src="https://player.example.invalid/assets/player.js" defer></script>
+</body>
+</html>

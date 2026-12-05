@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"regexp"
@@ -493,6 +494,9 @@ func isBlockedTargetIP(ip net.IP) bool {
 //
 // 判定只针对**提交的那一条 URL 的主机**。这是防"程序被页面误导去访问本机服务"的 bug，
 // 不是完整的 SSRF 防护体系（[03 §4.3] 的原话）。
+//
+// 系统代理启用时（[Deps.ProxyURL] 非空）DNS 解析失败**放行**：本机解析不出
+// 不代表目标不可达，实际出站由代理完成（[03 §4.3] 的处置表有这条例外）。
 func (s *Service) checkDownloadTarget(ctx context.Context, host string) error {
 	lower := strings.ToLower(strings.TrimSuffix(host, "."))
 	if lower == "localhost" || lower == "localhost.localdomain" {
@@ -506,14 +510,25 @@ func (s *Service) checkDownloadTarget(ctx context.Context, host string) error {
 	}
 
 	// DNS 解析失败或超时 → **拒绝**，不放行（[03 §4.3] 的处置表）。
+	//
+	// 例外是代理启用时的"解析失败"：被墙站点的 DNS 在本机超时、经代理却能正常
+	// 取字节，拒绝会让这类站点永远建不了计划。放行只针对失败本身——字面量、
+	// 以及**解析成功**后命中拒绝集合的地址仍然拒绝，SSRF 边界不因代理放宽。
 	lookupCtx, cancel := context.WithTimeout(ctx, dnsLookupTimeout)
 	defer cancel()
 
 	addrs, err := s.plan.resolve(lookupCtx, lower)
-	if err != nil {
-		return newError(CodeInvalidURL, fmt.Errorf("解析主机名失败: %w", err))
-	}
-	if len(addrs) == 0 {
+	if err != nil || len(addrs) == 0 {
+		if s.proxyURL != "" {
+			// 不含 URL 与查询参数（[12 §3.3] 的 E3）；主机名本身是判定依据，保留。
+			slog.Warn("系统代理已启用，DNS 解析失败放行下载目标",
+				"component", "service", "event", "dns_lookup_failed_proxy_allowed",
+				"host", lower)
+			return nil
+		}
+		if err != nil {
+			return newError(CodeInvalidURL, fmt.Errorf("解析主机名失败: %w", err))
+		}
 		return newError(CodeInvalidURL, fmt.Errorf("主机名未解析出地址"))
 	}
 	// 解析出多个地址时，**任一**命中拒绝集合即拒绝。

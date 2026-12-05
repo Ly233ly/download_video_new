@@ -1,53 +1,108 @@
 {
-  "note": "pageData 脱敏夹具（[14 §5.5]、A-111）：结构逐字抄自匿名抓取的 https://player.vimeo.com/video/76979871 播放器页内联 JSON（核对时间见 README「最后核对」），只做三件事——地址换成 https://example.invalid/…、删掉 `request.signature`/`request.timestamp`/`request.expires`/`request.session`/`request.cookie*` 等会话与签名字段、把标题/上传者换成示例文案。顶层键是扩展侧 collectPageData 采到的**包装对象**（键名＝声明的全局名）。实测形态：**该视频 `request.files.progressive` 为空数组**（没有渐进式档位），`request.files.hls.cdns` 有 2 个 CDN，真实对象里每个 CDN 还有 `fallback_url`/`origin`，与声明的 `urlPaths` 无关，为精简略去。",
-  "pageUrl": "https://player.vimeo.com/video/76979871",
+  "note": "2026-12-04 脱敏夹具：结构逐字抄自真实播放器页 `player.vimeo.com/video/<id>?h=<hash>` 的 `playerConfig`（包装对象根，键名就是声明里的全局名），地址全部换成 example.invalid，签名参数段（exp/acl/hmac）、查询参数（pathsig/qsr/r/rh/sf/session 等）、`request.signature`/`session`/`cookie` 一律删除，未列出视频哈希用合成值 `5a6b7c8d9e`。2026-12-04 实测：`request.files` 只有 `hls` 与 `dash` 两个键，**没有 `progressive`**；`request.drm` 与 `files.hls_cenc` 均不存在；HLS 两个 CDN 的 `avc_url` 返回 `#EXTM3U` 主清单，DASH 两个 CDN 的 `avc_url` 实际是 `.../playlist.json`（HTTP `Content-Type: application/json`，Vimeo 私有 JSON 清单，不是标准 MPD）。声明里 dash 的 `ext` 仍是 `mpd`（桌面端清单模式按声明扩展名处理，真实内容类型见 README「已知问题」）。`dash.streams[]` 只有 `quality` 没有地址，不能作为直链候选；本夹具保留它用来证明画质档位来源。hls.streams/streams_avc/streams_av1 只保留代表性条目（真实页面分别是 14/7/7 条）。",
+  "pageUrl": "https://player.vimeo.com/video/76979871?h=5a6b7c8d9e",
   "declaredNames": ["playerConfig"],
   "root": {
     "playerConfig": {
+      "cdn_url": "https://example.invalid/player-cdn",
+      "player_url": "https://example.invalid/player",
+      "vimeo_url": "https://vimeo.com",
       "video": {
         "id": 76979871,
         "title": "【示例】脱敏后的视频标题",
-        "width": 1280,
-        "height": 720,
-        "duration": 300,
+        "duration": 779,
+        "width": 3840,
+        "height": 2160,
+        "fps": 24,
         "thumbnail_url": "https://example.invalid/thumb/76979871.jpg",
-        "owner": { "id": 1234, "name": "示例作者" },
-        "unlisted_hash": "8272103f6e",
-        "fps": 24
+        "unlisted_hash": "5a6b7c8d9e",
+        "owner": {
+          "id": 1234,
+          "name": "示例作者"
+        }
       },
       "request": {
         "files": {
           "hls": {
             "default_cdn": "akfire_interconnect_quic",
             "separate_av": true,
+            "captions": true,
             "cdns": {
               "akfire_interconnect_quic": {
-                "avc_url": "https://example.invalid/hls/akfire/avc.m3u8",
-                "url": "https://example.invalid/hls/akfire/master.m3u8"
+                "origin": "gcs",
+                "av1_url": "https://example.invalid/hls/akfire/av1/playlist.m3u8",
+                "avc_url": "https://example.invalid/hls/akfire/avc/playlist.m3u8",
+                "url": "https://example.invalid/hls/akfire/playlist.m3u8"
               },
               "fastly_skyfire": {
-                "avc_url": "https://example.invalid/hls/fastly/avc.m3u8",
-                "url": "https://example.invalid/hls/fastly/master.m3u8"
+                "origin": "gcs",
+                "av1_url": "https://example.invalid/hls/fastly/av1/playlist.m3u8",
+                "avc_url": "https://example.invalid/hls/fastly/avc/playlist.m3u8",
+                "url": "https://example.invalid/hls/fastly/playlist.m3u8"
               }
-            }
+            },
+            "streams": [
+              { "profile": "116", "id": "hls-stream-0001", "fps": 24, "quality": "240p" },
+              { "profile": "117", "id": "hls-stream-0002", "fps": 24, "quality": "720p" },
+              { "profile": "118", "id": "hls-stream-0003", "fps": 24, "quality": "1080p" }
+            ],
+            "streams_av1": [
+              { "profile": "216", "id": "hls-av1-0001", "fps": 24, "quality": "240p" },
+              { "profile": "217", "id": "hls-av1-0002", "fps": 24, "quality": "720p" },
+              { "profile": "218", "id": "hls-av1-0003", "fps": 24, "quality": "1080p" }
+            ],
+            "streams_avc": [
+              { "profile": "116", "id": "hls-avc-0001", "fps": 24, "quality": "240p" },
+              { "profile": "117", "id": "hls-avc-0002", "fps": 24, "quality": "720p" },
+              { "profile": "118", "id": "hls-avc-0003", "fps": 24, "quality": "1080p" }
+            ]
           },
           "dash": {
+            "default_cdn": "akfire_interconnect_quic",
+            "separate_av": true,
             "cdns": {
               "akfire_interconnect_quic": {
-                "avc_url": "https://example.invalid/dash/akfire/avc.mpd",
-                "url": "https://example.invalid/dash/akfire/master.mpd"
+                "origin": "gcs",
+                "av1_url": "https://example.invalid/dash/akfire/av1/playlist.json",
+                "avc_url": "https://example.invalid/dash/akfire/avc/playlist.json",
+                "url": "https://example.invalid/dash/akfire/playlist.json"
+              },
+              "fastly_skyfire": {
+                "origin": "gcs",
+                "av1_url": "https://example.invalid/dash/fastly/av1/playlist.json",
+                "avc_url": "https://example.invalid/dash/fastly/avc/playlist.json",
+                "url": "https://example.invalid/dash/fastly/playlist.json"
               }
-            }
-          },
-          "progressive": []
+            },
+            "streams": [
+              { "profile": "116", "id": "dash-stream-0001", "fps": 24, "quality": "240p" },
+              { "profile": "117", "id": "dash-stream-0002", "fps": 24, "quality": "360p" },
+              { "profile": "118", "id": "dash-stream-0003", "fps": 24, "quality": "540p" },
+              { "profile": "119", "id": "dash-stream-0004", "fps": 24, "quality": "720p" },
+              { "profile": "120", "id": "dash-stream-0005", "fps": 24, "quality": "1080p" },
+              { "profile": "121", "id": "dash-stream-0006", "fps": 24, "quality": "1440p" },
+              { "profile": "122", "id": "dash-stream-0007", "fps": 24, "quality": "2160p" }
+            ],
+            "streams_av1": [
+              { "profile": "216", "id": "dash-av1-0001", "fps": 24, "quality": "240p" },
+              { "profile": "217", "id": "dash-av1-0002", "fps": 24, "quality": "720p" },
+              { "profile": "218", "id": "dash-av1-0003", "fps": 24, "quality": "1080p" }
+            ],
+            "streams_avc": [
+              { "profile": "116", "id": "dash-avc-0001", "fps": 24, "quality": "240p" },
+              { "profile": "117", "id": "dash-avc-0002", "fps": 24, "quality": "720p" },
+              { "profile": "118", "id": "dash-avc-0003", "fps": 24, "quality": "1080p" }
+            ]
+          }
         }
       }
     }
   },
   "expect": {
     "title": "【示例】脱敏后的视频标题",
-    "cover": "https://example.invalid/thumb/76979871.jpg",
+    "thumbnailUrl": "https://example.invalid/thumb/76979871.jpg",
     "groupKey": "76979871",
+    "drm": false,
     "separateAv": false,
     "candidates": [
       {
@@ -55,20 +110,35 @@
         "label": "",
         "extraExt": "m3u8",
         "streamId": "76979871:video:1",
-        "url": "https://example.invalid/hls/akfire/avc.m3u8"
+        "url": "https://example.invalid/hls/akfire/avc/playlist.m3u8"
       },
       {
         "role": "video",
         "label": "",
         "extraExt": "m3u8",
         "streamId": "76979871:video:2",
-        "url": "https://example.invalid/hls/fastly/avc.m3u8"
+        "url": "https://example.invalid/hls/fastly/avc/playlist.m3u8"
+      },
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "mpd",
+        "streamId": "76979871:video:1",
+        "url": "https://example.invalid/dash/akfire/avc/playlist.json"
+      },
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "mpd",
+        "streamId": "76979871:video:2",
+        "url": "https://example.invalid/dash/fastly/avc/playlist.json"
       }
     ],
     "notes": [
-      "只声明了 video：HLS 的 m3u8 自带音轨，pageData 不产出 audio 候选，因此 separateAv 为 false（真实下载里音视频在同一清单内）",
-      "`request.files.dash.cdns.*` 未声明（声明只覆盖 hls 与 progressive）：换 CDN 靠 `hls.cdns.*` 的 2 条候选",
-      "不带 `playerConfig.` 前缀的孪生流在本夹具里取不到任何值（包装对象的根只有 `playerConfig` 一个键），用于验证前缀兜底不会重复产出候选"
+      "候选顺序 = 声明顺序（hls → dash）+ `resolvePagePath` 的 `*` 遍历顺序（对象插入顺序：akfire_interconnect_quic → fastly_skyfire）。",
+      "每个 CDN 一个元素，`urlPaths` 先取 `avc_url`（非空即用），所以候选是 AVC 清单；`streamId` 的序号是该条声明内的元素位置（hls 和 dash 各自从 1 开始，因此跨声明重复）。",
+      "HLS 清单候选声明扩展名 m3u8 且真实地址是 playlist.m3u8；DASH 清单候选声明扩展名是 mpd，但 2026-12-04 真实地址是 playlist.json（application/json 私有清单），测试同时断言这两个事实以便暴露差异。",
+      "清单候选不带画质档位（label 为空）；`dash.streams[].quality` 只用于证明档位来源，不能当直链候选。`separateAv:false` 是因为适配器只声明了 video 流，扩展据此判定无音轨；真实 `hls.separate_av` 为 true，音频是否分离进 HLS 清单仍未核对（见 README §5）。"
     ]
   }
 }

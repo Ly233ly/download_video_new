@@ -46,6 +46,30 @@ const declarationTextMaxLen = 200
 // qualityLabelMaxLen 是 `pageData.streams[].qualityMap` 的值（画质标签）长度上限。
 const qualityLabelMaxLen = 60
 
+// pageDataHookMaxCount 是 `pageData.hooks` 的条数上限：一条 hook 对应一个页面接口，
+// 正常一两条就够；一长串基本说明想写代码（A-101 口径）。
+const pageDataHookMaxCount = 8
+
+// pageDataRequestScriptMarkerMaxCount 是 `pageData.request.scriptMarkers` 的条数上限：
+// 一条标记对应 HTML 里的一个内联 JSON 赋值，正常一两条就够（与 hooks 同一 A-101 口径）。
+const pageDataRequestScriptMarkerMaxCount = 8
+
+// pageDataRequestScriptMarkerMaxLen 是 `pageData.request.scriptMarkers` 里单条标记的
+// 长度上限（字符数，[14 §5.5]）：标记只是脚本里的标识符片段，120 字符已远超实际需要。
+const pageDataRequestScriptMarkerMaxLen = 120
+
+// pageDataHookDivisorMax 是 `pageData.hooks[].durationDivisor` 的上限：毫秒换算
+// 到秒是 1000，再大没有实际意义；0 与缺省表示 1（与扩展侧同口径）。
+const pageDataHookDivisorMax = 1e9
+
+// pageDataHookTitleTemplateMaxPlaceholders 是 `pageData.hooks[].titleTemplate`
+// 里 `{path}` 占位的条数上限：标题模板只是「作者 + 文案」级别的拼接，4 个足够。
+const pageDataHookTitleTemplateMaxPlaceholders = 4
+
+// pageDataHookTitlePlaceholderMaxLen 是标题模板里单个 `{path}` 占位的长度上限：
+// 页面路径正常一二十字符，120 已远超实际需要。
+const pageDataHookTitlePlaceholderMaxLen = 120
+
 // extPattern 是 `pageData.streams[].ext` 的合法形态：小写字母与数字，1~8 位。
 var extPattern = regexp.MustCompile(`^[a-z0-9]{1,8}$`)
 
@@ -181,18 +205,81 @@ type MetadataField struct {
 }
 
 // PageData 描述"页面自己已经拿到的播放清单"（[14 §5.5]）。
+//
+// 产品端只消费 globals / scriptMarkers 这条"页面内 JSON 直读"通道；jsonScripts
+// 与 request 是 2026-11-30 增补的**扩展侧**通道（扩展先读内联 JSON、再请求站点
+// API 拿到直链）。产品端不执行这段请求，但声明是两端共享的事实源，字段必须保留
+// 并参与结构校验——否则严格解析会拒绝扩展侧声明（契约 A-105）。
 type PageData struct {
 	// Globals 是允许只读读取的页面全局名（点路径，如 `a.b`）。
 	Globals []string `json:"globals"`
 	// ScriptMarkers 是内联脚本里的赋值标记；全局取不到时按括号配平抽 JSON。
 	ScriptMarkers []string `json:"scriptMarkers"`
-	// TitlePaths / CoverPaths / GroupKeyPaths / DRMPaths 是对取到的页面 JSON
-	// 求值的路径（`a.b`、`a[]`、`a[0]`），第一个非空结果生效。
+	// JsonScripts 是页面内联 JSON 脚本的 id（如 `__NEXT_DATA__`），由扩展端
+	// 读取并解析（[14 §5.5]）。产品端不消费。
+	JsonScripts []string `json:"jsonScripts"`
+	// ItemsPath 是可选的「容器拆分」路径：页面数据是一个列表容器（如流式 feed）
+	// 时，先取出元素数组，下面的 *Paths 与 streams[].path 都**相对每个元素**解析，
+	// 每个元素产出自己的 groupKey。为空表示整段响应当单条媒体（旧行为）。
+	ItemsPath string `json:"itemsPath"`
+	// TitlePaths / CoverPaths / GroupKeyPaths / DRMPaths / DurationPaths 是对
+	// 取到的页面 JSON 求值的路径（`a.b`、`a[]`、`a[0]`），第一个非空结果生效。
 	TitlePaths    []string `json:"titlePaths"`
 	CoverPaths    []string `json:"coverPaths"`
 	GroupKeyPaths []string `json:"groupKeyPaths"`
 	DRMPaths      []string `json:"drmPaths"`
+	DurationPaths []string `json:"durationPaths"`
+	// Request 是「页面 API 二次请求」声明（[14 §5.5]），由扩展端渲染并执行
+	// 只读 GET；产品端不执行，只做结构校验。
+	Request *PageDataRequest `json:"request"`
 	// Streams 是流目录，至少一条（否则这段声明产不出任何候选，A-119）。
+	Streams []StreamDecl `json:"streams"`
+	// Hooks 是「页面 hook 通道」声明（[14 §5.5] 的扩展）：页面自己发出的签名接口
+	// 响应只有页面能拿到，扩展在 MAIN world 拦截后按本段声明取直链。产品端不执行，
+	// 只做结构校验——声明是两端共享的事实源（契约 A-105）。
+	Hooks []PageDataHook `json:"hooks"`
+}
+
+// PageDataRequest 是 pageData 的「页面 API 二次请求」声明（[14 §5.5]）。
+//
+// 扩展端先从页面内联 JSON（pageData.jsonScripts）取模板参数，渲染 URL 后发
+// 只读 GET，再把响应里按 streams[] 声明的流目录变成候选。产品端 page 解析
+// 不执行这段请求，只校验它「结构上可读」——执行与降级语义在扩展侧
+// （[14 §5.5] 与 tests/js/test_adapter_<id>.js）。
+type PageDataRequest struct {
+	// URL 是请求地址模板，`{name}` 占位来自 Params 里声明的页面 JSON 取值。
+	// 主机必须落在 match.hosts 之内（与 identity.canonical 同一安全口径）。
+	URL string `json:"url"`
+	// Params 是模板参数的取值路径（`a.b`、`a[0]`）。
+	Params map[string]string `json:"params"`
+	// Headers 是这次请求要带的头；MediaHeaders 会附到候选上作为下载头。
+	Headers      map[string]string `json:"headers"`
+	MediaHeaders map[string]string `json:"mediaHeaders"`
+	// HTML 为真表示响应是 HTML 文档而不是 JSON（[14 §5.5] 的扩展）：扩展端不把
+	// 响应当 JSON 解析，而是按 ScriptMarkers 在 HTML 文本里抽出内联 JSON（如
+	// Vimeo 播放器页的 `window.playerConfig = {...}`）。默认（false）按 JSON 解析。
+	// 声明写错会让扩展侧静默产不出数据，所以产品端加载期一并校验它与
+	// ScriptMarkers 的搭配（A-119：写了就起作用）；运行期失败由扩展侧降级为
+	// 没有这段声明（A-122）。
+	HTML bool `json:"html"`
+	// ScriptMarkers 是 HTML 文档里的赋值标记（如 `playerConfig`）：HTML 模式下
+	// 扩展按括号配平从脚本文本抽出 JSON，最多 8 条、每条不超过 120 字符。
+	// JSON 响应下当前没有消费方，但允许声明（留给「JSON 内容里再找标记」的形态）——
+	// 声明是两端共享的事实源，产品端仍校验其结构（A-105）。
+	ScriptMarkers []string `json:"scriptMarkers"`
+	// Credentials 是这次跨域 GET 的凭据口径：只允许 ""、"omit"、"include"。
+	// 缺省（空串）与 "omit" 等价，不带浏览器会话 Cookie；"include" 让浏览器带上
+	// 它在该站点的会话 Cookie（Vimeo 部分视频匿名访问播放器页返回 401，带 Cookie
+	// 才 200）。声明里仍不含任何 Cookie 与签名参数（A-107），这里只是允许浏览器
+	// 使用用户自己的会话；取值非法在加载期报错（A-119）。
+	Credentials string `json:"credentials"`
+	// TitlePaths / CoverPaths / GroupKeyPaths / DurationPaths 是对**响应 JSON**
+	// 求值的路径，第一个非空结果生效。
+	TitlePaths    []string `json:"titlePaths"`
+	CoverPaths    []string `json:"coverPaths"`
+	GroupKeyPaths []string `json:"groupKeyPaths"`
+	DurationPaths []string `json:"durationPaths"`
+	// Streams 是响应里的流目录，至少一条。
 	Streams []StreamDecl `json:"streams"`
 }
 
@@ -200,16 +287,50 @@ type PageData struct {
 type StreamDecl struct {
 	// Role 只允许 `video` / `audio`；带 role 的候选不是传输分片（[07]）。
 	Role string `json:"role"`
-	// Path 是按 `path` 迭代数组的路径（`a.b[]`、`a.b[0]`）。
+	// Path 是按 `path` 迭代数组的路径（`a.b[]`、`a.b[0]`）。与 DashPath 至少写一个；
+	// 写了 Path 就要写 URLPaths。
 	Path string `json:"path"`
+	// DashPath 指向一个 DASH MPD **字符串**（如 `video_dash_manifest`）；解析出的
+	// Representation 优先于 Path，解析失败/零候选时回退 Path。可为空。
+	DashPath string `json:"dashPath"`
 	// URLPaths 是按序取第一个非空地址的路径。
 	URLPaths []string `json:"urlPaths"`
 	// IDPath 是取画质标识的路径；它取的是**标量**，因此不得含下标。
 	IDPath string `json:"idPath"`
+	// SizePath 是取文件大小的路径（标量）；扩展侧用它填候选大小，产品端不消费。
+	SizePath string `json:"sizePath"`
 	// QualityMap 把 IDPath 取到的值映射成画质标签。
 	QualityMap map[string]string `json:"qualityMap"`
 	// Ext 是后缀；缺省（空串）按地址推断。
 	Ext string `json:"ext"`
+}
+
+// PageDataHook 是 pageData 的「页面 hook 通道」声明（[14 §5.5] 的扩展）。
+//
+// 有些站点的直链只出现在页面自己发出的签名接口响应里（请求带页面 JS 生成的签名，
+// 扩展无法复现，纯 HTTP 请求被拒绝）。扩展在 MAIN world、document_start 注入的
+// hook 拦截命中 URLPattern 的 JSON 响应并 postMessage 给内容脚本，再按本段声明
+// 提取媒体直链。产品端不执行 hook，只做结构校验——声明是两端共享的事实源（A-105）。
+type PageDataHook struct {
+	// URLPattern 是响应地址里必须出现的子串；为空则这段声明永远触发不了。
+	URLPattern string `json:"urlPattern"`
+	// ItemsPath 是可选的「容器拆分」路径：响应是 feed 容器时逐元素产出候选，
+	// 下面各路径与 streams[].path 都相对每个元素解析。为空表示整段响应一条媒体。
+	ItemsPath string `json:"itemsPath"`
+	// TitlePaths / CoverPaths / GroupKeyPaths / DurationPaths 是对**响应 JSON**
+	// 求值的路径，第一个非空结果生效。
+	TitlePaths []string `json:"titlePaths"`
+	// TitleTemplate 是可选的标题模板（[14 §5.5]，2026-12-05 增补）：`{path}` 占位
+	// 按响应 JSON 求值，元素取不到时回退父对象（轮播内层用）；模板按 `·` 分段、
+	// 空段丢弃。扩展侧消费，产品端只校验结构（≤200 字符、占位 ≤4 个且是合法路径）。
+	TitleTemplate string   `json:"titleTemplate"`
+	CoverPaths    []string `json:"coverPaths"`
+	GroupKeyPaths []string `json:"groupKeyPaths"`
+	DurationPaths []string `json:"durationPaths"`
+	// DurationDivisor 把声明里的时长换算成秒（毫秒声明 1000）；0 与缺省表示 1。
+	DurationDivisor float64 `json:"durationDivisor"`
+	// Streams 是响应里的流目录，至少一条（否则这段声明产不出候选，A-119）。
+	Streams []StreamDecl `json:"streams"`
 }
 
 // Resolve 是解析引擎声明。
@@ -540,21 +661,54 @@ func (a *Adapter) validateMetadata() error {
 
 // validatePageData 校验 `pageData` 段：取值来源至少一个、流目录至少一条，
 // 每条路径都要符合两端共用的路径方言（[14 §5.5]）。
+//
+// 2026-11-30 起「取值来源」与「流目录」各自多了一条扩展侧通道：jsonScripts
+// （读页面内联 JSON）与 request.streams（页面 API 响应里的流目录）。产品端
+// 不执行这些通道，但结构错误同样必须在启动时拒绝（A-119 口径）。
 func (a *Adapter) validatePageData() error {
 	if a.PageData == nil {
 		return nil
 	}
-	// 两个取值来源都空，这段声明永远取不到页面 JSON（A-121 的两种来源）。
-	if len(a.PageData.Globals) == 0 && len(a.PageData.ScriptMarkers) == 0 {
-		return fmt.Errorf("适配器 %s 的 pageData 里 globals 与 scriptMarkers 都是空的——至少要有一个取值来源，否则这段声明永远取不到页面 JSON（契约 A-119、[14 §5.5]）",
+	// 取值来源都空，这段声明永远取不到任何数据（A-121 的两种来源 + 扩展侧的
+	// 内联 JSON 脚本来源 + 页面 hook 响应来源）。
+	if len(a.PageData.Globals) == 0 && len(a.PageData.ScriptMarkers) == 0 && len(a.PageData.JsonScripts) == 0 && len(a.PageData.Hooks) == 0 {
+		return fmt.Errorf("适配器 %s 的 pageData 里 globals、scriptMarkers、jsonScripts 与 hooks 都是空的——至少要有一个取值来源，否则这段声明永远取不到页面数据（契约 A-119、[14 §5.5]）",
 			a.ID)
 	}
-	if len(a.PageData.Streams) == 0 {
-		return fmt.Errorf("适配器 %s 的 pageData 里 streams 是空的——没有流目录就产不出任何候选，写了不起作用（契约 A-119、[14 §5.5]）",
+	streamCount := len(a.PageData.Streams)
+	if a.PageData.Request != nil {
+		streamCount += len(a.PageData.Request.Streams)
+	}
+	for i := range a.PageData.Hooks {
+		streamCount += len(a.PageData.Hooks[i].Streams)
+	}
+	if streamCount == 0 {
+		return fmt.Errorf("适配器 %s 的 pageData 里 streams、request.streams 与 hooks[].streams 都是空的——没有流目录就产不出任何候选，写了不起作用（契约 A-119、[14 §5.5]）",
 			a.ID)
 	}
 	for i, global := range a.PageData.Globals {
 		if err := checkDeclarationText(a.ID, fmt.Sprintf("pageData.globals[%d]", i), global); err != nil {
+			return err
+		}
+	}
+	for i, script := range a.PageData.JsonScripts {
+		if err := checkDeclarationText(a.ID, fmt.Sprintf("pageData.jsonScripts[%d]", i), script); err != nil {
+			return err
+		}
+	}
+	if a.PageData.Request != nil {
+		if err := a.validatePageDataRequest(); err != nil {
+			return err
+		}
+	}
+	if len(a.PageData.Hooks) > 0 {
+		if err := a.validatePageDataHooks(); err != nil {
+			return err
+		}
+	}
+	// `itemsPath`（可选）是可编译路径：流式 feed 先拆容器，再对每个元素求值。
+	if strings.TrimSpace(a.PageData.ItemsPath) != "" {
+		if err := validatePathExpression(a.ID, "pageData.itemsPath", a.PageData.ItemsPath, true); err != nil {
 			return err
 		}
 	}
@@ -571,6 +725,7 @@ func (a *Adapter) validatePageData() error {
 		{"pageData.coverPaths", a.PageData.CoverPaths},
 		{"pageData.groupKeyPaths", a.PageData.GroupKeyPaths},
 		{"pageData.drmPaths", a.PageData.DRMPaths},
+		{"pageData.durationPaths", a.PageData.DurationPaths},
 	}
 	for _, list := range pathLists {
 		for i, path := range list.values {
@@ -587,6 +742,259 @@ func (a *Adapter) validatePageData() error {
 	return nil
 }
 
+// validatePageDataHooks 校验 pageData.hooks 段（[14 §5.5] 的页面 hook 通道）。
+//
+// 响应由页面自己请求、扩展只读拦截，产品端不执行；但声明写错了同样会让扩展侧
+// 静默产不出候选，因此把结构可读性校验完整（A-119 口径）：匹配串非空、时长换算
+// 合法、响应侧路径合法、流目录至少一条。
+func (a *Adapter) validatePageDataHooks() error {
+	if len(a.PageData.Hooks) > pageDataHookMaxCount {
+		return fmt.Errorf("适配器 %s 的 pageData.hooks 有 %d 条，超过上限 %d——一条 hook 对应一个页面接口，正常一两条就够（A-101、[14 §5.5]）",
+			a.ID, len(a.PageData.Hooks), pageDataHookMaxCount)
+	}
+	for i := range a.PageData.Hooks {
+		hook := &a.PageData.Hooks[i]
+		prefix := fmt.Sprintf("pageData.hooks[%d]", i)
+		if strings.TrimSpace(hook.URLPattern) == "" {
+			return fmt.Errorf("适配器 %s 的 %s.urlPattern 是空的——没有匹配串就永远触发不了这段声明（契约 A-119、[14 §5.5]）",
+				a.ID, prefix)
+		}
+		if err := checkDeclarationText(a.ID, prefix+".urlPattern", hook.URLPattern); err != nil {
+			return err
+		}
+		// `titleTemplate`（可选）：`{path}` 占位模板，值从元素取、取不到回退父对象。
+		if hook.TitleTemplate != "" {
+			if err := validatePageDataHookTitleTemplate(a.ID, prefix+".titleTemplate", hook.TitleTemplate); err != nil {
+				return err
+			}
+		}
+		// `itemsPath`（可选）：响应是 feed 容器时逐元素产出候选。
+		if strings.TrimSpace(hook.ItemsPath) != "" {
+			if err := validatePathExpression(a.ID, prefix+".itemsPath", hook.ItemsPath, true); err != nil {
+				return err
+			}
+		}
+		if hook.DurationDivisor < 0 || hook.DurationDivisor > pageDataHookDivisorMax {
+			return fmt.Errorf("适配器 %s 的 %s.durationDivisor 取值 %v 不合法：允许 0（缺省视为 1）到 %v 之间（[14 §5.5]）",
+				a.ID, prefix, hook.DurationDivisor, pageDataHookDivisorMax)
+		}
+		pathLists := []struct {
+			field  string
+			values []string
+		}{
+			{prefix + ".titlePaths", hook.TitlePaths},
+			{prefix + ".coverPaths", hook.CoverPaths},
+			{prefix + ".groupKeyPaths", hook.GroupKeyPaths},
+			{prefix + ".durationPaths", hook.DurationPaths},
+		}
+		for _, list := range pathLists {
+			for j, path := range list.values {
+				if err := validatePathExpression(a.ID, fmt.Sprintf("%s[%d]", list.field, j), path, true); err != nil {
+					return err
+				}
+			}
+		}
+		if len(hook.Streams) == 0 {
+			return fmt.Errorf("适配器 %s 的 %s.streams 是空的——没有流目录就产不出任何候选（契约 A-119、[14 §5.5]）",
+				a.ID, prefix)
+		}
+		for j := range hook.Streams {
+			if err := a.validateStream(fmt.Sprintf("%s.streams[%d]", prefix, j), &hook.Streams[j]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validatePageDataHookTitleTemplate 校验 `pageData.hooks[].titleTemplate`（[14 §5.5]）：
+// 模板是随程序分发的公开声明文本，与其它声明同一套口径（非空、≤200 字符、不得夹带
+// 地址与凭据，契约 A-107）；`{path}` 占位最多 4 个，内容必须是合法页面路径表达式，
+// 且不得含空白或嵌套花括号——写了也取不到值，按 A-119 当场报错。
+func validatePageDataHookTitleTemplate(id, field, template string) error {
+	if err := checkDeclarationText(id, field, template); err != nil {
+		return err
+	}
+	placeholders := 0
+	rest := template
+	for {
+		open := strings.IndexByte(rest, '{')
+		if open < 0 {
+			if strings.ContainsRune(rest, '}') {
+				return fmt.Errorf("适配器 %s 的 %s 里有落单的 }——占位必须写成 {页面路径}（[14 §5.5]）", id, field)
+			}
+			break
+		}
+		if strings.ContainsRune(rest[:open], '}') {
+			return fmt.Errorf("适配器 %s 的 %s 里有落单的 }——占位必须写成 {页面路径}（[14 §5.5]）", id, field)
+		}
+		closeOffset := strings.IndexByte(rest[open+1:], '}')
+		if closeOffset < 0 {
+			return fmt.Errorf("适配器 %s 的 %s 里的占位 %q 没有闭合的 }（[14 §5.5]）", id, field, rest[open:])
+		}
+		placeholder := rest[open+1 : open+1+closeOffset]
+		if strings.TrimSpace(placeholder) == "" {
+			return fmt.Errorf("适配器 %s 的 %s 里有空占位 {}——占位里必须写页面路径，如 {caption.text}（[14 §5.5]）",
+				id, field)
+		}
+		if strings.ContainsAny(placeholder, " \t\r\n") {
+			return fmt.Errorf("适配器 %s 的 %s 的占位 {%s} 含空白——页面路径不得包含空白（[14 §5.5]）",
+				id, field, placeholder)
+		}
+		if strings.ContainsAny(placeholder, "{}") {
+			return fmt.Errorf("适配器 %s 的 %s 的占位 {%s} 含花括号——占位不允许嵌套（[14 §5.5]）",
+				id, field, placeholder)
+		}
+		if n := utf8.RuneCountInString(placeholder); n > pageDataHookTitlePlaceholderMaxLen {
+			return fmt.Errorf("适配器 %s 的 %s 的占位 {%s} 长度 %d 超过上限 %d（[14 §5.5]）",
+				id, field, placeholder, n, pageDataHookTitlePlaceholderMaxLen)
+		}
+		if err := validatePathExpression(id, field+" 的占位", placeholder, true); err != nil {
+			return err
+		}
+		placeholders++
+		if placeholders > pageDataHookTitleTemplateMaxPlaceholders {
+			return fmt.Errorf("适配器 %s 的 %s 有超过 %d 个 {path} 占位——标题模板只做「作者 + 文案」级别的拼接（A-101、[14 §5.5]）",
+				id, field, pageDataHookTitleTemplateMaxPlaceholders)
+		}
+		rest = rest[open+1+closeOffset+1:]
+	}
+	return nil
+}
+
+// validatePageDataRequest 校验 pageData.request 段（[14 §5.5]）。
+//
+// 请求由扩展端执行、产品端不执行，但声明写错了同样会让扩展侧"静默产不出
+// 候选"，因此这里把结构可读性校验完整：URL 模板（协议 + 主机落在
+// match.hosts）、模板参数路径、响应侧路径与流目录。
+func (a *Adapter) validatePageDataRequest() error {
+	request := a.PageData.Request
+	if err := validateRequestURLTemplate(a.ID, request.URL, a.Match.Hosts); err != nil {
+		return err
+	}
+	// HTML 模式（[14 §5.5]）：响应不是 JSON 文档，而要靠 scriptMarkers 从 HTML 文本
+	// 里抽内联 JSON。声明了 HTML 却没声明抽哪个标记，这段声明永远取不到数据
+	// （A-119：写了就起作用）。
+	if request.HTML && len(request.ScriptMarkers) == 0 {
+		return fmt.Errorf("适配器 %s 的 pageData.request.html 为 true，但 pageData.request.scriptMarkers 是空的——没声明抽哪个内联 JSON，HTML 响应永远取不到数据（契约 A-119、[14 §5.5]）",
+			a.ID)
+	}
+	if request.HTML && len(request.ScriptMarkers) > pageDataRequestScriptMarkerMaxCount {
+		return fmt.Errorf("适配器 %s 的 pageData.request.scriptMarkers 有 %d 条，超过上限 %d——一条标记对应一个页面内联赋值，正常一两条就够（A-101、[14 §5.5]）",
+			a.ID, len(request.ScriptMarkers), pageDataRequestScriptMarkerMaxCount)
+	}
+	// 标记条目本身无论是否 HTML 模式都要可读：它们属于公开声明文本（A-107），
+	// 写成空条目或超长同样属于「写了却不起作用」（A-119）。注意 HTML 为假时
+	// 允许声明 scriptMarkers（留给 JSON 内容里再找标记的形态），当前只有 HTML
+	// 模式消费它们，因此不在这里报错。
+	for i, marker := range request.ScriptMarkers {
+		field := fmt.Sprintf("pageData.request.scriptMarkers[%d]", i)
+		if err := checkDeclarationText(a.ID, field, marker); err != nil {
+			return err
+		}
+		if n := utf8.RuneCountInString(strings.TrimSpace(marker)); n > pageDataRequestScriptMarkerMaxLen {
+			return fmt.Errorf("适配器 %s 的 %s 长度 %d 超过上限 %d（[14 §5.5]）",
+				a.ID, field, n, pageDataRequestScriptMarkerMaxLen)
+		}
+	}
+	// 凭据口径只允许三个取值；空串与 omit 在扩展侧同义（缺省不带站点会话
+	// Cookie），include 才会带上浏览器自己的会话（[14 §5.5]）。
+	switch request.Credentials {
+	case "", "omit", "include":
+	default:
+		return fmt.Errorf("适配器 %s 的 pageData.request.credentials 取值 %q 不合法：只允许 \"\"、\"omit\"、\"include\"（空串与 omit 等价，include 表示这次 GET 带站点会话 Cookie，[14 §5.5]）",
+			a.ID, request.Credentials)
+	}
+	paramNames := make([]string, 0, len(request.Params))
+	for name := range request.Params {
+		paramNames = append(paramNames, name)
+	}
+	sort.Strings(paramNames)
+	for _, name := range paramNames {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("适配器 %s 的 pageData.request.params 里有一个空参数名——空名无法被 URL 模板引用（契约 A-119、[14 §5.5]）", a.ID)
+		}
+		if err := validatePathExpression(a.ID, fmt.Sprintf("pageData.request.params[%q]", name), request.Params[name], true); err != nil {
+			return err
+		}
+	}
+	pathLists := []struct {
+		field  string
+		values []string
+	}{
+		{"pageData.request.titlePaths", request.TitlePaths},
+		{"pageData.request.coverPaths", request.CoverPaths},
+		{"pageData.request.groupKeyPaths", request.GroupKeyPaths},
+		{"pageData.request.durationPaths", request.DurationPaths},
+	}
+	for _, list := range pathLists {
+		for i, path := range list.values {
+			if err := validatePathExpression(a.ID, fmt.Sprintf("%s[%d]", list.field, i), path, true); err != nil {
+				return err
+			}
+		}
+	}
+	if len(request.Streams) == 0 {
+		return fmt.Errorf("适配器 %s 的 pageData.request.streams 是空的——没有流目录就产不出任何候选（契约 A-119、[14 §5.5]）", a.ID)
+	}
+	for i := range request.Streams {
+		if err := a.validateStream(fmt.Sprintf("pageData.request.streams[%d]", i), &request.Streams[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateRequestURLTemplate 校验 pageData.request.url：http(s)、主机落在
+// match.hosts 之内、不含换行与主机占位符。
+//
+// A-107 原本禁止声明里出现完整 URL；页面 API 通道的 URL 模板是**站点公开的
+// API 地址**，不含任何会话凭据（签名参数由响应给出、不进声明），因此按
+// [14 §5.5] 的例外放行——主机限制保证"声明只请求自己声明的站点"，与
+// identity.canonical 的安全口径一致。
+func validateRequestURLTemplate(id, template string, hosts []string) error {
+	trimmed := strings.TrimSpace(template)
+	if trimmed == "" {
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 是空的——没有请求地址就取不到响应（契约 A-119、[14 §5.5]）", id)
+	}
+	if strings.ContainsAny(trimmed, "\r\n") {
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 里不得出现换行——模板只允许一行（[14 §5.5]）", id)
+	}
+	if n := utf8.RuneCountInString(trimmed); n > declarationTextMaxLen {
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 长度 %d 超过上限 %d（[14 §5.5]）", id, n, declarationTextMaxLen)
+	}
+	var rest string
+	switch {
+	case strings.HasPrefix(trimmed, "https://"):
+		rest = trimmed[len("https://"):]
+	case strings.HasPrefix(trimmed, "http://"):
+		rest = trimmed[len("http://"):]
+	default:
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 必须以 http:// 或 https:// 开头（[14 §5.5]）", id)
+	}
+	hostPart := rest
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		hostPart = rest[:slash]
+	}
+	if hostPart == "" {
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 没有主机名（[14 §5.5]）", id)
+	}
+	if strings.ContainsAny(hostPart, "{}") {
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 的主机名里不得使用占位符——占位符只允许出现在路径与查询参数里（[14 §5.5]）", id)
+	}
+	host := normalizeHost(hostPart)
+	if host == "" {
+		return fmt.Errorf("适配器 %s 的 pageData.request.url 的主机名 %q 不合法（[14 §5.5]）", id, hostPart)
+	}
+	for _, pattern := range hosts {
+		if _, ok := (&Adapter{Match: Match{Hosts: []string{pattern}}}).matches(host); ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("适配器 %s 的 pageData.request.url 主机 %q 不在 match.hosts %v 之内（[14 §5.5]）——声明只允许请求自己声明的站点",
+		id, hostPart, hosts)
+}
+
 // validateStream 校验流目录里的一条流（[14 §5.5]）。
 func (a *Adapter) validateStream(prefix string, stream *StreamDecl) error {
 	switch stream.Role {
@@ -594,11 +1002,26 @@ func (a *Adapter) validateStream(prefix string, stream *StreamDecl) error {
 	default:
 		return fmt.Errorf("适配器 %s 的 %s.role 取值 %q 不在 video / audio 之内（[14 §5.5]）", a.ID, prefix, stream.Role)
 	}
-	if err := validatePathExpression(a.ID, prefix+".path", stream.Path, true); err != nil {
-		return err
+	path := strings.TrimSpace(stream.Path)
+	dashPath := strings.TrimSpace(stream.DashPath)
+	// `path` 是旧的流目录来源；`dashPath` 是 DASH MPD 字符串来源（优先）。
+	// 两者至少写一个，否则这条流产不出任何候选。
+	if path == "" && dashPath == "" {
+		return fmt.Errorf("适配器 %s 的 %s.path 是空路径，且没有声明 dashPath——path 与 dashPath 至少要有一个流目录，否则产不出候选（契约 A-119、[14 §5.5]）", a.ID, prefix)
 	}
-	if len(stream.URLPaths) == 0 {
-		return fmt.Errorf("适配器 %s 的 %s.urlPaths 是空的——取不到地址就产不出候选（契约 A-119、[14 §5.5]）", a.ID, prefix)
+	if path != "" {
+		if err := validatePathExpression(a.ID, prefix+".path", stream.Path, true); err != nil {
+			return err
+		}
+		// 有 path 就必须有地址来源；只有 dashPath 的流（如音频轨）不需要 urlPaths。
+		if len(stream.URLPaths) == 0 {
+			return fmt.Errorf("适配器 %s 的 %s.urlPaths 是空的——取不到地址就产不出候选（契约 A-119、[14 §5.5]）", a.ID, prefix)
+		}
+	}
+	if dashPath != "" {
+		if err := validatePathExpression(a.ID, prefix+".dashPath", stream.DashPath, true); err != nil {
+			return err
+		}
 	}
 	for i, urlPath := range stream.URLPaths {
 		if err := validatePathExpression(a.ID, fmt.Sprintf("%s.urlPaths[%d]", prefix, i), urlPath, true); err != nil {
@@ -609,6 +1032,12 @@ func (a *Adapter) validateStream(prefix string, stream *StreamDecl) error {
 	// 与 `qualityMap` 的键对不上——按 A-119 的口径直接报错。
 	if strings.TrimSpace(stream.IDPath) != "" {
 		if err := validatePathExpression(a.ID, prefix+".idPath", stream.IDPath, false); err != nil {
+			return err
+		}
+	}
+	// `sizePath` 同样取标量：扩展侧拿它填候选大小，带下标会取到数组或元素。
+	if strings.TrimSpace(stream.SizePath) != "" {
+		if err := validatePathExpression(a.ID, prefix+".sizePath", stream.SizePath, false); err != nil {
 			return err
 		}
 	}

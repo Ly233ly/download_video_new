@@ -422,15 +422,6 @@ func (r *planRuntime) markProgress(id string, now time.Time) (write, push bool) 
 	return write, push
 }
 
-// resetPush 让下一次进度立即推送（终态前的最后一次进度不该被 200 ms 挡住）。
-func (r *planRuntime) resetPush(id string) {
-	r.progressMu.Lock()
-	defer r.progressMu.Unlock()
-	if throttle, ok := r.throttles[id]; ok {
-		throttle.lastPush = time.Time{}
-	}
-}
-
 // ---------------------------------------------------------------------------
 // 调度循环（[05 §2]）
 // ---------------------------------------------------------------------------
@@ -621,6 +612,13 @@ func (s *Service) runPlan(ctx context.Context, plan store.Plan) {
 	// 不成立，会回报改路信号，executePlan 据此按 §4.0 第二步改一次路。
 	result, runErr := s.executePlan(planCtx, writeCtx, plan, source, dirs)
 
+	// 下载执行期可能远超 dbWriteTimeout（大文件是常态），上面那扇写库窗口此时
+	// 可能已经过期。终态写库必须重新开窗，否则下载完成后 MarkPlanCompleted
+	// 会以 "context deadline exceeded" 失败，计划永远停在 running（真机 B 站
+	// 回归：下载 10.65s > 10s 后复现）。
+	writeCtx, cancelWrite = dbContext(ctx)
+	defer cancelWrite()
+
 	if runErr != nil {
 		s.handleFailure(writeCtx, plan, runErr)
 		return
@@ -710,7 +708,13 @@ func (s *Service) executePlan(
 
 		// 改路必须让用户看得见（B-316），但**不增加 attempt_count**（B-315）：
 		// 它发生在同一次执行内，用户看到的仍是"第一次尝试"。
-		if err := s.store.UpdatePlanResolvedKind(writeCtx, plan.ID, next); err != nil {
+		// 执行期可能超过 dbWriteTimeout：第一次尝试（页面解析/探测）耗时过长时，
+		// 调用方在下载开始前创建的 writeCtx 可能已经过期，因此改路写库必须
+		// 用当时新建的窗口，否则本可降级成功的计划会因写库超时直接失败。
+		routeCtx, cancelRoute := dbContext(planCtx)
+		err := s.store.UpdatePlanResolvedKind(routeCtx, plan.ID, next)
+		cancelRoute()
+		if err != nil {
 			// 状态已经变了（用户点了停止、记录被删）：不再改路，按原样上报这次的结果。
 			return result, runErr
 		}

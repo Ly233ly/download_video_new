@@ -1,0 +1,46 @@
+{
+  "aweme_detail": {
+    "aweme_id": "7710942662261493007",
+    "desc": "第2集 |德剧《暗黑》第一季 | 解说第二期 时间开始缠绕，所有人都逃不开时间闭环。#了不起的精讲团#影视经典补完计划#暗黑#悬疑#烧脑悬疑",
+    "video": {
+      "duration": 1148246,
+      "cover": {
+        "url_list": [
+          "https://p3-pc-sign.douyinpic.com/image-cut-tos-priv/95069b2b243088ba534722181c1ffa90~tplv-dy-resize-origshort-autoq-75:330.jpeg?lk3s=138a59ce&x-expires=2111461200&x-signature=trQ6Vne6R84m3XBS6TxuomMN2s0%3D&from=327834062&s=PackSourceEnum_AWEME_DETAIL&se=false&sc=cover&biz_tag=pcweb_cover&l=202612011320161BAB15EF071058C38AA6"
+        ]
+      },
+      "play_addr": {
+        "data_size": 132729034,
+        "height": 1080,
+        "width": 1920,
+        "url_list": [
+          "https://v11-weba.douyinvod.com/e3a9b1e705a04d6cc9465941178c8939/6b0e87bc/video/tos/cn/tos-cn-ve-15/o49IgElj9IgQrAHfGK2AQs74914DABF2CajAeY/?a=6383&ch=26&cr=3&dr=0&lr=all&cd=0%7C0%7C0%7C3&cv=1&br=903&bt=903&cs=0&ds=4&ft=4TMWc6DhppftafLBMso.C_fauVq0InEQBL2c6Bdi9kcW2QdHDDv_Ahno0BCvnusZ.&mime_type=video_mp4&qs=0&rc=NTwzNjg7ZDk7Ojg0NDpoaEBpanQzcWw5cmdmZjMzNGkzM0AvYDMxYDIxNmExL15jYDVgYSNxbGpqMmRrMS5hLS1kLS9zcw%3D%3D&btag=c0000e00038000&cquery=100K_100o_100w_100B_100H&dy_q=1796102416&feature_id=37f92ebd2877ae8e7eba995d406c5150&l=202612011320161BAB15EF071058C38AA6"
+        ]
+      },
+      "bit_rate_audio": [
+        {
+          "audio_quality": 5,
+          "audio_meta": {
+            "bitrate": 51913,
+            "size": 7451081,
+            "url_list": {
+              "main_url": "https://v11-weba.douyinvod.com/3739c1dc457cf4e3a18871384e39861e/6b0faf0c/video/tos/cn/tos-cn-vd-0026/o8rAICaAADEDMgAA7ybBfF5lIACa2gea9sAwvA/media-audio-und-mp4a/?a=6383&ch=0&cr=8&dr=0&er=1&lr=default&cd=0%7C0%7C0%7C3&cv=1&br=50&bt=50&cs=0&mime_type=video_mp4&qs=12&rc=OmRkNDVlPDNnNTw4NDU1M0BpanQzcWw5cmdmZjMzNGkzM0A1LzUvLzI1NjMxYmAvM2M2YSNxbGpqMmRrMS5hLS1kLS9zcw%3D%3D&btag=c0000e00038000&cquery=100w_100o&dy_q=1796102416&l=202612011320161BAB15EF071058C38AA6",
+              "backup_url": "https://v26-web.douyinvod.com/1ff5c6306a4c90fa34b32dace07f3c07/6b0faf0c/video/tos/cn/tos-cn-vd-0026/o8rAICaAADEDMgAA7ybBfF5lIACa2gea9sAwvA/media-audio-und-mp4a/?a=6383&ch=0&cr=8&dr=0&er=1&lr=default&cd=0%7C0%7C0%7C3&cv=1&br=50&bt=50&cs=0&mime_type=video_mp4&qs=12&rc=OmRkNDVlPDNnNTw4NDU1M0BpanQzcWw5cmdmZjMzNGkzM0A1LzUvLzI1NjMxYmAvM2M2YSNxbGpqMmRrMS5hLS1kLS9zcw%3D%3D&btag=c0000e00038000&cquery=100w_100o&dy_q=1796102416&l=202612011320161BAB15EF071058C38AA6"
+            }
+          }
+        },
+        {
+          "audio_quality": 6,
+          "audio_meta": {
+            "bitrate": 61251,
+            "size": 8791419,
+            "url_list": {
+              "main_url": "https://v11-weba.douyinvod.com/ef61276c779d45588e8a36d35b5f9c3a/6b0faf0c/video/tos/cn/tos-cn-vd-0026/oEERwA9AIAAfigACArAge7aMCBFIa8ADsFD2pl/media-audio-und-mp4a/?a=6383&ch=0&cr=8&dr=0&er=1&lr=default&cd=0%7C0%7C0%7C3&cv=1&br=59&bt=59&cs=4&mime_type=video_mp4&qs=15&rc=Nzc4Njo2ZmhlNDs8O2lnNUBpanQzcWw5cmdmZjMzNGkzM0AuXjJfL2JeNV9jXjUzX14wYSNxbGpqMmRrMS5hLS1kLS9zcw%3D%3D&btag=c0000e00038000&cquery=100w_100o&dy_q=1796102416&l=202612011320161BAB15EF071058C38AA6",
+              "backup_url": "https://v26-web.douyinvod.com/be306b4d6d7831ef6daf051fbc609590/6b0faf0c/video/tos/cn/tos-cn-vd-0026/oEERwA9AIAAfigACArAge7aMCBFIa8ADsFD2pl/media-audio-und-mp4a/?a=6383&ch=0&cr=8&dr=0&er=1&lr=default&cd=0%7C0%7C0%7C3&cv=1&br=59&bt=59&cs=4&mime_type=video_mp4&qs=15&rc=Nzc4Njo2ZmhlNDs8O2lnNUBpanQzcWw5cmdmZjMzNGkzM0AuXjJfL2JeNV9jXjUzX14wYSNxbGpqMmRrMS5hLS1kLS9zcw%3D%3D&btag=c0000e00038000&cquery=100o_100w&dy_q=1796102416&l=202612011320161BAB15EF071058C38AA6"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

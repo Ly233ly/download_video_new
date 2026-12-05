@@ -235,6 +235,21 @@ type Options struct {
 	// nil 表示未接线：页面地址不规范化、解析失败一律报 `page_resolve_failed`，
 	// 与没有适配器的行为完全一致。
 	PageHints PageHints
+	// ProxyMode 是本次取字节走哪条代理路径的**观测值**（[17 §4.3] 的 `proxy_mode`）：
+	// [ProxyModeSystem]（经系统代理）或 [ProxyModeDirect]（直连）。
+	//
+	// 引擎自己不知道系统代理配置，由装配层（`internal/app`）读一次 Windows 系统
+	// 代理后注入（B-314）。零值按直连处理——没有注入就等于没有经系统代理这条
+	// 路径（[17 §4.3] 的 R1：日志不允许空串/unknown）。
+	ProxyMode string
+	// ProxyURL 是系统代理地址（如 `http://127.0.0.1:7890`），供 **FFmpeg/FFprobe
+	// 子进程**取网络输入时使用；空串表示直连。
+	//
+	// 为什么必须单独注入：[HTTPClient] 只覆盖本包自己发起的请求，而 P2 的清单
+	// 与独立音频轨是 FFmpeg 自己读的——子进程不继承 Go 的 `transport.Proxy`，
+	// 不显式传 `-http_proxy` 就会直连（[17 §4.3] 的 `proxy_mode=system` 也就
+	// 只覆盖直链、名不副实）。本地文件输入不加这个参数，见 [Downloader.mergeTracks]。
+	ProxyURL string
 	// ToolTimeout 是单次工具调用的上限；0 时用 [DefaultToolTimeout]。
 	ToolTimeout time.Duration
 	// OutputLimit 是工具输出的捕获上限；0 时用 [DefaultOutputLimit]。
@@ -267,6 +282,15 @@ func DefaultHTTPClient() *http.Client {
 	}
 }
 
+// errCrossOriginRedirect 是"重定向到不同来源、被 [sameHostRedirectOnly] 拒绝"的
+// 哨兵错误（[17 §4.2.1]）。
+//
+// 为什么必须是哨兵：`net/http` 会把 CheckRedirect 返回的错误包进 `*url.Error`
+// （文本含完整签名 URL），[scrubURLError] 必须能在洗掉 URL 之后仍用 `errors.Is`
+// 认出它（[17 §4.2.2]）；用普通 `errors.New` 就只剩一句无法分类的文本，
+// 上层只好落成可重试的 download_failed。文案固定，**不含 URL**（B-303 / [12 §3.3] 的 E3）。
+var errCrossOriginRedirect = errors.New("重定向到不同来源，已中止以保护请求凭据")
+
 // sameHostRedirectOnly 只允许重定向到**与初始请求完全同一个源**（scheme + host + port）。
 //
 // 这是 B-304 的落实（"[05 §4.2] 页面解析凭据不得转发给不同主机的媒体 CDN"）：
@@ -276,13 +300,17 @@ func DefaultHTTPClient() *http.Client {
 // 发现跨源时**中止重定向并报错**，而不是"去掉凭据继续跟随"：
 // 后者会把"用户给的地址其实指向别处"这件事藏起来，用户只看到下载失败；
 // 而它更可能是链接被改写或链路被劫持，值得报错而不是静默降级。
+//
+// 跨源分支返回**哨兵错误** [errCrossOriginRedirect] 而不是普通 `errors.New`：
+// 上层要能在洗错之后仍用 `errors.Is` 认出它、映射成专用的不可重试码
+// （[17 §4.2]）。文案固定且**不含 URL**（B-303 / [12 §3.3] 的 E3）。
 func sameHostRedirectOnly(req *http.Request, via []*http.Request) error {
 	if len(via) >= MaxRedirects {
 		return errors.New("重定向次数过多")
 	}
 	origin := via[0].URL
 	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
-		return errors.New("重定向到不同来源，已中止以保护请求凭据")
+		return errCrossOriginRedirect
 	}
 	return nil
 }
@@ -305,8 +333,14 @@ type Downloader struct {
 	outLimit  int
 	progress  time.Duration
 	rangeOn   bool
+	// proxyURL 是注入的系统代理地址（空 = 直连），只用于 FFmpeg/FFprobe
+	// 的网络输入（见 [Options.ProxyURL]）。
+	proxyURL string
 	// pageHints 是站点适配器的页面解析提示；nil = 未接线（见 [Options.PageHints]）。
 	pageHints PageHints
+	// obs 是失败日志的固定观测字段（[17 §4.3]）：构造期就归一化，
+	// 保证每条 event=download_failed 都带合法枚举（R1）。
+	obs FailureObservability
 
 	// plans 是每计划的串行锁，见 [Downloader.Run]。用 `sync.Map` 是因为
 	// 它的 `LoadOrStore` 不会出现"先查后插"的窗口——那两个窗口之间
@@ -352,7 +386,9 @@ func New(tools *Toolset, opts Options) (*Downloader, error) {
 		toolWait:  toolTimeout,
 		outLimit:  outLimit,
 		progress:  interval,
+		proxyURL:  strings.TrimSpace(opts.ProxyURL),
 		pageHints: opts.PageHints,
+		obs:       FailureObservability{ProxyMode: opts.ProxyMode}.normalized(),
 		// 零值 = 启用续传（见 Options.DisableRangeResume 的说明）。
 		rangeOn: !opts.DisableRangeResume,
 	}
@@ -363,6 +399,30 @@ func New(tools *Toolset, opts Options) (*Downloader, error) {
 		d.denoPath = tools.Deno.Path
 	}
 	return d, nil
+}
+
+// httpProxyOption 是 FFmpeg/FFprobe 的 HTTP 代理解析参数名。
+//
+// 它是**按输入生效**的协议选项（与 `-headers` 同理）：一次调用里有第二个
+// `-i` 时，必须在那份输入前再写一次，否则那份输入仍直连。
+const httpProxyOption = "-http_proxy"
+
+// appendProxyForInput 在“网络输入”之前追加系统代理参数，返回新的参数切片。
+//
+// 只对 http(s) 输入追加：本地文件（P1 校验、P3 合并）不经过网络，加了只会
+// 让 FFmpeg 把代理当成下一份输入的协议选项，语义混乱。`ProxyURL` 为空时
+// 原样返回——无代理环境下的参数与改造前逐字节一致。
+func (d *Downloader) appendProxyForInput(args []string, input string) []string {
+	if d.proxyURL == "" || !isNetworkInput(input) {
+		return args
+	}
+	return append(args, httpProxyOption, d.proxyURL)
+}
+
+// isNetworkInput 判断工具输入是不是 http(s) 网络地址。
+func isNetworkInput(input string) bool {
+	lower := strings.ToLower(strings.TrimSpace(input))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 // Run 执行一次 P1 直链下载：取字节 → FFprobe 校验 → 原子交付。
@@ -539,12 +599,15 @@ func (d *Downloader) downloadDirect(
 
 	resp, rangeSent, err := d.openMedia(ctx, req, resumeAt)
 	if err != nil {
-		return d.fail(req, CodeDownloadFailed, err)
+		// 码从错误链里取（跨源重定向 → 不可重试的专用码），缺省才是 download_failed
+		// （[17 §4.2.3] 的第 4 条）。
+		return d.fail(req, fetchErrorCode(err, CodeDownloadFailed), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	// total 是**本次结束后分片应有的总长**；0 表示未知（[05 §4.1] 的进度语义）。
-	total := req.TotalBytes
+	// 下面每个状态码分支都会显式赋值，这里的零值只是兜底。
+	var total int64
 	appendMode := false
 
 	switch resp.StatusCode {
@@ -825,8 +888,10 @@ func (d *Downloader) validate(
 func (d *Downloader) validateDuration(_ Request, _ ProbeInfo) error { return nil }
 
 // fail 记一条失败事件并返回带码错误。
+//
+// 观测字段来自构造期归一化过的 `d.obs`（[17 §4.3]），与 map 里的码一起落日志。
 func (d *Downloader) fail(req Request, code Code, cause error) error {
-	logFailure(code, req.PlanID, cause)
+	logFailure(code, req.PlanID, d.obs, cause)
 	return ErrorOf(code, cause)
 }
 

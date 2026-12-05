@@ -2,8 +2,6 @@
 
 本文定义代码结构、命名、错误处理、日志、测试与提交规则。
 
----
-
 ## 1. 目录与包
 
 ### 1.1 职责
@@ -19,35 +17,19 @@
 | `adapters/` | 站点适配器声明与站点文档（唯一事实源） | 写公共发现逻辑（[14](14-SITE-ADAPTERS.md)） |
 | `design/` | 界面设计稿与设计稿自检（**不参与构建**） | 被 `frontend/` 引用为运行时资源 |
 
-`design/_check.mjs` 是**设计稿自检脚本**，职责与限制见 [09 §4.2](09-UI.md)，此处不重复。它是防止"文档与设计稿各写一套值"的机械手段（设计原则 3），改了设计稿或改了 09 §4 之后都要跑一次。
+`design/_check.mjs` 是**设计稿自检脚本**，职责与限制见 [09 §4.2](09-UI.md)，此处不重复；它是防止「文档与设计稿各写一套值」的机械手段（设计原则 3），改了设计稿或 09 §4 之后都要跑一次。该脚本在阶段 1 用真实前端工程重建设计系统后即可退役，届时职责由 §10 `Z3` 的契约校验脚本承接。
 
-> 该脚本在阶段 1 用真实前端工程重建设计系统后即可退役；届时它的职责由 §10 `Z3` 的契约校验脚本承接。
-
-> **`frontend/` 会污染 Go 的包遍历（实测）**：`frontend/` 是 npm 项目，但 `node_modules` 里夹带第三方 Go 源码——`go list ./...` 实测出现 `frontend/node_modules/flatted/golang/pkg/flatted`。裸 `go vet ./...` / `go test ./...` 会下探进去编译它们，其中任何一个不能编译，全仓门禁就会**以与本项目无关的理由**失败。
+> **`frontend/` 会污染 Go 的包遍历（实测）**：`frontend/` 是 npm 项目，但 `node_modules` 里夹带第三方 Go 源码——`go list ./...` 实测出现 `frontend/node_modules/flatted/golang/pkg/flatted`，裸 `go vet ./...` / `go test ./...` 会下探编译它们，其中任何一个不能编译，全仓门禁就会**以与本项目无关的理由**失败。**不要**用嵌套 `go.mod` 隔离：`//go:embed` **不允许跨模块**嵌入，`main.go` 的 `//go:embed all:frontend/dist` 会直接编译失败（实测 `cannot embed directory frontend/dist: in different module`）；把前端产物移出 `frontend/` 属于架构改动（[01](01-ARCHITECTURE.md)）。所以 Go 命令范围**显式给出**：`build/check-go.ps1` 用 `git ls-files '*.go'` 反推本项目包目录——以「仓库跟踪的文件」为准，天然排除 `node_modules` 与忽略项，且新增顶层包不需要改脚本；手工跑测试用 `go test ./ ./internal/...`，不要裸 `./...`。干净克隆里还要**先构建前端**才能跑任何 Go 命令：`main.go` 的 `//go:embed all:frontend/dist` 要求该目录存在（缺它实测报 `pattern all:frontend/dist: no matching files found`；前端产物不入库，`.gitignore` 排除了 `dist/`），`wails build` 会自己先做这一步，`build/check-go.ps1` 对该前置做了显式检查并按「未执行」处理。
 >
-> **不要**用「在 `frontend/` 放嵌套 `go.mod`」来隔离：`//go:embed` **不允许跨模块**嵌入，加了之后 `main.go` 的 `//go:embed all:frontend/dist` 会直接编译失败（实测 `cannot embed directory frontend/dist: in different module`）；把前端产物移出 `frontend/` 属于架构改动（[01](01-ARCHITECTURE.md)），代价更大。
+> **含中文的 `.ps1` 必须存为 UTF-8 with BOM**：Windows PowerShell 5.1 会把无 BOM 的脚本按系统 ANSI 代码页解码，中文注释与字符串变乱码后**可能连引号配对都错**（实测 `build/check-go.ps1` 无 BOM 时报 `MissingEndCurlyBrace` 无法解析）。纯 ASCII 脚本（如 [`tools/Check-ContractCoverage.ps1`](../tools/Check-ContractCoverage.ps1)）不受影响，故两种写法均可，但**要么全 ASCII，要么带 BOM**。
 >
-> 所以 Go 命令的范围**显式给出**：`build/check-go.ps1` 用 `git ls-files '*.go'` 反推本项目自己的包目录——以「仓库跟踪的文件」为准，天然排除 `node_modules` 与一切忽略项，且**新增顶层包时不需要改脚本**。手工跑测试同理，用 `go test ./ ./internal/...`，不要用裸 `./...`。
->
-> 干净克隆里还要**先构建前端**才能跑任何 Go 命令：`main.go` 的 `//go:embed all:frontend/dist` 要求该目录存在，缺它实测报 `pattern all:frontend/dist: no matching files found`（前端产物不入库，`.gitignore` 排除了 `dist/`）。`wails build` 会自己先做这一步；`build/check-go.ps1` 对该前置做了显式检查并按「未执行」处理。
-
-> **含中文的 `.ps1` 必须存为 UTF-8 with BOM**：Windows PowerShell 5.1 会把无 BOM 的脚本按系统 ANSI 代码页解码，中文注释与字符串变乱码后**可能连引号配对都错**——实测 `build/check-go.ps1` 无 BOM 时报 `MissingEndCurlyBrace` 直接无法解析。纯 ASCII 写的脚本（如 [`tools/Check-ContractCoverage.ps1`](../tools/Check-ContractCoverage.ps1)）不受影响，因此两种写法都可以，但**要么全 ASCII，要么带 BOM**。
-
 ### 1.2 包划分
 
 见 [01 §3](01-ARCHITECTURE.md)。包名必须与职责一一对应，**禁止**出现 `utils`、`common`、`helpers` 这类无边界包。
 
 ### 1.3 依赖方向
 
-```text
-cmd → internal/*
-internal/* → internal/platform
-任意 → （尽量少的外部依赖）
-```
-
-**禁止**循环依赖。
-
----
+依赖方向：`cmd → internal/*`；`internal/* → internal/platform`；任意 →（尽量少的外部依赖）。**禁止**循环依赖。
 
 ## 2. 命名
 
@@ -65,15 +47,11 @@ internal/* → internal/platform
 
 **契约标注**：只在实现**关键外部行为**（文件删除、代理恢复、秘密边界）的函数上标注契约编号，例如 `// B-402`。**不做机器扫描，不要求全覆盖。**
 
----
-
 ## 3. 错误处理
 
 ### 3.1 错误码
 
-- 错误码是**稳定枚举**，一经发布不得改变语义。
-- 清单见 [05 §7](05-DOWNLOAD.md)、[08 §9](08-EAGLE-IDM.md)。
-- 面向用户的错误必须映射为**可安全展示的中文消息**。
+错误码是**稳定枚举**，一经发布不得改变语义；清单见 [05 §7](05-DOWNLOAD.md)、[08 §9](08-EAGLE-IDM.md)；面向用户的错误必须映射为**可安全展示的中文消息**。
 
 ### 3.2 分类与处理
 
@@ -93,8 +71,6 @@ internal/* → internal/platform
 | E3 | 在错误消息中包含路径、URL 或秘密 |
 | E4 | 无超时的网络、进程或数据库调用 |
 | E5 | 用错误信息做流程控制 |
-
----
 
 ## 4. 日志
 
@@ -122,13 +98,9 @@ internal/* → internal/platform
 
 ### 4.3 禁止记录
 
-**日志中不得出现任何秘密**（Cookie、`Authorization`、完整签名 URL、`decode_key`、解密键）。
+**日志中不得出现任何秘密**（Cookie、`Authorization`、完整签名 URL、`decode_key`、解密键）。路径可以出现在**本地日志**中便于排错，但**不得出现在诊断导出**与用户可见错误消息中。
 
-路径可以出现在**本地日志**中便于排错，但**不得出现在诊断导出**与用户可见错误消息中。
-
-**开发者调试采集是唯一例外**（[04 §2.7](04-INTERFACES.md)）：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录完整 URL（含签名 query）、完整请求头 / 响应头值（Cookie、`Authorization`、Referer、Origin、UA、Range、Set-Cookie、ETag 等）、`document.cookie`、localStorage / sessionStorage、页面 HTML 与 video 全字段。这是为了复现"为什么页面没有候选""为什么这次下载失败"而刻意保留的完整值——半脱敏的快照无法定位签名、Cookie 或请求头相关的问题。
-
-但该文件因此是**敏感文件**：只允许本地排障使用，不要分享、不要提交仓库、不要贴到 issue/聊天；排障结束后可删除整个 `debug/` 目录。"仅开关开启时采集""快照不写 `chrome.storage`""Service Worker 休眠丢内存环"这三条边界不变。除这个显式开关下的例外，日志与其他诊断导出仍遵守上面的禁止记录规则。
+**开发者调试采集是唯一例外**（[04 §2.7](04-INTERFACES.md)）：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录完整 URL（含签名 query）、完整请求头/响应头值（Cookie、`Authorization`、Referer、Origin、UA、Range、Set-Cookie、ETag 等）、`document.cookie`、localStorage / sessionStorage、页面 HTML 与 video 全字段——这是为了复现「为什么页面没有候选」「为什么这次下载失败」而刻意保留的完整值，半脱敏的快照无法定位签名、Cookie 或请求头相关的问题。但该文件因此是**敏感文件**：只允许本地排障使用，不要分享、不要提交仓库、不要贴到 issue/聊天，排障结束后可删除整个 `debug/` 目录；"仅开关开启时采集""快照不写 `chrome.storage`""Service Worker 休眠丢内存环"三条边界不变。除该显式开关下的例外，日志与其他诊断导出仍遵守上述禁止记录规则。
 
 ### 4.4 性能记录
 
@@ -142,11 +114,9 @@ internal/* → internal/platform
 | --- | --- | --- |
 | 单个文件上限 | **10 MB** | 达到即轮转；**只按大小触发** |
 | 保留的轮转文件数 | **5** | 当前活动文件**之外**最多 5 个历史文件，故磁盘占用上限约 **60 MB** |
-| 按天 / 按龄清理 | **不设** | 不额外按天数清理——有界性由大小轮转保证，不再引入一条会随时间漂移的规则 |
+| 按天 / 按龄清理 | **不设** | 不额外按天数清理——有界性由大小轮转保证，不引入会随时间漂移的规则 |
 
 落点：`internal/logging/logging.go` 的 `maxSizeMB = 10` / `maxBackups = 5`，且**不设** `MaxAge`（即不按龄删除）；日志目录见 [01 §8](01-ARCHITECTURE.md) 的 `logs\`。
-
----
 
 ## 5. 测试
 
@@ -172,11 +142,7 @@ internal/* → internal/platform
 
 ### 5.3 禁止
 
-- 测试之间共享可变全局状态
-- 依赖执行顺序
-- 跳过失败测试而不记录原因
-
----
+**禁止**：测试之间共享可变全局状态；依赖执行顺序；跳过失败测试而不记录原因。
 
 ## 6. 提交与门禁
 
@@ -215,8 +181,6 @@ internal/* → internal/platform
 
 生成物**必须**带 `"generated": true` 与来源标记，便于识别误改。
 
----
-
 ## 7. 文档同步
 
 **规则**：**行为或架构边界**变更必须同步文档。普通实现细节、内部重构、缺陷修复**不需要**。文档与实现冲突时，先改文档再改代码。
@@ -239,7 +203,7 @@ internal/* → internal/platform
 | --- | --- |
 | 当前版本 | `2.0.0` |
 | 版本位置 | Go 常量（`internal/app/version.go` 的 `Version`）、前端清单（`frontend/package.json`）、扩展清单（`extension/manifest.json`——**第一版只有 Chromium 一份**，见 [07 §10](07-EXTENSION.md) 的 `E3`）、Wails 项目配置（`wails.json` 的 `info.productVersion`） |
-| 安装器资源 | **不是独立版本源**：`project.nsi` 里的 `INFO_PRODUCTVERSION` 是被注释掉的默认值（该文件头部已说明模板替换在这里不生效），实际由 `wails_tools.nsh` 从 ProjectInfo 注入——也就是源自 `wails.json` |
+| 安装器资源 | **不是独立版本源**：`project.nsi` 里的 `INFO_PRODUCTVERSION` 是被注释掉的默认值（文件头部已说明模板替换在此不生效），实际由 `wails_tools.nsh` 从 ProjectInfo 注入——即源自 `wails.json` |
 | 一致性 | 提交前用 [`tools/Check-BrandVersion.ps1`](../tools/Check-BrandVersion.ps1) 机械校验上述**四处**一致（门禁 `T-BRAND-03`）。脚本只读，退出码 `0`/`1`/`2`（`2` = 有源读不到，**不得视为通过**） |
 
 ### 8.2 依赖
@@ -254,12 +218,10 @@ internal/* → internal/platform
 | 禁止 | 引入与既有能力重复的大型框架 |
 
 > `go.sum` 只记录校验和，**不是**依赖选择清单；依赖版本与工具链版本以 `go.mod` 为准。
-
+>
 ### 8.3 外部工具版本
 
 FFmpeg、FFprobe、yt-dlp、Deno 固定版本并记录校验和（[10 §5.4](10-DISTRIBUTION.md)）。
-
----
 
 ## 9. 禁止事项
 
@@ -276,8 +238,6 @@ FFmpeg、FFprobe、yt-dlp、Deno 固定版本并记录校验和（[10 §5.4](10-
 | C9 | 引入构建步骤到浏览器扩展 |
 | C10 | 修改旧项目 `E:\Users\MSI\Desktop\codex_download` |
 
----
-
 ## 10. 待确认
 
 | # | 项 | 何时确认 |
@@ -285,4 +245,4 @@ FFmpeg、FFprobe、yt-dlp、Deno 固定版本并记录校验和（[10 §5.4](10-
 | ~~Z1~~ | ~~静态分析与格式化的具体工具链~~ **已定**：格式化 `gofmt`（标准库、无配置）；静态检查 `go vet` + **`golangci-lint`**（启用 `errcheck` / `govet` / `ineffassign` / `staticcheck` / `unused`）。落点 `build/check-go.ps1`，由 §6.2 门禁第 1 项调用。**不引入** `gosec`（本项目的对手是自己出的 bug，见 [ADR-003](adr/ADR-003-simplified-security.md)），也不用全量 linter 集（噪声大） | 已解决 |
 | ~~Z2~~ | ~~前端类型检查与测试框架~~ **已定**：类型检查 `tsc --noEmit`（`strict`）；lint 用 ESLint（`typescript-eslint` + `eslint-plugin-react-hooks` 的 `recommended-latest`，[16 §5.1 C3](16-FRONTEND.md) 要求）；格式化 Prettier（含 `prettier-plugin-tailwindcss`）；测试 **Vitest** + `@testing-library/react` + `jsdom`。落点 `frontend/package.json` 的 `check` / `test` 脚本，由 §6.2 门禁第 4 项调用 | 已解决 |
 | Z3 | **契约编号引用有效性**的校验脚本：扫描 `docs/` 中出现的 `B-xxx` / `P-1xx` / `A-1xx` 与源码中的 `// B-xxx` 标注，报告指向不存在编号的引用、以及 02/07/14 中定义但从未被 11 覆盖的编号。**它只查引用有效性，不要求每条契约都被标注**（与 §2 的契约标注规则一致）。**主体已落地**：`tools/Check-ContractCoverage.ps1` 已覆盖"定义 → 11 覆盖"与 `B-101/102` 式分组展开（`RESULT: OK`：**B 123 · P 10 · A 22**，2026-10-16 复跑值；落地当时是 B 120 · P 10 · A 17）。**阶段 1 收尾两项**：① `docs/` 中出现的编号必须存在于对应定义文档（反向检查）；② [11 §2](11-ACCEPTANCE.md) 每行必须带「类型」列——缺口实例：`T-UI-08` 曾缺列，使 117 项里只有 116 项带类型（`98+17+1≠117`）。源码 `// B-xxx` 扫描待源码出现后启用 | 部分已解决（阶段 1 收尾） |
-| ~~Z4~~ | ~~日志保留量的最终值~~ **已定**：单个文件 **10 MB**、保留 **5 个**轮转文件（总量上限约 **60 MB**）、**不额外按天清理**。**定义在 §4.5**，本行只引用、不重复第二份。依据：① 这三个值 12 §4.5 早已写入（"10 MB × 5 个文件"），本次只是把它从"默认"确认为**最终值**，取值不变；② 实现现状 `log/slog` + `lumberjack`（[`internal/logging/logging.go`](../internal/logging/logging.go) 的 `maxSizeMB = 10` / `maxBackups = 5` / 未设 `MaxAge`）与之一致，**不需要改实现**；③ 不按天清理的理由：§4.5 规定的是按**大小**轮转，全篇没有按时间的日志规则，而 [03 §2.4](03-DATA.md) 的 `cache_retention_days` 作用域是**缓存目录**（`临时`/`预览` 的归属见 [05 §11](05-DOWNLOAD.md)），不覆盖 [01 §8](01-ARCHITECTURE.md) 的 `logs\`；④ 6 个文件的硬上界已经满足"避免无限增长"，再叠加按天清理只会让排错可用的历史长度不确定 | 已解决 |
+| ~~Z4~~ | ~~日志保留量的最终值~~ **已定**：单个文件 **10 MB**、保留 **5 个**轮转文件（总量上限约 **60 MB**）、**不额外按天清理**。**定义在 §4.5**，本行只引用、不重复第二份。依据：① 这三个值 §4.5 早已写入（"10 MB × 5 个文件"），本次只是从"默认"确认为**最终值**，取值不变；② 实现现状 `log/slog` + `lumberjack`（[`internal/logging/logging.go`](../internal/logging/logging.go) 的 `maxSizeMB = 10` / `maxBackups = 5` / 未设 `MaxAge`）与之一致，**不需要改实现**；③ 不按天清理的理由：§4.5 规定的是按**大小**轮转，全篇没有按时间的日志规则，而 [03 §2.4](03-DATA.md) 的 `cache_retention_days` 作用域是**缓存目录**（`临时`/`预览` 的归属见 [05 §11](05-DOWNLOAD.md)），不覆盖 [01 §8](01-ARCHITECTURE.md) 的 `logs\`；④ 6 个文件的硬上界已满足"避免无限增长"，再叠加按天清理只会让排错可用的历史长度不确定 | 已解决 |

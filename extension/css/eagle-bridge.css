@@ -80,14 +80,15 @@
 html,
 body.popupBody {
     width: 396px; /* 设计稿弹窗宽度（mockup.html:217-222 `.ext`） */
-    min-width: 396px;
     height: 574px;
-    min-height: 574px;
-    max-height: 574px;
     margin: 0;
     overflow: hidden;
     background: var(--bridge-bg);
 }
+
+/* 弹窗高度可能被屏幕/窗口夹小、侧边栏宽度也可能小于 396px：此时由
+ * js/eagle-bridge-ui.js 的 fitCanvas() 把画布夹到视口，避免 `overflow:hidden`
+ * 把底栏（Eagle 提示）裁掉。这里不再写死 min-width/min-height 阻止收缩。 */
 
 body.popupBody {
     color: var(--bridge-text);
@@ -193,14 +194,20 @@ body.popupBody {
 
 .bridge-page-context {
     display: grid;
+    /* flex-basis 用 0：标题的 max-content 很长，用 auto 做基准会让整行先按
+     * 长标题算溢出、再按比例压缩连接状态（实测「已连接」被压成「已…」）。 */
+    flex: 1 1 0;
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     margin-left: 12px;
     padding-left: 12px;
     border-left: 1px solid var(--bridge-border);
 }
 
+/* 标题栏里页面标题是弹性项：连接状态必须始终可见，标题按剩余宽度省略，
+ * 不再写死 132px（用户截图里长标题只剩 7 个字）。 */
 .bridge-page-title {
-    max-width: 132px;
+    min-width: 0;
     overflow: hidden;
     color: var(--bridge-text);
     font-size: 12.5px;
@@ -221,9 +228,12 @@ body.popupBody {
 /* 连接状态：徽标（09 §4.7：全圆角、底色为语义色 10~12% 透明） */
 .bridge-connection {
     display: inline-flex;
+    /* 连接状态是固定文案的胶囊：不参与收缩，标题去让位。 */
     flex: 0 0 auto;
     align-items: center;
     gap: 6px;
+    max-width: 132px;
+    min-width: 0;
     min-height: 22px;
     margin-left: auto;
     padding: 0 9px;
@@ -233,6 +243,15 @@ body.popupBody {
     border-radius: var(--bridge-r-pill);
     font-size: 11.5px;
     font-weight: 600;
+}
+
+/* 连接状态文案（"已连接/正在连接/软件未启动"）不得把标题栏挤爆，
+ * 极端窄宽度下按省略显示，圆点与颜色仍在。 */
+#bridgeConnectionLabel {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .bridge-connection-dot {
@@ -447,7 +466,9 @@ body.popupBody {
     flex: 0 0 auto;
     flex-direction: column;
     min-height: 0;
-    max-height: 46%;
+    /* 轮播帖要放下「视频 1/N」列表 + 全部下载按钮：46% 在 574px 弹窗里只有
+     * 约 212px，列表滚到底才见按钮（用户真机反馈）。70% 仍可在收起时让位。 */
+    max-height: 70%;
     overflow: hidden;
     background: var(--bridge-surface);
     border-top: 1px solid var(--bridge-border);
@@ -470,14 +491,15 @@ body.popupBody {
 
 .bridge-inspector-summary {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     width: 100%;
     min-height: 34px;
-    padding: 0 14px;
+    padding: 7px 14px;
     color: var(--bridge-text);
     font-size: 12.5px;
     font-weight: 600;
+    line-height: 1.4;
     text-align: left;
     background: transparent;
     border: 0;
@@ -492,6 +514,7 @@ body.popupBody {
     flex: 0 0 auto;
     width: 0;
     height: 0;
+    margin-top: 5px;
     border-top: 5px solid var(--bridge-text-3);
     border-right: 4px solid transparent;
     border-left: 4px solid transparent;
@@ -503,11 +526,16 @@ body.popupBody {
     transform: rotate(0deg);
 }
 
+/* 抽屉标题是「视频质量 · 长标题」：允许换到第二行（最多两行），
+ * 单行时用户截图里标题被截成半句；全文仍可通过 title 悬停查看。 */
 .bridge-inspector-summary-text {
+    display: -webkit-box;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .bridge-inspector {
@@ -562,14 +590,17 @@ body.popupBody {
 }
 
 .bridge-inspector-title {
+    display: -webkit-box;
     margin: 0;
+    max-height: 2.7em; /* 15px × 1.35 × 2 行 */
     overflow: hidden;
     color: var(--bridge-text);
     font-size: 15px;
     font-weight: 650;
     line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .bridge-inspector-meta {
@@ -837,6 +868,102 @@ body.popupBody {
     background: var(--bridge-surface-2);
 }
 
+/* 轮播帖子：帖子内视频列表（详情面板里的多视频选择，不参与候选行高）。
+ * 头部与「全部下载」固定在列表外，只有视频行滚动：8 个视频远超详情抽屉
+ * 高度，整块滚动时用户滑不到尾部的按钮（用户真机反馈）。 */
+.bridge-media-block {
+    clear: both;
+    margin-top: 14px;
+}
+
+.bridge-media-list {
+    max-height: 120px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.bridge-media-list-head {
+    display: grid;
+    gap: 4px;
+}
+
+.bridge-media-list-hint {
+    color: var(--bridge-muted);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+
+.bridge-media-row {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    margin-top: 8px;
+    padding: 8px;
+    background: var(--bridge-surface-2);
+    border: 1px solid var(--bridge-border);
+    border-radius: var(--bridge-r-card);
+}
+
+.bridge-media-thumb {
+    display: grid;
+    width: 56px;
+    height: 36px;
+    place-items: center;
+    overflow: hidden;
+    color: var(--bridge-text-3);
+    background: var(--bridge-track);
+    border-radius: var(--bridge-r-thumb);
+    font-size: 10.5px;
+}
+
+.bridge-media-thumb img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.bridge-media-copy {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+}
+
+.bridge-media-name {
+    overflow: hidden;
+    color: var(--bridge-text);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-media-meta {
+    color: var(--bridge-muted);
+    font-size: 11.5px;
+}
+
+.bridge-media-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+.bridge-media-quality {
+    width: auto;
+    min-width: 108px;
+    max-width: 150px;
+    min-height: 28px;
+}
+
+.bridge-media-download-all {
+    width: 100%;
+    margin-top: 10px;
+}
+
 .bridge-legal-note {
     margin: 10px 0 0;
     color: var(--bridge-muted);
@@ -1050,14 +1177,20 @@ body.popupBody {
     min-width: 0;
 }
 
+/* 底栏说明文字（Eagle 未安装提示等）允许换到第二行：09 §4.8 要求底栏固定，
+ * 但 574px 弹窗里单行省略会把“启动 Eagle 后……”整句裁掉（用户截图）。
+ * 最多两行，底栏高度仍有上限，列表区自动让位。 */
 .bridge-footer .bridge-legal-note {
+    display: -webkit-box;
     flex: 1 1 100%;
     margin: 0;
     overflow: hidden;
     color: var(--bridge-muted);
     font-size: 11.5px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    line-height: 1.45;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1098,6 +1231,7 @@ body.popupBody {
 /* 每行只有 2 个节点（行 + 文本），缩略图由行自身的 `background-image` 承担
  * （PF-A7：200 条候选下 DOM 节点总数 ≤ 60）。 */
 .bridge-row {
+    position: relative;
     display: grid;
     grid-template-columns: 68px minmax(0, 1fr);
     align-items: center;
@@ -1128,18 +1262,44 @@ body.popupBody {
     outline-offset: -2px;
 }
 
+/* 候选行文本占满 56px 行高、分两行显示（仍是每行 2 个 DOM 节点，PF-A7）：
+ *   ::before = 标题（data-title，长标题单行省略，行本身 title 提供全文）
+ *   ::after  = 类型 · 清晰度/音轨 · 时长 · 大小 · 来源 · 资源数（data-meta）
+ * 旧的单行拼接会把标题后面的类型/清晰度挤出可视区，两条候选看起来一模一样。 */
 .bridge-row-text {
+    display: flex;
     grid-column: 2;
+    flex-direction: column;
+    justify-content: center;
+    align-self: stretch;
+    gap: 1px;
+    min-width: 0;
     overflow: hidden;
-    color: var(--bridge-text);
-    font-size: 12.5px;
-    line-height: 1.35;
+}
+
+.bridge-row-text::before,
+.bridge-row-text::after {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.bridge-row-selected .bridge-row-text {
+.bridge-row-text::before {
+    color: var(--bridge-text);
+    font-size: 12.5px;
     font-weight: 600;
+    line-height: 1.35;
+    content: attr(data-title);
+}
+
+.bridge-row-text::after {
+    color: var(--bridge-muted);
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.35;
+    content: attr(data-meta);
 }
 
 /* 技术资源行（B-205 的诊断分区）：缩略图区留空，不给它加载图片。 */
@@ -1147,8 +1307,15 @@ body.popupBody {
     background-image: none !important;
 }
 
-.bridge-row-technical .bridge-row-text {
+.bridge-row-technical .bridge-row-text::before {
     color: var(--bridge-muted);
+}
+
+/* 没有真实封面时占位图是方形下载图标（icons/icon-128.png），
+ * 按 60×40 拉伸会压扁——无封面行改用 40×40 居中。 */
+.bridge-row[data-has-thumb="0"] {
+    background-position: 20px center;
+    background-size: 40px 40px;
 }
 
 /* 任务列表行：缩略图 + 文案 + 操作，结构见 buildTaskRow()。行高由
@@ -1248,7 +1415,7 @@ body.popupBody {
 
 .bridge-sect {
     padding: 9px 14px 4px;
-    color: var(--bridge-faint);
+    color: var(--bridge-muted);
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.4px;
@@ -1281,29 +1448,33 @@ body.popupBody {
     font-weight: 600;
 }
 
-/* 说明只允许一行、11.5px、三级文字色（09 §4.8） */
+/* 说明只允许一行、11.5px、次级文字色（09 §4.8）。
+ * 用 muted（#6b7280，白底对比度 ≈ 4.8:1，达 WCAG AA），不用 faint（≈ 2.6:1）。 */
 .bridge-setting-hint {
     overflow: hidden;
-    color: var(--bridge-faint);
+    color: var(--bridge-muted);
     font-size: 11.5px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* ⓘ：15px 视框（09 §4.7）。内容由 JS 以文本字符 "ⓘ" 填充，
- * 设计稿要求内联 SVG —— 改它需要动 DOM 结构，本次未做。 */
+/* ⓘ：15px 内联 SVG 图标（09 §4.7：图标一律内联 SVG，禁止字体字符拼图）。 */
 .bridge-info {
-    display: inline-grid;
+    display: inline-flex;
     flex: 0 0 auto;
     width: 15px;
     height: 15px;
-    place-items: center;
-    color: var(--bridge-faint);
-    border: 1px solid currentColor;
-    border-radius: 50%;
-    font-size: 10px;
-    line-height: 1;
+    align-items: center;
+    justify-content: center;
+    /* 图标是非文本控件，WCAG 1.4.11 要求 ≥3:1；faint 只有 ≈2.6:1，改用 muted。 */
+    color: var(--bridge-muted);
     cursor: help;
+}
+
+.bridge-info svg {
+    display: block;
+    width: 15px;
+    height: 15px;
 }
 
 .bridge-info:hover,

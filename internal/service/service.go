@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"github.com/Ly233ly/download_video_new/internal/media"
 	"github.com/Ly233ly/download_video_new/internal/store"
+	"strings"
 	"time"
 )
 
@@ -33,6 +34,12 @@ type Deps struct {
 	Eagle EagleProbe
 	// Resolver 解析主机名，用于创建期的内网目标判定（[03 §4.3]）。为 nil 时用系统解析器。
 	Resolver HostResolver
+	// ProxyURL 是装配层解析出的系统代理地址（无代理为空）。
+	//
+	// 创建期 DNS 预检在代理启用时据此**放行解析失败**（[03 §4.3]：本机解析不出
+	// 不代表目标不可达，实际出站由代理完成）；它也转交给缺省引擎，让
+	// FFmpeg/FFprobe 子进程走同一个代理。空串时行为与没有代理时完全一致。
+	ProxyURL string
 	// Now 注入时钟，供测试固定时间（[12 §5.2] 的 T4）。为 nil 时用 time.Now。
 	Now func() time.Time
 	// Version 是产品版本，供健康接口展示。由装配层注入——版本常量的权威位置在 app 包，
@@ -44,6 +51,9 @@ type Deps struct {
 type Service struct {
 	store *store.DB
 	tools *media.Toolset
+	// proxyURL 是系统代理地址；非空时创建期 DNS 解析失败放行（[03 §4.3]），
+	// 见 [Deps.ProxyURL]。
+	proxyURL string
 	// plan 是计划业务与调度的运行时状态（[05]）。集中成一个结构，
 	// 让本骨架在后续阶段加入能力时不必反复改动字段。
 	plan *planRuntime
@@ -65,17 +75,19 @@ func New(deps Deps) (*Service, error) {
 	if deps.Runner == nil {
 		// 引擎构造失败只可能是选项非法（[internal/media] 的 New 语义），
 		// 属启动期装配错误——直接失败而不是留一个"计划永远不动"的半成品。
-		engine, err := NewDownloadRunner(deps.Tools, media.Options{})
+		// 代理地址要带进缺省引擎，否则 P2 的 FFmpeg 子进程仍会直连。
+		engine, err := NewDownloadRunner(deps.Tools, media.Options{ProxyURL: deps.ProxyURL})
 		if err != nil {
 			return nil, fmt.Errorf("构造下载引擎失败: %w", err)
 		}
 		deps.Runner = engine
 	}
 	return &Service{
-		store:   deps.Store,
-		tools:   deps.Tools,
-		plan:    newPlanRuntime(deps),
-		uploads: newUploadRegistry(),
+		store:    deps.Store,
+		tools:    deps.Tools,
+		proxyURL: strings.TrimSpace(deps.ProxyURL),
+		plan:     newPlanRuntime(deps),
+		uploads:  newUploadRegistry(),
 	}, nil
 }
 

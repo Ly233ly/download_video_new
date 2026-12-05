@@ -23,18 +23,12 @@
 状态取值见 [03 §3.1](03-DATA.md)。
 
 ```text
-              ┌──────────┐
-              │  queued  │◄──── 重试到期 / 手动重试
-              └────┬─────┘
-                   ▼
-             ┌───────────┐      phase：
-             │  running  │      downloading → merging → validating
-             └─────┬─────┘
-                   │
-        ┌──────────┼──────────┐
-        ▼          ▼          ▼
-   completed    failed    canceled
-    （终态）    （终态）    （终态）
+queued ──► running：phase（downloading → merging → validating）随路径推进，不改变 status
+  ▲            │
+  │            ├──(校验通过并交付)──► completed
+  │            ├──(不可重试 / 重试耗尽)──► failed（仅手动重试）
+  │            └──(用户停止)──► canceled（任意非终态）
+  └──(可重试失败：attempt_count+1、写 next_attempt_at)
 ```
 
 下载完成后**不再有导入相关状态**。需要导入时由 `jobs` 承接（见 [08](08-EAGLE-IDM.md)）。
@@ -59,14 +53,12 @@
 
 ### 2.2 硬性约束
 
-1. 只有 `completed` 允许 `progress = 100`。
-2. 用户在校验阶段停止后，**完成状态不得覆盖取消状态**（B-308）。
-3. `completed` / `failed` / `canceled` 是终态：不再自动调度；`failed` 只能手动重试。
-4. 每次状态写入同时更新 `updated_at`。
-5. `status = running` 时 `phase` 必须有值。
-6. **下载与导入互不阻塞**：`plan` 完成后即为终态，导入失败**不回退** `plan` 状态。
+1. 只有 `completed` 允许 `progress = 100`；`completed` / `failed` / `canceled` 是终态：不再自动调度，`failed` 只能手动重试。
+2. 用户在校验阶段停止后，**完成状态不得覆盖取消状态**（B-308）；每次状态写入同时更新 `updated_at`；`status = running` 时 `phase` 必须有值。
+3. **下载与导入互不阻塞**：`plan` 完成后即为终态，导入失败**不回退** `plan` 状态。
 
 ---
+
 ## 3. 创建计划
 
 ### 3.1 入参
@@ -109,9 +101,7 @@
 
 ### 4.0 路径解析与降级
 
-**`media_kind` 是提示，不是命令。** 调用方（扩展）只能观察到页面上下文——用户正在播哪个播放器、是 blob 源还是直连流——但它看不到服务端最终返回什么；桌面端看到的则是**响应本身**。两边都可能判断失误，所以路径在**执行时**确定，而不是在创建时钉死。
-
-**实际路径必须落库**（`plans.resolved_kind`，[03 §2.1](03-DATA.md)）：计划详情据此显示「这次实际走的是哪条路」。提示与实际不一致时，**以实际路径为准**。
+**`media_kind` 是提示，不是命令。** 调用方（扩展）只能观察到页面上下文（用户正在播哪个播放器、是 blob 源还是直连流），看不到服务端最终返回什么；桌面端看到的是**响应本身**。两边都可能判断失误，所以路径在**执行时**确定，而不是在创建时钉死。**实际路径必须落库**（`plans.resolved_kind`，[03 §2.1](03-DATA.md)）：计划详情据此显示「这次实际走的是哪条路」；提示与实际不一致时，**以实际路径为准**。
 
 **第一步 · 按提示执行**
 
@@ -152,8 +142,6 @@
 
 **重启处置不因降级而改变**（[03 §2.1](03-DATA.md)）：`source_url` 存在**不等于**可重建。只有当计划的实际路径本身就能重新解析（P4；以及清单地址仍有效的 P2）时才继续调度；否则仍按默认处置置 `failed` + `context_expired`。降级**不会**让一个原本不可重建的计划变得可重建。
 
-六条路径的清单：
-
 | # | 路径 | 适用 | 实现要点 |
 | --- | --- | --- | --- |
 | P1 | 受控 HTTP 直链 | 单个 mp4 / 音频 | Range 支持、断点、字节校验 |
@@ -184,7 +172,7 @@
 | 断点 | 支持 `Range`；服务器不支持时从头下载 |
 | 状态码 | 200 全量、206 分段、416 范围无效时回退全量 |
 | 磁盘满 | 报 `disk_full`，清理本次临时产物，状态转 `failed`（不自动重试，释放空间后可手动重试） |
-| 重定向 | **只允许同源跟随**——scheme + host + **port** 三者都相同；跨源一律**中止并报错**。**不得**依赖 `net/http` 的默认检查：它只比主机名、**忽略端口**，于是 `127.0.0.1:8080 → 127.0.0.1:9090` 会把 `Authorization` / `Cookie` 原样带走（B-304 的落点）。选"报错"而不是"剥离凭据后继续跟随"：后者会让「地址其实指向别处」被静默降级掩盖，而那种情况更可能是链接被改写，值得可见地失败（README 设计原则：不静默降级） |
+| 重定向 | **只允许同源跟随**——scheme + host + **port** 三者都相同；跨源一律**中止并报错**（报 `download_redirect_cross_origin`，不可重试，§7.2）。**不得**依赖 `net/http` 的默认检查：它只比主机名、**忽略端口**，于是 `127.0.0.1:8080 → 127.0.0.1:9090` 会把 `Authorization` / `Cookie` 原样带走（B-304 的落点）。选"报错"而不是"剥离凭据后继续跟随"：后者会让「地址其实指向别处」被静默降级掩盖，而那种情况更可能是链接被改写，值得可见地失败（README 设计原则：不静默降级） |
 | 请求头 | 必带 `Accept: */*` 与 `Accept-Encoding: identity;q=1, *;q=0`（浏览器媒体请求同款；扩展已给同名头时不覆盖）。**若首次请求被 403**，补 `Range: bytes=0-` 重试一次（日志事件 `direct_range_retry`）——部分 CDN（如 `xpccdn`）把不带 `Range` 的请求当成非播放器/非媒体请求直接拒绝；浏览器 `<video>` 发媒体请求总是带 `Range`，所以这是"按播放器方式请求"。401 等其它拒绝**不重试**（避免掩盖真正的权限问题）；正常 CDN 首次即成功，零额外请求 |
 
 ### 4.2 页面解析（P4）
@@ -233,7 +221,7 @@
 | 落盘 | 分片顺序追加到 `temp/<plan_id>/`（§11），**不整文件驻留内存** |
 | 合并 | 与 P3 共用同一实现：轨道到齐后 `streamcopy` 合并（B-302） |
 | 校验 | 与 P1–P4 共用 FFprobe 校验（§6），**不得**因为字节来自本机而放宽 |
-| 去重 | 与 P1–P4 共用同一条去重判定（B-506）；命中时保留文件|
+| 去重 | 与 P1–P4 共用同一条去重判定（B-506）；命中时保留文件 |
 | 出站 | **不发起**该媒体的出站请求（这正是本模式的目的） |
 
 **4.4.3 失败与取消**
@@ -270,15 +258,9 @@
 
 **4.4.5 实现状态**（2026-10-17）
 
-| 层 | 落点 | 说明 |
-| --- | --- | --- |
-| 会话与准入 | `internal/service/upload.go` | `uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 是 Service 方法；轨道路径由 `media.UploadTrackPath` 唯一给出（`temp/<plan_id>/main.bin` 或 `<video|audio>.bin`） |
-| HTTP | `internal/api/upload.go` | 三端点；请求体上限 1 MB（§4.5 的唯一例外），流式落盘 |
-| 引擎 | `internal/media/upload.go` | `Request.BrowserMode` + `Track.LocalPath`；**不出站**，复用 `mergeTracks` / `validate` / `deliverFile` |
-| 调度 | `internal/service/plans_scheduler.go` 的 `executeBrowserPlan` | `media_kind = browser` 的计划只等待上传，**不进改路循环**（§4.0"没有备胎"）；结束后释放会话 |
-| 等待上限 | 同上 | 会话空闲 **10 分钟** → `upload_abandoned`；执行等待 **5 分钟**无进展 → `upload_abandoned` |
-
-> 一处实现细化：`upload_offset_mismatch` 的当前偏移放在错误对象的 `received` 字段（[04 §2.4](04-INTERFACES.md)），扩展从该偏移续传。
+- 会话与准入：`internal/service/upload.go`（`uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 为 Service 方法；轨道路径由 `media.UploadTrackPath` 唯一给出：`temp/<plan_id>/main.bin` 或 `<video|audio>.bin`）；HTTP：`internal/api/upload.go`（三端点，请求体上限 1 MB，流式落盘）；引擎：`internal/media/upload.go`（`Request.BrowserMode` + `Track.LocalPath`，**不出站**，复用 `mergeTracks` / `validate` / `deliverFile`）。
+- 调度：`internal/service/plans_scheduler.go` 的 `executeBrowserPlan`——`media_kind = browser` 的计划只等待上传，**不进改路循环**（§4.0"没有备胎"），结束后释放会话；等待上限：会话空闲 **10 分钟** → `upload_abandoned`，执行等待 **5 分钟**无进展 → 同上。
+- 一处实现细化：`upload_offset_mismatch` 的当前偏移放在错误对象的 `received` 字段（[04 §2.4](04-INTERFACES.md)），扩展从该偏移续传。
 
 ### 4.5 大小上限与代价
 
@@ -355,9 +337,8 @@
 | P2 | **时长**进度：FFmpeg 报告的已处理时长 ÷ 清单总时长（总时长先用 FFprobe 探测清单取得） | FFmpeg 报告的**已写出字节** | 通常为 `NULL`（清单不保证给出总字节数）——**不得**用估算值填充 |
 | P3 | **字节**进度：各轨已取回字节 ÷ 各轨声明字节之和 | 各轨已取回字节之和 | 各轨声明字节之和；**任一轨未声明时为 `NULL`** |
 
-- **两种口径不得混算**：P2 是时间，P3 是字节。
+- **两种口径不得混算**：P2 是时间，P3 是字节；两种口径都是**工具报告的真实处理量**，不是估算（B-313）；写库节流仍按 [03 §2.4](03-DATA.md) 的 `progress_throttle_ms`。
 - 拿不到总时长时，P2 **退回阶段语义、不伪造百分比**（与 §4.1 无 `Content-Length` 的处置一致）。
-- 两种口径都是**工具报告的真实处理量**，不是估算（B-313）；写库节流仍按 [03 §2.4](03-DATA.md) 的 `progress_throttle_ms`。
 
 #### 4.6.4 与其它路径的实现复用
 
@@ -376,13 +357,7 @@
 
 ### 5.1 工具解析
 
-按固定顺序返回**绝对路径**：
-
-1. 环境变量显式指定
-2. 程序目录下 `media-tools/`
-3. 冻结运行时内相对路径
-4. 系统 `PATH`
-5. 均失败 → 明确错误，**不得**回退到网络下载
+按固定顺序返回**绝对路径**：① 环境变量显式指定 → ② 程序目录下 `media-tools/` → ③ 冻结运行时内相对路径 → ④ 系统 `PATH` → ⑤ 均失败 → 明确错误，**不得**回退到网络下载。
 
 ### 5.2 调用规范
 
@@ -434,9 +409,7 @@
 
 ### 6.2 分辨率校验
 
-- 原画档：`max(w,h) > 1280` 且 `min(w,h) > 720`（B-713）。
-- 明确档：必须与所选档一致，横竖屏可互换。
-- 不一致 → 删除结果并报错，**不得降级交付**（B-716、B-717）。
+- 原画档：`max(w,h) > 1280` 且 `min(w,h) > 720`（B-713）；明确档：必须与所选档一致，横竖屏可互换；不一致 → 删除结果并报错，**不得降级交付**（B-716、B-717）。
 
 ---
 
@@ -448,7 +421,7 @@
 
 ### 7.2 不可重试（直接 `failed`）
 
-`invalid_url` · `blocked_local_target` · `blob_not_downloadable` · `fixed_range_fragment` · `invalid_merge_mode` · `invalid_container` · `missing_media` · `manifest_invalid` · `manifest_no_matching_stream` · `merge_failed` · `headers_too_large` · `subtitle_too_large` · `page_media_unavailable` · `invalid_setting` · `wechat_spec_invalid` · `wechat_key_invalid` · `wechat_original_unverifiable` · `output_no_streams` · `output_no_video` · `output_no_audio` · `output_duration_mismatch` · `wechat_original_resolution_mismatch` · `wechat_quality_resolution_mismatch` · `wechat_size_mismatch` · `wechat_incomplete` · `disk_full` · `upload_incomplete` · `upload_aborted` · `upload_abandoned` · `browser_mode_size_exceeded` · `upload_offset_mismatch` · `context_expired`
+`invalid_url` · `blocked_local_target` · `blob_not_downloadable` · `fixed_range_fragment` · `invalid_merge_mode` · `invalid_container` · `missing_media` · `manifest_invalid` · `manifest_no_matching_stream` · `merge_failed` · `headers_too_large` · `subtitle_too_large` · `page_media_unavailable` · `invalid_setting` · `wechat_spec_invalid` · `wechat_key_invalid` · `wechat_original_unverifiable` · `output_no_streams` · `output_no_video` · `output_no_audio` · `output_duration_mismatch` · `wechat_original_resolution_mismatch` · `wechat_quality_resolution_mismatch` · `wechat_size_mismatch` · `wechat_incomplete` · `disk_full` · `download_redirect_cross_origin` · `upload_incomplete` · `upload_aborted` · `upload_abandoned` · `browser_mode_size_exceeded` · `upload_offset_mismatch` · `context_expired`
 
 > `invalid_setting` 用于设置写入的输入校验（[04 §3.3.5](04-INTERFACES.md)）：补丁里有非法取值、未知键，或与库中现值合并后不成立（例如 `proxy_mode = manual` 却没有地址）时，**整批拒绝、一个键都不写**。它不属于下载过程，登记在此只是为了让"不可重试的输入类错误"只有一个清单（B-407 相关的缓存清理方式取值非法同样报它）。
 
@@ -483,12 +456,8 @@
 
 启动时必须：
 
-1. 找出所有 `running` 状态的计划。
-2. 按上下文可恢复性决定：
-   - 可重试 → `queued`，`next_attempt_at = now`
-   - 上下文不可恢复（如视频号会话失效）→ `failed`，错误码 `context_expired`
-3. 清理程序创建的临时产物（**仅**有明确归属的）。
-4. **不得**删除 `completed` 计划的文件。
+1. 找出所有 `running` 状态的计划；按上下文可恢复性决定：可重试 → `queued`，`next_attempt_at = now`；上下文不可恢复（如视频号会话失效）→ `failed`，错误码 `context_expired`。
+2. 清理程序创建的临时产物（**仅**有明确归属的）；**不得**删除 `completed` 计划的文件。
 
 **另外必须判断等待中的计划**：`queued` 与等待重试的计划可能依赖**只存在于内存**的上下文（页面会话 Cookie、视频号解密信息、一次性签名地址）。重启后逐项判断：
 
@@ -500,6 +469,7 @@
 | **浏览器中转未完成的轨道**（存在 `temp/<plan_id>/` 且未走完 `complete`） | 置为 `failed`，错误码 `context_expired`，**保留**已接收字节并对齐扩展记录，提示「请在扩展中重试」；扩展重试时经 `PUT` 取回偏移后**从已接收处继续**（[04 §2.5](04-INTERFACES.md)） |
 
 ---
+
 ## 10. 取消与停止
 
 | 场景 | 要求 |
@@ -515,10 +485,7 @@
 
 ```text
 %USERPROFILE%\Downloads\留底下载器\
-├── 临时\<plan_id>\             程序临时分片（有任务归属）
-│   ├── main.bin                P6 单轨中转
-│   ├── video.bin / audio.bin   P6 双轨中转
-│   └── ...                     P1–P5 的中间产物
+├── 临时\<plan_id>\             程序临时分片（有任务归属）：main.bin（P6 单轨）、video.bin / audio.bin（P6 双轨）、…（P1–P5 中间产物）
 ├── 预览\<plan_id>.jpg          任务预览
 └── 已完成\<输出名>             最终交付副本
 ```

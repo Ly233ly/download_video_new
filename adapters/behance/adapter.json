@@ -1,0 +1,42 @@
+{
+  "id": "behance",
+  "name": "Behance",
+  "version": 2,
+  "updatedFor": "2026-12",
+  "match": {
+    "hosts": ["behance.net", "www.behance.net"],
+    "priority": 100
+  },
+  "identity": {
+    "urlRules": [
+      { "path": "^/gallery/(\\d+)/[^/]+/?$", "id": "$1" },
+      { "path": "^/gallery/(\\d+)/?$", "id": "$1" }
+    ],
+    "canonical": "https://www.behance.net/gallery/{id}/",
+    "requireId": false
+  },
+  "capture": {
+    "primarySelection": "all",
+    "allowDirectStream": true,
+    "requireBlobSource": false
+  },
+  "title": {
+    "template": "{description}",
+    "fallback": "Behance 作品 {id}"
+  },
+  "metadata": {
+    "description": {
+      "selectors": ["meta[property=\"og:title\"]", "meta[name=\"twitter:title\"]"],
+      "attribute": "content"
+    },
+    "cover": {
+      "selectors": ["meta[property=\"og:image\"]", "meta[name=\"twitter:image\"]"],
+      "attribute": "content"
+    }
+  },
+  "resolve": {
+    "engine": "yt-dlp",
+    "requiresFreshCookies": false,
+    "canonicalizePageUrl": true
+  }
+}

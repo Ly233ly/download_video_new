@@ -102,19 +102,6 @@ func (r *scriptedRunner) ffmpegCalls() []ToolCall {
 	return out
 }
 
-// probeCalls 返回所有 FFprobe 调用。
-func (r *scriptedRunner) probeCalls() []ToolCall {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var out []ToolCall
-	for _, call := range r.calls {
-		if isProbeCall(call) {
-			out = append(out, call)
-		}
-	}
-	return out
-}
-
 // lastFFmpeg 返回最后一次 FFmpeg 调用；没有就判定测试失败。
 func (r *scriptedRunner) lastFFmpeg(t *testing.T) ToolCall {
 	t.Helper()

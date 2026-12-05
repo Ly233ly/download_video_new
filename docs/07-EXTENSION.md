@@ -51,6 +51,7 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2KfHArZr5gmCNknE98sDpRBmOscV5ObEsBF9
 | `manifest.firefox.json` | Firefox 清单——**第一版不提供**，仅为将来支持预留位置（§10 `E3`） |
 | `js/background.js` | Service Worker：导航边界、代次、发现、任务轮询 |
 | `js/content-script.js` | 页面内发现与上报 |
+| `js/page-hook.js` | **页面 hook 通道**（MAIN world、`document_start`）：按 `site-adapters.json` 的 `pageData.hooks[].urlPattern` 只读拦截页面自身 XHR/fetch 响应，postMessage 交给 content-script 解析候选（见 [14 §5.5](14-SITE-ADAPTERS.md)） |
 | `js/eagle-bridge-candidate-logic.js` | 候选组归组与选择 |
 | `js/eagle-bridge-ui.js` / `-ui-logic.js` | 弹窗界面 |
 | `js/eagle-bridge-auth-logic.js` | 连接状态机（**简化后只判断可达性**） |
@@ -60,6 +61,10 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2KfHArZr5gmCNknE98sDpRBmOscV5ObEsBF9
 | `css/` · `popup.html` | 样式与入口 |
 
 **站点专用逻辑不在扩展包内维护**：注入脚本与站点判定一律放 `adapters/<site>/`，构建时抽取。扩展源码里**禁止**出现站点名判断。
+
+**页面 hook 通道**（2026-12-01 增补）：`page-hook.js` 以 `world: "MAIN"`、`run_at: "document_start"` 注入所有帧，本身**不含站点名**——它只按 `site-adapters.json` 里 `pageData.hooks[].urlPattern` 匹配已发生的页面请求响应，`postMessage({type:"liudi-page-hook-data"})` 回 content-script；声明为空时 hook 完全静默（零额外网络行为）。只读、不重发请求、不执行页面字符串、响应超 1 MiB 整体放弃（[14 §5.5](14-SITE-ADAPTERS.md)、[17 §3.8 K10](17-VERIFICATION.md)）。
+
+**页面数据通道**（2026-11-30 起，2026-12-05 增补）：`pageData` 是声明式的「页面内联数据」通道，按 `site-adapters.json` 的四条来源取 JSON，再按 `streams[]` 产出候选——`globals`（只读全局量）、`scriptMarkers`（内联脚本标记 + 括号配平）、`jsonScripts`（带 id 的 `type="application/json"` 脚本）、`request`（由背景代为发一次只读 GET，不受页面 CORS 限制）。`request` 在 2026-12-05 增加三个字段：`html`（响应是 HTML 而非 JSON）、`scriptMarkers`（要从 HTML 里抽的内联标记）、`credentials`（`omit` 默认 / `include` 带该站会话 Cookie，供登录态才返回配置的播放器页）；URL 模板可用内建占位 `{videoId}`（由 `identity.urlRules` 从页面地址解析）。取不到、解析失败、超限一律静默降级，不产出候选也不改下载行为（[14 §5.5](14-SITE-ADAPTERS.md)、[17 §3.8 K14](17-VERIFICATION.md)）。
 
 ---
 
@@ -95,10 +100,8 @@ MV3 Worker 会被浏览器强制终止，扩展必须自行保活并在冷启动
 
 **契约**：用户清空标签候选时，已发出的异步发现结果**不得**把刚被清掉的条目重新追加回来（B-215）。
 
-1. 每个标签维护单调递增代次。
-2. 异步发现开始时记录当前代次。
-3. 回调提交前比对；不一致则**丢弃结果**。
-4. 清空候选、导航、标签关闭都必须递增代次。
+1. 每个标签维护单调递增代次；异步发现开始时记录当前代次，回调提交前比对，不一致则**丢弃结果**。
+2. 清空候选、导航、标签关闭都必须递增代次。
 
 同样的模式适用于**任务轮询、健康探测、站点状态**三类异步请求（B-215、B-216）。
 
@@ -118,9 +121,7 @@ MV3 Worker 会被浏览器强制终止，扩展必须自行保活并在冷启动
 
 Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此时：
 
-1. 把边界（`loading` / `committed`）**暂存**。
-2. 在以下时点前**必须冲洗**：接收第一个新候选之前、弹窗读取权威快照之前。
-3. 冲洗后，旧候选清理必须**先于**新文档媒体入库完成（B-208）。
+1. 把边界（`loading` / `committed`）**暂存**；在接收第一个新候选之前、弹窗读取权威快照之前**必须冲洗**；冲洗后，旧候选清理必须**先于**新文档媒体入库完成（B-208）。
 
 ### 5.2 清理时机
 
@@ -144,8 +145,10 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | 滚动位置 | 切换质量、点击底部候选、批量选择**不得**回滚到顶部（B-206） |
 | 更新粒度 | 只原位更新行状态，集合真正变化才重绘并保留滚动（B-219） |
 
+> **一帖多视频（轮播）的帖子内拆分（2026-12-05 增补）**：Instagram 首页一类流式 feed 里，一个帖子（候选组）内部可能含多个视频。**候选仍以帖子为单位**（一帖一行，归组规则与 B-201 不变），组内条目用 `mediaIndex` / `mediaCount`（1 起）区分：`pageData` hook 候选由 `extension/js/eagle-bridge-candidate-logic.js` 的 `pageDataItemsWithOwner` 写入，经 `content-script.js` → `background.js` 的候选信息白名单透传（只接受正整数、1..100、`index ≤ count`，否则整对丢弃），弹窗用 `groupMediaEntries` 拆成「视频 i/N」列表并支持逐条/全部下载。**只有 `mediaCount > 1` 时才出现该列表**，单条媒体的界面与此前一致；行标题由适配器的 `pageData.hooks[].titleTemplate` 渲染（如 `@{user.username} · {caption.text}`，[14 §5.5](14-SITE-ADAPTERS.md)），不再退化成页面标题。渲染与滚动规格见 [09 §4.8](09-UI.md)，两个隐形截断（单 hook 40 上限、轮播内层字段全 `null`）的实测与判据见 [17 §3.8 K15](17-VERIFICATION.md)。
+>
 > **页面解析占位的默认选择（2026-10-17 增补）**：`resolver: page` 候选的 URL 是**页面地址本身**（不是直链，直链另有候选）。同组存在真实媒体（视频/音频/清单/文件附件）时，它**不得成为默认选中项**——否则桌面端会把页面地址当直链请求（新片场实测 403）；默认激活组也优先含真实媒体的组；只有页面解析占位的冗余组在有真实媒体的同批次被隐藏（技术资源展开时仍可见）。实现：`extension/js/eagle-bridge-ui-logic.js` 的 `defaultActiveGroupId` / `createDefaultSelection` / `partitionGroups`，用例 `tests/js/test_popup_logic.js`（T-EXT-27 的相关部分）。
-
+>
 > **B-205 有一个声明式的例外**（2026-10-16）：站点在 `adapters/<id>/adapter.json` 里声明 `capture.allowUnboundStream: true` 时，**无法归属到页面播放器**的裸媒体请求不再隐藏，而是补上最小轨道身份后作为候选提交（扩展侧由 `extension/js/background.js` 的 `siteAllowsUnboundStream` 判定，未声明时行为一字不变）。机制、落点与实测依据见 [14 §5.6](14-SITE-ADAPTERS.md)；这条**不改** B-205 的语义——默认仍是隐藏，例外只对**显式声明**的站点生效。
 
 ### 6.1 有界资源
@@ -198,13 +201,11 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 **开关只在弹窗内**（B-220），默认关闭。开启时的链路：
 
 ```text
-弹窗内切换开关
-  → POST /api/mode                    写入桌面端（唯一权威）
-  → 用户点下载
-  → 扩展 fetch(媒体地址, { credentials: 'include' })    ← 浏览器自己的会话
-  → PUT    /api/upload                声明 track 与 declaredBytes，取回已接收偏移
-  → POST   /api/upload?offset=...     顺序分片（裸字节）
-  → DELETE /api/upload  complete      结束并交给桌面端合并、校验、落盘
+弹窗内切换开关 → POST /api/mode（写入桌面端，唯一权威）
+→ 用户点下载 → 扩展 fetch(媒体地址, { credentials: 'include' })（浏览器自己的会话）
+→ PUT /api/upload（声明 track 与 declaredBytes，取回已接收偏移）
+→ POST /api/upload?offset=...（顺序分片，裸字节）
+→ DELETE /api/upload complete（结束并交给桌面端合并、校验、落盘）
 ```
 
 | 要求 | 规定 |
@@ -240,27 +241,20 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 
 **约束：§4、§5、§6 是冻结区。** 适配改动**不得**触碰它们承载的任何逻辑——三类导航事件的处置差异、冷启动暂存与冲洗顺序、代次失效语义、候选组归组规则、滚动位置保持（B-206）、默认隐藏技术资源（B-205）、Eagle 不可用时的按钮降级（B-211）。这些是回归高风险区，由 §4/§5/§6 的正文与 B-201 ~ B-219 定义，已有 7 个测试文件覆盖。
 
-> 本节不再单列"不得改变的部分"清单：那与上面这句是同一约束，且 7 条内容各自已在对应章节定义（设计原则 3：一处事实，一处定义）。
-
 ### 7.1 实机陷阱：浏览器里到底装着哪一份扩展（2026-10-16 查实）
 
 用户报"下载不了"时，真因**不在代码**：Chrome 里加载的是 1.6.1 旧扩展，它的 Origin 不在白名单里，请求被桌面端 403 掉，而扩展侧把失败吞进 `try/catch`，界面上只表现为"点了没反应"。**排查顺序**（三步，全部只读）：
 
 1. **看桌面端日志**：`%LOCALAPPDATA%\LiudiDownloader\logs\liudi.log` 里搜 `forbidden_origin`。实测旧扩展留下 **43 条** `GET /api/plans 403 forbidden_origin origin_present=false` 与 **28 条** `GET /api/mode 403`——**`origin_present=false` 是关键**：它说明请求连 Origin 头都没有，通常是别的进程/旧扩展在打这个端口，而不是我们的扩展。
-2. **看 Chrome 的扩展记录**：扩展条目**只在 `Secure Preferences` 里**（`Preferences` 里是空的），路径形如 `%LOCALAPPDATA%\Google\Chrome\User Data\<profile>\Secure Preferences`；查之前**必须先关掉 Chrome**，否则读到的可能是旧镜像。判据是记录里的扩展 ID。
-3. **对着 ID 收口**：`cfefnmhhollflbhgbdmphgnpeaeipfil` = 2.0（`extension/` 目录，含 `manifest.key`，ID 恒定）；`jamblfhgpepkcggnbcobckbgbcidlgia` = 1.6.1 旧版（`%LOCALAPPDATA%\IDM-Eagle自动导入助手\chrome-extension`）。**只留前者**：在 `chrome://extensions` 里移除/停用旧的那份，再用"加载已解压的扩展程序"指到安装目录下的 `extension/`。
+2. **看 Chrome 的扩展记录**：扩展条目**只在 `Secure Preferences` 里**（`Preferences` 里是空的），路径形如 `%LOCALAPPDATA%\Google\Chrome\User Data\<profile>\Secure Preferences`；查之前**必须先关掉 Chrome**，否则读到的可能是旧镜像，判据是记录里的扩展 ID。**对着 ID 收口**：`cfefnmhhollflbhgbdmphgnpeaeipfil` = 2.0（`extension/` 目录，含 `manifest.key`，ID 恒定）；`jamblfhgpepkcggnbcobckbgbcidlgia` = 1.6.1 旧版（`%LOCALAPPDATA%\IDM-Eagle自动导入助手\chrome-extension`）。**只留前者**：在 `chrome://extensions` 里移除/停用旧的那份，再用"加载已解压的扩展程序"指到安装目录下的 `extension/`。
 
 **别把「装错扩展」误判成功能缺陷**：这条链路的失败模式是静默的（扩展吞异常 + 界面无反馈），而桌面端侧一切正常（`/health` 通、`/api/plan` 能建任务）。判定特征：**桌面端日志里只有 403、没有 `/api/plan` 记录**。
 
 ### 7.2 为什么还要给请求加一个自定义头 `X-Liudi-Client`（2026-10-16 增补）
 
-上面那条排查链有一个前提：**扩展的请求本来会带 `Origin`**。这个前提**不成立**。
+上面那条排查链有一个前提：**扩展的请求本来会带 `Origin`**，这个前提**不成立**。**现象**：桌面端日志里是**清一色的** `403 forbidden_origin`、且每条都是 `origin_present=false`，实测每 **7 秒**一条（周期轮询）——看上去像 §7.1 的"装错了扩展"，其实不是：扩展在跑、请求路径也对。
 
-**现象**：桌面端日志里是**清一色的** `403 forbidden_origin`、且每条都是 `origin_present=false`，实测每 **7 秒**一条（周期轮询）。看上去像 §7.1 的"装错了扩展"，其实不是——扩展在跑、请求路径也对。
-
-**根因**：`extension/manifest.json` 声明了 `host_permissions: ["<all_urls>"]`，Chrome 因此把扩展 Service Worker 的跨源请求当作 **CORS-exempt** 处理——它**不发 `Origin`**，也**不要求**响应端给 CORS 头。而桌面端的 `originGate`（`internal/api/middleware.go`）**只认 `Origin` 白名单**，于是扩展的所有请求都被自己的桌面端回 `403 forbidden_origin`。
-
-**修法**：给请求加一个自定义头，让身份**由扩展显式声明**，而不是指望浏览器代填。
+**根因**：`extension/manifest.json` 声明了 `host_permissions: ["<all_urls>"]`，Chrome 因此把扩展 Service Worker 的跨源请求当作 **CORS-exempt** 处理——它**不发 `Origin`**，也**不要求**响应端给 CORS 头。而桌面端的 `originGate`（`internal/api/middleware.go`）**只认 `Origin` 白名单**，于是扩展的所有请求都被自己的桌面端回 `403 forbidden_origin`。**修法**：给请求加一个自定义头，让身份**由扩展显式声明**，而不是指望浏览器代填。
 
 | 端 | 落点 | 内容 |
 | --- | --- | --- |
@@ -292,13 +286,11 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 
 **要求**：适配改动后这些测试必须全部通过（资产未落地的 SKIP 项不计），并执行全量 JS 语法检查与两份清单 JSON 解析。
 
-**候选快照通道必须钉住**：`test_candidate_snapshot_channel.js` 不引入 jsdom，用假 `chrome.*` 在 `vm` 里起**真身** Service Worker，断言「弹窗用共享构造器发出的快照请求得到**原始 `cacheData`**（无 `{ ok, data }` 外壳）」并扫描源码禁止弹窗把它交回 `ask()`、禁止 SW 写死通道名。依据是 B-201/T-EXT-01：阶段 3 收尾实测的"已连接却恒显示 0 个内容"正是两侧协议不一致（[phase3-report §8.6](phase3-report.md)）。
+**候选快照通道必须钉住**：`test_candidate_snapshot_channel.js` 不引入 jsdom，用假 `chrome.*` 在 `vm` 里起**真身** Service Worker，断言「弹窗用共享构造器发出的快照请求得到**原始 `cacheData`**（无 `{ ok, data }` 外壳）」并扫描源码禁止弹窗把它交回 `ask()`、禁止 SW 写死通道名。依据是 B-201/T-EXT-01：阶段 3 收尾实测的"已连接却恒显示 0 个内容"正是两侧协议不一致（详见 git 历史中的 `phase3-report.md` §8.6）。
 
 **站点断言必须归位**：抖音、B 站、YouTube 的站点专用断言按 [14 §8](14-SITE-ADAPTERS.md) 迁到 `test_adapter_<id>.js`，**不得降低覆盖**——原断言数量全部保留。归位后本清单只保留跨站点的通用回归。
 
-- 抖音：已归位到 `test_adapter_douyin.js`。
-- 哔哩哔哩：原 `test_bilibili.js` 断言 `catch-script/bilibili.js`（该目录已按 §2 取消），长期以 SKIP 结束；适配器落地后已归位到 **`test_adapter_bilibili.js`** 并恢复为真实门禁（逐条对应表与三项无法等值迁移的原因都在该文件头部）。`test_bilibili.js` 保留为历史占位，SKIP 文案指向迁移目标。
-- 封面/占位图：`test_candidate_thumbnails.js` 钉住"列表行只认 http 封面（P-107）、详情面板可退到 SW 帧缓存、无封面时用占位块"这三条规则（依据是阶段 3 实测的"没有图片 / 白框"）。
+- 抖音：已归位到 `test_adapter_douyin.js`；哔哩哔哩：原 `test_bilibili.js` 断言 `catch-script/bilibili.js`（该目录已按 §2 取消），长期以 SKIP 结束，适配器落地后已归位到 **`test_adapter_bilibili.js`** 并恢复为真实门禁（逐条对应表与三项无法等值迁移的原因都在该文件头部），`test_bilibili.js` 保留为历史占位、SKIP 文案指向迁移目标；封面/占位图：`test_candidate_thumbnails.js` 钉住"列表行只认 http 封面（P-107）、详情面板可退到 SW 帧缓存、无封面时用占位块"这三条规则（依据是阶段 3 实测的"没有图片 / 白框"）。
 
 **新增性能测试**：必须有一条针对 P-101/P-102 的自动化检查——对候选列表触发状态更新后，断言列表容器未被整体重建。这条是防止卡顿回归的唯一可执行手段。
 

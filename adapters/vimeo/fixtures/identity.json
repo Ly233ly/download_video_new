@@ -1,55 +1,96 @@
 {
-  "note": "页面地址 → 视频 ID 的离线用例（[14 §8]、A-112）。`url` 是扩展看到的页面地址或 `identity.domSignals` 收集到的信号值，`id` 是 `identity.urlRules` 的解析结果（空串＝取不到 ID）。canonical 规则见 `identity.canonical`＝https://vimeo.com/{id}。全部离线，不访问站点。核对时间 2026-10-08（见 README「最后核对」）。",
+  "note": "身份规则夹具（2026-12-04 重核）。Vimeo 的身份规则全部写成 `pattern` 文本规则（不写 `path`/`query`），原因是扩展与 Go 两端都先匹配 path/query、命中即返回，而 `player.vimeo.com/video/<id>?h=<hash>` 的 pathname 只能看到裸 id：若保留裸 id 的 path 规则，它会先命中并吞掉 `?h=` 哈希（2026-10-08 旧夹具里 hash 形态的期望 id 就是不含哈希的，证实了这个问题）。`identity.canonical` 只支持 `{id}` 占位符（A-119：两端实现都只替换 `{id}`，不存在 `{hash}`），所以有哈希时把哈希折进 id（`<id>/<hash>`）——canonical 仍是 `https://vimeo.com/{id}`，替换后输出 `https://vimeo.com/<id>/<hash>`；无哈希时 id 是裸数字，canonical 输出 `https://vimeo.com/<id>`。`<hash>` 是未列出视频的访问凭据，本文件用合成哈希 `5a6b7c8d9e`。负例的 `id` 为空串，`canonicalPageUrlFromAdapter` 会原样回退到输入 URL。",
+  "canonical": "https://vimeo.com/{id}",
   "cases": [
     {
       "url": "https://vimeo.com/76979871",
       "id": "76979871",
-      "why": "主形态：`/76979871`；canonical 解析为 https://vimeo.com/76979871（真实地址，2026-10-08 实测 200）"
+      "canonical": "https://vimeo.com/76979871",
+      "why": "公开视频观看页（A-113 /vimeo.com/<id>）"
     },
     {
       "url": "https://vimeo.com/76979871/",
       "id": "76979871",
-      "why": "带尾斜杠"
+      "canonical": "https://vimeo.com/76979871",
+      "why": "观看页带尾斜杠"
     },
     {
       "url": "https://vimeo.com/video/76979871",
       "id": "76979871",
-      "why": "`/video/<id>` 形态（Vimeo 的另一种规范地址）"
+      "canonical": "https://vimeo.com/76979871",
+      "why": "观看页 /video/<id> 形态"
+    },
+    {
+      "url": "https://vimeo.com/76979871?embedded=true",
+      "id": "76979871",
+      "canonical": "https://vimeo.com/76979871",
+      "why": "观看页带嵌入参数（无哈希）"
     },
     {
       "url": "https://player.vimeo.com/video/76979871",
       "id": "76979871",
-      "why": "内嵌播放器帧：`player.vimeo.com` 已在 `match.hosts` 里；canonical 会把它改写成 https://vimeo.com/76979871"
+      "canonical": "https://vimeo.com/76979871",
+      "why": "播放器 iframe（无哈希）"
     },
     {
-      "url": "https://player.vimeo.com/video/76979871?h=8272103f6e&title=0&byline=0",
-      "id": "76979871",
-      "why": "内嵌帧带未列出视频的 `h=` 哈希与嵌入参数：path 规则只看 pathname"
+      "url": "https://player.vimeo.com/video/76979871?h=5a6b7c8d9e&title=0&byline=0",
+      "id": "76979871/5a6b7c8d9e",
+      "canonical": "https://vimeo.com/76979871/5a6b7c8d9e",
+      "why": "未列出视频播放器 iframe：pathname 只有裸 id，哈希只能在 query，必须靠文本规则同时捕获"
     },
     {
-      "url": "https://vimeo.com/76979871/8272103f6e",
-      "id": "76979871",
-      "why": "未列出视频的 `/<id>/<hash>` 形态（真实页面的 twitter:player 里就带 `h=8272103f6e`）"
+      "url": "https://player.vimeo.com/video/76979871?embedded=true&h=5a6b7c8d9e",
+      "id": "76979871/5a6b7c8d9e",
+      "canonical": "https://vimeo.com/76979871/5a6b7c8d9e",
+      "why": "哈希不是第一个查询参数（真实嵌入页常见参数顺序）"
+    },
+    {
+      "url": "https://vimeo.com/76979871/5a6b7c8d9e",
+      "id": "76979871/5a6b7c8d9e",
+      "canonical": "https://vimeo.com/76979871/5a6b7c8d9e",
+      "why": "未列出视频观看页：哈希在路径里"
+    },
+    {
+      "url": "https://vimeo.com/video/76979871/5a6b7c8d9e",
+      "id": "76979871/5a6b7c8d9e",
+      "canonical": "https://vimeo.com/76979871/5a6b7c8d9e",
+      "why": "未列出视频观看页 /video/<id>/<hash> 形态"
+    },
+    {
+      "url": "https://vimeo.com/76979871/5a6b7c8d9e/",
+      "id": "76979871/5a6b7c8d9e",
+      "canonical": "https://vimeo.com/76979871/5a6b7c8d9e",
+      "why": "未列出视频观看页带尾斜杠"
     },
     {
       "url": "https://vimeo.com/channels/staffpicks/76979871",
       "id": "",
-      "why": "负例：频道页路径不是 `/id` 开头，路径规则与文本规则都不命中；这类页面按 `requireId: false` 仍可产出候选（由 yt-dlp 解析），但候选不带 ID"
+      "canonical": "https://vimeo.com/channels/staffpicks/76979871",
+      "why": "负例：频道页不是单视频页"
     },
     {
       "url": "https://vimeo.com/",
       "id": "",
+      "canonical": "https://vimeo.com/",
       "why": "负例：首页"
     },
     {
       "url": "https://vimeo.com/12345",
       "id": "",
-      "why": "负例：ID 不足 6 位，`[0-9]{6,12}` 不命中"
+      "canonical": "https://vimeo.com/12345",
+      "why": "负例：5 位数字不是视频 ID（Vimeo 视频 ID 至少 6 位）"
     },
     {
       "url": "https://vimeo.com/user12345678",
       "id": "",
-      "why": "负例：用户主页（非纯数字路径）"
+      "canonical": "https://vimeo.com/user12345678",
+      "why": "负例：用户主页"
+    },
+    {
+      "url": "https://vimeo.com/showcase/12345678",
+      "id": "",
+      "canonical": "https://vimeo.com/showcase/12345678",
+      "why": "负例：showcase 页不是单视频页"
     }
   ]
 }

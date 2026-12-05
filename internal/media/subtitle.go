@@ -311,7 +311,7 @@ func (d *Downloader) fetchSubtitle(
 
 	response, err := d.client.Do(request)
 	if err != nil {
-		return 0, ErrorOf(CodeSubtitleDownloadFailed, scrubURLError(err))
+		return 0, ErrorOf(fetchErrorCode(err, CodeSubtitleDownloadFailed), scrubURLError(err))
 	}
 	defer func() { _ = response.Body.Close() }()
 
@@ -341,7 +341,7 @@ func (d *Downloader) fetchSubtitle(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return 0, ErrorOf(CodeDownloadFailed, ctxErr)
 		}
-		return 0, ErrorOf(CodeSubtitleDownloadFailed, scrubURLError(copyErr))
+		return 0, ErrorOf(fetchErrorCode(copyErr, CodeSubtitleDownloadFailed), scrubURLError(copyErr))
 	}
 	if closeErr != nil {
 		removeOwnedFile(path)

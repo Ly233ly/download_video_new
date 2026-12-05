@@ -50,6 +50,18 @@
         "http://*/*"
       ],
       "js": [
+        "js/page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
         "js/eagle-bridge-candidate-logic.js",
         "js/content-script.js",
         "content.js"

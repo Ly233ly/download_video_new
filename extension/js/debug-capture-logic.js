@@ -627,10 +627,12 @@
         const declarationInfo = declaration || {};
         const globals = arrayOfStrings(declarationInfo.globals, 8);
         const scriptMarkers = arrayOfStrings(declarationInfo.scriptMarkers, 8);
+        const hooks = arrayOfStrings(declarationInfo.hooks, 16);
         const summary = {
-            declared: Boolean(declarationInfo.usable === true || globals.length > 0 || scriptMarkers.length > 0),
+            declared: Boolean(declarationInfo.usable === true || globals.length > 0 || scriptMarkers.length > 0 || hooks.length > 0),
             globals: globals,
             scriptMarkers: scriptMarkers,
+            hooks: hooks,
             streamCount: Array.isArray(declarationInfo.streams) ? declarationInfo.streams.length : 0,
             ok: Boolean(result && result.ok === true),
             reason: result && typeof result.reason === "string" ? result.reason : ""
@@ -675,6 +677,52 @@
             resolver: String(meta.resolver || item.resolver || ""),
             groupKey: String(item.groupKey || meta.groupKey || "")
         };
+    }
+
+    /**
+     * 候选采样：数量超过 `limit` 时按来源分层，保证每种来源（声明通道 / 页面 hook /
+     * 网络裸流 / 分片…）至少留下样本，再按原顺序补齐。
+     *
+     * 为什么不能直接 `slice`：候选是按捕获顺序追加的，页面 hook 与声明通道的候选
+     * 往往排在数百个网络分片之后，按顺序截断会把"最想排查的那类"整段截掉。
+     */
+    function sampleCandidates(source, limit) {
+        const list = Array.isArray(source) ? source : [];
+        if (list.length <= limit) return list;
+        const bucketKey = candidate => {
+            const item = candidate || {};
+            const meta = item.mediaMeta || {};
+            return [
+                String(meta.qualitySource || item.qualitySource || ""),
+                String(meta.resolver || item.resolver || ""),
+                String(item.type || ""),
+                String(item.role || meta.role || "")
+            ].join("|");
+        };
+        const buckets = new Map();
+        for (const candidate of list) {
+            const key = bucketKey(candidate);
+            if (!buckets.has(key)) buckets.set(key, []);
+            const bucket = buckets.get(key);
+            if (bucket.length < 2) bucket.push(candidate);
+        }
+        const picked = [];
+        const seen = new Set();
+        for (const bucket of buckets.values()) {
+            for (const candidate of bucket) {
+                if (picked.length >= limit) break;
+                if (seen.has(candidate)) continue;
+                seen.add(candidate);
+                picked.push(candidate);
+            }
+        }
+        for (const candidate of list) {
+            if (picked.length >= limit) break;
+            if (seen.has(candidate)) continue;
+            seen.add(candidate);
+            picked.push(candidate);
+        }
+        return picked;
     }
 
     /**
@@ -769,7 +817,7 @@
             network: normalizedNetwork,
             candidates: {
                 total: candidates.length,
-                items: candidates.slice(0, MAX_CANDIDATES).map(summarizeCandidate)
+                items: sampleCandidates(candidates, MAX_CANDIDATES).map(summarizeCandidate)
             },
             environment: {
                 extensionVersion: String(input.extensionVersion || ""),

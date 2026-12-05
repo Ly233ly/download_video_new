@@ -18,12 +18,12 @@ func TestLoad_RealAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("加载 %s 失败：%v", repoAdapters, err)
 	}
-	if set.Len() != 6 {
-		t.Fatalf("适配器数量 = %d，期望 6（bilibili、douyin、generic、instagram、vimeo、xinpianchang）", set.Len())
+	if set.Len() != 8 {
+		t.Fatalf("适配器数量 = %d，期望 8（behance、bilibili、ccv、douyin、generic、instagram、vimeo、xinpianchang）", set.Len())
 	}
 	// 顺序按目录名排序，是稳定的。
 	all := set.All()
-	wantOrder := []string{"bilibili", "douyin", GenericID, "instagram", "vimeo", "xinpianchang"}
+	wantOrder := []string{"behance", "bilibili", "ccv", "douyin", GenericID, "instagram", "vimeo", "xinpianchang"}
 	for i, want := range wantOrder {
 		if all[i].ID != want {
 			t.Fatalf("加载顺序第 %d 个 = %q，期望 %q", i, all[i].ID, want)
@@ -64,6 +64,38 @@ func TestLoad_RealAdapters(t *testing.T) {
 	}
 	if len(douyin.Errors) != 2 {
 		t.Errorf("douyin.errors 数量 = %d，期望 2", len(douyin.Errors))
+	}
+	// 2026-12-01：抖音视频页的直链只出现在页面自己的 `aweme/v1/web/aweme/detail`
+	// 响应里（带 a_bogus 签名，纯 HTTP 复现 403），因此新增「页面 hook 通道」声明
+	// （[14 §5.5] 的扩展；A-119：写了就起作用）。
+	if douyin.PageData == nil || len(douyin.PageData.Hooks) != 1 {
+		t.Fatalf("douyin.pageData.hooks 期望 1 条（页面 hook 通道）：%+v", douyin.PageData)
+	}
+	hook := douyin.PageData.Hooks[0]
+	if !strings.Contains(hook.URLPattern, "aweme/v1/web/aweme/detail") {
+		t.Errorf("douyin.pageData.hooks[0].urlPattern = %q，期望匹配视频详情接口", hook.URLPattern)
+	}
+	if hook.DurationDivisor != 1000 {
+		t.Errorf("douyin.pageData.hooks[0].durationDivisor = %v，期望 1000（响应里的时长是毫秒）", hook.DurationDivisor)
+	}
+	if len(hook.Streams) != 2 {
+		t.Fatalf("douyin.pageData.hooks[0].streams 期望 2 条（视频轨 + 音频轨）：%+v", hook.Streams)
+	}
+	hookStream := hook.Streams[0]
+	if hookStream.Role != "video" || hookStream.SizePath != "play_addr.data_size" ||
+		len(hookStream.URLPaths) != 1 || hookStream.URLPaths[0] != "play_addr.url_list[0]" {
+		t.Errorf("douyin.pageData.hooks[0].streams 的声明不合期望：%+v", hookStream)
+	}
+	if got := hookStream.QualityMap["1080"]; got != "1080P" {
+		t.Errorf("douyin.pageData.hooks[0].streams[0].qualityMap[1080] = %q，期望 1080P", got)
+	}
+	// 2026-12-02（T14）：抖音的 `play_addr` 只有视频轨，声音在 `bit_rate_audio` 里。
+	// 只声明视频轨会让扩展提交单轨计划、产物无声，所以音频轨是「完整媒体」的一部分。
+	audioStream := hook.Streams[1]
+	if audioStream.Role != "audio" || audioStream.Path != "aweme_detail.video.bit_rate_audio[]" ||
+		audioStream.IDPath != "audio_meta.bitrate" || audioStream.SizePath != "audio_meta.size" ||
+		len(audioStream.URLPaths) == 0 || audioStream.URLPaths[0] != "audio_meta.url_list.main_url" {
+		t.Errorf("douyin.pageData.hooks[0].streams[1]（音频轨）的声明不合期望：%+v", audioStream)
 	}
 
 	generic, ok := set.ByID(GenericID)
@@ -184,10 +216,65 @@ func TestLoad_RealAdapters(t *testing.T) {
 	if !ok {
 		t.Fatal("找不到 instagram 适配器")
 	}
-	// Instagram 只需要展示声明：媒体本身由通用网络层捕获（字节区间 / efg 归一化在后台完成，
-	// 见 [14 §5.5] 与 tests/js/test_adapter_page_data.js 的 D 组）。
-	if instagram.PageData != nil {
-		t.Errorf("instagram 不应有 pageData 段（匿名页面拿不到流目录，写了取不到值）：%+v", instagram.PageData)
+	// 2026-12-04 登录态实测：首页信息流（graphql/query）与 Reels 流（api/graphql）的
+	// 响应里，媒体列表在 `edges[].node.media`；每条 media 自带 code/pk 与
+	// `video_dash_manifest`（DASH MPD 字符串，视频/音频各一条 BaseURL）。因此新增
+	// 「页面 hook 通道 + itemsPath 逐条成组 + dashPath 双轨」声明（[14 §5.5]）。
+	if instagram.PageData == nil {
+		t.Fatal("instagram 必须有 pageData 段（页面 hook 通道 + 流式 feed 拆分，[14 §5.5]）")
+	}
+	if got := len(instagram.PageData.Hooks); got != 5 {
+		t.Fatalf("instagram.pageData.hooks 数量 = %d，期望 5（feed/clips × 顶层 media/轮播 itemsPath）", got)
+	}
+	feedPath := "data.xdt_api__v1__feed__timeline__connection.edges[].node.media"
+	clipsPath := "data.xdt_api__v1__clips__home__connection_v2.edges[].node.media"
+	// 2026-12-05 增补：标题模板。顶层 media 的 `user.username` 与 `caption.text` 都
+	// 有值；轮播内层这两项为 null，由扩展侧回退父 media（owner 继承，[14 §5.5]）。
+	// 同时把轮播内层的 groupKeyPaths 收窄成 `code`：内层 code 为 null 时继承父 media
+	// 的 code，同一轮播的内层元素归到父帖一组（顶层仍需 code+pk 独立成组）。
+	wantHooks := []struct {
+		urlPattern    string
+		itemsPath     string
+		groupKeyPaths []string
+	}{
+		{"graphql/query", feedPath, []string{"code", "pk"}},
+		{"api/graphql", feedPath, []string{"code", "pk"}},
+		{"graphql/query", feedPath + ".carousel_media[]", []string{"code"}},
+		{"api/graphql", clipsPath, []string{"code", "pk"}},
+		{"api/graphql", clipsPath + ".carousel_media[]", []string{"code"}},
+	}
+	for i, want := range wantHooks {
+		hook := instagram.PageData.Hooks[i]
+		if hook.URLPattern != want.urlPattern {
+			t.Errorf("instagram.pageData.hooks[%d].urlPattern = %q，期望 %q", i, hook.URLPattern, want.urlPattern)
+		}
+		if hook.ItemsPath != want.itemsPath {
+			t.Errorf("instagram.pageData.hooks[%d].itemsPath = %q，期望 %q", i, hook.ItemsPath, want.itemsPath)
+		}
+		if hook.TitleTemplate != "@{user.username} · {caption.text}" {
+			t.Errorf("instagram.pageData.hooks[%d].titleTemplate = %q，期望 @{user.username} · {caption.text}",
+				i, hook.TitleTemplate)
+		}
+		if got := strings.Join(hook.GroupKeyPaths, " "); got != strings.Join(want.groupKeyPaths, " ") {
+			t.Errorf("instagram.pageData.hooks[%d].groupKeyPaths = %v，期望 %v（顶层每条 media 用 code+pk 独立成组；轮播内层 code 为 null，继承父 media 的 code 成组）",
+				i, hook.GroupKeyPaths, want.groupKeyPaths)
+		}
+		if len(hook.DurationPaths) != 1 || hook.DurationPaths[0] != "video_duration" {
+			t.Errorf("instagram.pageData.hooks[%d].durationPaths = %v，期望 [video_duration]", i, hook.DurationPaths)
+		}
+		if len(hook.Streams) != 2 {
+			t.Fatalf("instagram.pageData.hooks[%d].streams 数量 = %d，期望 2（video + audio）", i, len(hook.Streams))
+		}
+		video, audio := hook.Streams[0], hook.Streams[1]
+		if video.Role != "video" || video.DashPath != "video_dash_manifest" || video.Path != "video_versions[]" {
+			t.Errorf("instagram.pageData.hooks[%d] video 流声明不对：%+v", i, video)
+		}
+		if len(video.URLPaths) != 1 || video.URLPaths[0] != "url" || video.Ext != "mp4" {
+			t.Errorf("instagram.pageData.hooks[%d] video 兜底 urlPaths/ext 不对：%+v", i, video)
+		}
+		if audio.Role != "audio" || audio.DashPath != "video_dash_manifest" || audio.Path != "" {
+			t.Errorf("instagram.pageData.hooks[%d] audio 流只声明 dashPath：%+v", i, audio)
+		}
 	}
 	if instagram.Metadata == nil || instagram.Metadata.Description == nil || instagram.Metadata.Cover == nil {
 		t.Errorf("instagram.metadata 需要 description 与 cover：%+v", instagram.Metadata)
@@ -222,14 +309,139 @@ func TestLoad_RealAdapters(t *testing.T) {
 	if xpc.Capture != nil && len(xpc.Capture.UnboundStreamRoles) != 0 {
 		t.Errorf("xinpianchang 是单文件完整 MP4，不应声明裸流分轨（会让 UI 走分轨合并丢音轨）：%+v", xpc.Capture.UnboundStreamRoles)
 	}
-	if xpc.PageData != nil {
-		t.Errorf("xinpianchang 不应有 pageData 段（页面没有可声明的内联视频数据）：%+v", xpc.PageData)
+	// 2026-11-30 增补：页面是 Next.js SSR 空壳，媒体直链只出现在 mod-api 的
+	// 响应里（页面 HTML 里没有可用的 `<video src>`）。pageData 的 jsonScripts +
+	// request 是**扩展侧**通道：扩展读 `__NEXT_DATA__` 拿到 vid/appKey，再请求
+	// mod-api 解析签名直链。产品端 page 解析不消费这段声明，但声明是两端共享的
+	// 事实源，这里守住扩展侧通道的关键结构（[14 §5.5]）。
+	if xpc.PageData == nil {
+		t.Fatal("xinpianchang 必须有 pageData 段（扩展侧页面 API 二次请求通道，[14 §5.5]）")
+	}
+	if len(xpc.PageData.JsonScripts) != 1 || xpc.PageData.JsonScripts[0] != "__NEXT_DATA__" {
+		t.Errorf("xinpianchang.pageData.jsonScripts = %v，期望 [__NEXT_DATA__]", xpc.PageData.JsonScripts)
+	}
+	if xpc.PageData.Request == nil {
+		t.Fatal("xinpianchang.pageData.request 必须声明（mod-api 二次请求）")
+	}
+	if !strings.Contains(xpc.PageData.Request.URL, "mod-api.xinpianchang.com") {
+		t.Errorf("xinpianchang.pageData.request.url = %q，期望含 mod-api.xinpianchang.com", xpc.PageData.Request.URL)
+	}
+	if len(xpc.PageData.Request.Streams) != 1 || xpc.PageData.Request.Streams[0].SizePath != "filesize" {
+		t.Errorf("xinpianchang.pageData.request.streams 期望 1 条且 sizePath=filesize：%+v", xpc.PageData.Request.Streams)
 	}
 	if xpc.UpdatedFor != nil {
 		t.Errorf("xinpianchang.updatedFor = %v，期望 null（只经调试采集核对，未按新架构人工核对页面，[14 §10]）", *xpc.UpdatedFor)
 	}
 	if len(xpc.Identity.URLRules) != 2 {
 		t.Errorf("xinpianchang.identity.urlRules 数量 = %d，期望 2（路径 + 文本兜底）", len(xpc.Identity.URLRules))
+	}
+
+	// Adobe CCV（2026-12-05）：Behance 作品页的自有视频是 CCV 播放器 iframe
+	// （`www-ccv.adobe.io/v1/player/ccv/<ID>/embed`），iframe 内联全局
+	// `window.ccv$serverData`（标识符带 `$`）直接给出 master.m3u8 与完整 MP4。
+	// 适配器只声明 pageData（globals + streams）与直链放宽，**不放行**网络层裸流：
+	// 候选由声明数据产出，裸分片按 B-205 默认隐藏（否则 `.ts`/`.mp4` 分片会全部
+	// 可见可提交，后端判 `fixed_range_fragment`）。
+	ccv, ok := set.ByID("ccv")
+	if !ok {
+		t.Fatal("找不到 ccv 适配器")
+	}
+	if ccv.Name != "Adobe CCV" {
+		t.Errorf("ccv.name = %q，期望 Adobe CCV", ccv.Name)
+	}
+	if ccv.Match.Priority != 100 {
+		t.Errorf("ccv.match.priority = %d，期望 100", ccv.Match.Priority)
+	}
+	if len(ccv.Match.Hosts) != 1 || ccv.Match.Hosts[0] != "www-ccv.adobe.io" {
+		t.Errorf("ccv.match.hosts = %v，期望 [www-ccv.adobe.io]（只覆盖播放器 iframe 主机）", ccv.Match.Hosts)
+	}
+	if ccv.Identity == nil || len(ccv.Identity.URLRules) != 1 {
+		t.Fatalf("ccv.identity.urlRules 期望 1 条：%+v", ccv.Identity)
+	}
+	if !strings.Contains(ccv.Identity.URLRules[0].Path, "/v1/player/ccv/") {
+		t.Errorf("ccv.identity.urlRules[0].path = %q，期望匹配 /v1/player/ccv/<ID>/embed", ccv.Identity.URLRules[0].Path)
+	}
+	if ccv.Identity.URLRules[0].ID != "$1" {
+		t.Errorf("ccv.identity.urlRules[0].id = %q，期望 $1", ccv.Identity.URLRules[0].ID)
+	}
+	if ccv.Identity.RequireID {
+		t.Error("ccv.identity.requireId 必须为 false（iframe 之外的页面回退通用路径）")
+	}
+	if ccv.Identity.Canonical != "https://www-ccv.adobe.io/v1/player/ccv/{id}/embed" {
+		t.Errorf("ccv.identity.canonical = %q", ccv.Identity.Canonical)
+	}
+	if ccv.Capture == nil || !ccv.Capture.AllowDirectStream {
+		t.Errorf("ccv.capture 必须允许直链：%+v", ccv.Capture)
+	}
+	if ccv.Capture != nil && ccv.Capture.RequireBlobSource {
+		t.Error("ccv 的清单/MP4 都是 http 直链（非 blob），requireBlobSource 必须为 false")
+	}
+	if ccv.Capture != nil && ccv.Capture.PrimarySelection != "all" {
+		t.Errorf("ccv.capture.primarySelection = %q，期望 all（同组 HLS+MP4 两条来源都保留）", ccv.Capture.PrimarySelection)
+	}
+	if ccv.Capture != nil && ccv.Capture.AllowUnboundStream {
+		t.Error("ccv 不应放行网络层裸流：候选来自 pageData 声明数据，裸分片按 B-205 默认隐藏")
+	}
+	if ccv.Capture != nil && len(ccv.Capture.UnboundStreamRoles) != 0 {
+		t.Errorf("ccv 不声明裸流分轨：%+v", ccv.Capture.UnboundStreamRoles)
+	}
+	if ccv.Capture != nil && len(ccv.Capture.Containers) != 0 {
+		t.Errorf("ccv.capture.containers 应为空（候选不从 DOM 选）：%+v", ccv.Capture.Containers)
+	}
+	if ccv.PageData == nil {
+		t.Fatal("ccv 必须有 pageData 段（iframe 内联全局 ccv$serverData）")
+	}
+	// `$` 在声明里**原样保留**：Go 侧 checkDeclarationText 只拒绝 "://" 与 cookie
+	// 字样、路径校验不限制段内字符；扩展侧路径段正则接受 `$`，background 用
+	// `globalThis[name]` 原样读取。这里守住这个方言不被误改。
+	if len(ccv.PageData.Globals) != 1 || ccv.PageData.Globals[0] != "ccv$serverData" {
+		t.Errorf("ccv.pageData.globals = %v，期望 [ccv$serverData]（$ 原样保留）", ccv.PageData.Globals)
+	}
+	if len(ccv.PageData.ScriptMarkers) != 0 || len(ccv.PageData.JsonScripts) != 0 || ccv.PageData.Request != nil || len(ccv.PageData.Hooks) != 0 {
+		t.Errorf("ccv 只声明 globals 通道，不应带 scriptMarkers/jsonScripts/request/hooks：%+v", ccv.PageData)
+	}
+	for _, want := range []struct {
+		name  string
+		got   []string
+		value string
+	}{
+		{"durationPaths", ccv.PageData.DurationPaths, "ccv$serverData.duration"},
+		{"coverPaths", ccv.PageData.CoverPaths, "ccv$serverData.posterframe"},
+		{"groupKeyPaths", ccv.PageData.GroupKeyPaths, "ccv$serverData.ccvid"},
+	} {
+		if len(want.got) != 1 || want.got[0] != want.value {
+			t.Errorf("ccv.pageData.%s = %v，期望 [%s]", want.name, want.got, want.value)
+		}
+	}
+	if len(ccv.PageData.Streams) != 2 {
+		t.Fatalf("ccv.pageData.streams 数量 = %d，期望 2（m3u8 + mp4）", len(ccv.PageData.Streams))
+	}
+	for i, want := range []struct {
+		urlPath string
+		ext     string
+	}{
+		{"m3u8URL", "m3u8"},
+		{"mp4URL", "mp4"},
+	} {
+		stream := ccv.PageData.Streams[i]
+		if stream.Role != "video" {
+			t.Errorf("ccv.pageData.streams[%d].role = %q，期望 video", i, stream.Role)
+		}
+		// path 必须指向**对象**（ccv$serverData），地址由 urlPaths 在里面取：
+		// 引擎只对对象展开 urlPaths，直接指向字符串 URL 会零候选；Go 侧也要求
+		// 声明了 path 就必须有 urlPaths。
+		if stream.Path != "ccv$serverData" {
+			t.Errorf("ccv.pageData.streams[%d].path = %q，期望 ccv$serverData（对象）", i, stream.Path)
+		}
+		if len(stream.URLPaths) != 1 || stream.URLPaths[0] != want.urlPath {
+			t.Errorf("ccv.pageData.streams[%d].urlPaths = %v，期望 [%s]", i, stream.URLPaths, want.urlPath)
+		}
+		if stream.Ext != want.ext {
+			t.Errorf("ccv.pageData.streams[%d].ext = %q，期望 %q", i, stream.Ext, want.ext)
+		}
+	}
+	if ccv.UpdatedFor == nil || *ccv.UpdatedFor != "2026-12" {
+		t.Errorf("ccv.updatedFor = %v，期望 2026-12", ccv.UpdatedFor)
 	}
 }
 
@@ -438,6 +650,221 @@ func TestLoad_RejectsBadUnboundStreamRoles(t *testing.T) {
 				t.Errorf("错误里应指出 %q，实际：%v", tc.want, err)
 			}
 		})
+	}
+}
+
+// 页面 hook 通道（[14 §5.5] 的扩展）：拦截页面自己请求的 JSON 接口，按声明取直链。
+// 声明写错了扩展侧会静默产不出候选，因此必须启动失败（A-119 口径）。
+func TestLoad_RejectsBadPageDataHooks(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "urlPattern 为空",
+			body: `"pageData":{"hooks":[{"urlPattern":"  ","streams":[{"role":"video","path":"video","urlPaths":["play_addr.url_list[0]"]}]}]}`,
+			want: "urlPattern",
+		},
+		{
+			name: "没有流目录",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","streams":[]}]}`,
+			want: "streams",
+		},
+		{
+			name: "路径不合法",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","titlePaths":["a..b"],"streams":[{"role":"video","path":"video","urlPaths":["play_addr.url_list[0]"]}]}]}`,
+			want: "titlePaths",
+		},
+		{
+			name: "durationDivisor 越界",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","durationDivisor":-1,"streams":[{"role":"video","path":"video","urlPaths":["play_addr.url_list[0]"]}]}]}`,
+			want: "durationDivisor",
+		},
+		{
+			name: "hook 的 itemsPath 不合法",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","itemsPath":"media[0","streams":[{"role":"video","path":"video","urlPaths":["play_addr.url_list[0]"]}]}]}`,
+			want: "itemsPath",
+		},
+		{
+			name: "pageData 的 itemsPath 不合法",
+			body: `"pageData":{"itemsPath":"edges[0","hooks":[{"urlPattern":"detail","streams":[{"role":"video","path":"video","urlPaths":["play_addr.url_list[0]"]}]}]}`,
+			want: "pageData.itemsPath",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+				"match":{"hosts":["example.com"],"priority":10},
+				`+tc.body+`}`)
+
+			_, err := Load(root)
+			if err == nil {
+				t.Fatalf("页面 hook 声明不合规却加载成功：%s", tc.body)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("错误里应指出 %q，实际：%v", tc.want, err)
+			}
+		})
+	}
+}
+
+// 页面 hook 标题模板（[14 §5.5]，2026-12-05 增补）：`{path}` 占位按响应 JSON 求值，
+// 模板文本随程序分发，所以和其它声明同一套结构校验（A-107、A-119）：超长、占位过多、
+// 空占位、占位含空白都必须启动失败——这些写法扩展侧要么取不到值，要么渲染出奇怪标题。
+func TestLoad_RejectsBadPageDataHookTitleTemplate(t *testing.T) {
+	long := strings.Repeat("长", 201)
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "超长（201 字符）",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","titleTemplate":"` + long + `","streams":[{"role":"video","path":"video","urlPaths":["url"]}]}]}`,
+			want: "titleTemplate",
+		},
+		{
+			name: "占位过多（5 个）",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","titleTemplate":"{a} {b} {c} {d} {e}","streams":[{"role":"video","path":"video","urlPaths":["url"]}]}]}`,
+			want: "占位",
+		},
+		{
+			name: "空占位",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","titleTemplate":"@{user.username} · {}","streams":[{"role":"video","path":"video","urlPaths":["url"]}]}]}`,
+			want: "空占位",
+		},
+		{
+			name: "占位含空白",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","titleTemplate":"{user name}","streams":[{"role":"video","path":"video","urlPaths":["url"]}]}]}`,
+			want: "空白",
+		},
+		{
+			name: "占位未闭合",
+			body: `"pageData":{"hooks":[{"urlPattern":"detail","titleTemplate":"{caption.text","streams":[{"role":"video","path":"video","urlPaths":["url"]}]}]}`,
+			want: "闭合",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+				"match":{"hosts":["example.com"],"priority":10},
+				`+tc.body+`}`)
+
+			_, err := Load(root)
+			if err == nil {
+				t.Fatalf("标题模板不合规却加载成功：%s", tc.body)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("错误里应指出 %q，实际：%v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestLoad_AcceptsPageDataHookTitleTemplate 确认合法的标题模板能原样加载：
+// `@{user.username} · {caption.text}` 这类「作者 + 文案」是 Instagram 的实际用法。
+func TestLoad_AcceptsPageDataHookTitleTemplate(t *testing.T) {
+	root := t.TempDir()
+	writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+		"match":{"hosts":["example.com"],"priority":10},
+		"pageData":{"hooks":[{"urlPattern":"api/graphql","titleTemplate":"@{user.username} · {caption.text}",
+			"streams":[{"role":"video","path":"video_versions[]","urlPaths":["url"],"dashPath":"video_dash_manifest","ext":"mp4"}]}]}}`)
+
+	set, err := Load(root)
+	if err != nil {
+		t.Fatalf("合法的 titleTemplate 加载失败：%v", err)
+	}
+	example, ok := set.ByID("example")
+	if !ok {
+		t.Fatal("找不到 example 适配器")
+	}
+	if example.PageData == nil || len(example.PageData.Hooks) != 1 {
+		t.Fatalf("pageData.hooks 未被解析：%+v", example.PageData)
+	}
+	if got := example.PageData.Hooks[0].TitleTemplate; got != "@{user.username} · {caption.text}" {
+		t.Errorf("hook.titleTemplate = %q，期望 @{user.username} · {caption.text}", got)
+	}
+}
+
+// TestLoad_RejectsBadPageDataStream 守住流目录的两条新规则（[14 §5.5]，2026-12-04）：
+// `path` 与 `dashPath` 至少要有一个；只有 `dashPath` 的流（音频轨）不需要 urlPaths；
+// 两条路径都必须符合两端共用的路径方言。
+func TestLoad_RejectsBadPageDataStream(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "path 与 dashPath 都为空",
+			body: `"pageData":{"globals":["__data"],"streams":[{"role":"audio"}]}`,
+			want: "dashPath",
+		},
+		{
+			name: "有 path 却没有 urlPaths",
+			body: `"pageData":{"globals":["__data"],"streams":[{"role":"video","path":"video"}]}`,
+			want: "urlPaths",
+		},
+		{
+			name: "dashPath 不合法",
+			body: `"pageData":{"globals":["__data"],"streams":[{"role":"video","path":"video","urlPaths":["url"],"dashPath":"manifest..mpd"}]}`,
+			want: "dashPath",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+				"match":{"hosts":["example.com"],"priority":10},
+				`+tc.body+`}`)
+
+			_, err := Load(root)
+			if err == nil {
+				t.Fatalf("流目录声明不合规却加载成功：%s", tc.body)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("错误里应指出 %q，实际：%v", tc.want, err)
+			}
+		})
+	}
+}
+
+// TestLoad_AcceptsDashAndItemsPath 确认新增声明是**合法**结构：仅 dashPath 的音频流、
+// 元素级 itemsPath（pageData 与 hooks 两处）都能通过加载。
+func TestLoad_AcceptsDashAndItemsPath(t *testing.T) {
+	root := t.TempDir()
+	writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+		"match":{"hosts":["example.com"],"priority":10},
+		"pageData":{
+			"itemsPath":"data.items[]",
+			"hooks":[{"urlPattern":"api/graphql","itemsPath":"data.items[].node.media",
+				"streams":[
+					{"role":"video","path":"video_versions[]","urlPaths":["url"],"dashPath":"video_dash_manifest","ext":"mp4"},
+					{"role":"audio","dashPath":"video_dash_manifest","ext":"mp4"}]}]}}`)
+
+	set, err := Load(root)
+	if err != nil {
+		t.Fatalf("合法的 itemsPath/dashPath 声明加载失败：%v", err)
+	}
+	example, ok := set.ByID("example")
+	if !ok {
+		t.Fatal("找不到 example 适配器")
+	}
+	if example.PageData == nil || example.PageData.ItemsPath != "data.items[]" {
+		t.Fatalf("pageData.itemsPath 未被解析：%+v", example.PageData)
+	}
+	hook := example.PageData.Hooks[0]
+	if hook.ItemsPath != "data.items[].node.media" {
+		t.Errorf("hook.itemsPath = %q，期望 data.items[].node.media", hook.ItemsPath)
+	}
+	if hook.Streams[0].DashPath != "video_dash_manifest" || hook.Streams[0].Path != "video_versions[]" {
+		t.Errorf("video 流的 path/dashPath 未被解析：%+v", hook.Streams[0])
+	}
+	if hook.Streams[1].DashPath != "video_dash_manifest" || hook.Streams[1].Path != "" {
+		t.Errorf("audio 流应只声明 dashPath：%+v", hook.Streams[1])
 	}
 }
 

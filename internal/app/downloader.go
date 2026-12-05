@@ -36,15 +36,22 @@ type planRunner struct {
 //
 // pageHints 是站点适配器给页面解析的提示（[14 §5]、[05 §4.2]）；nil 表示没有
 // 可用声明，引擎退回通用行为。
-func newPlanRunner(tools *media.Toolset, db *store.DB, pageHints media.PageHints) (*planRunner, error) {
+//
+// 第二个返回值是解析出的系统代理地址（无代理为空），交给 `service.Deps.ProxyURL`
+// 做创建期 DNS 预检的放行判据——**同一个值**既注入 FFmpeg 子进程
+// （[media.Options.ProxyURL]），也用于 service 的判断，避免两处读到不同的代理。
+func newPlanRunner(tools *media.Toolset, db *store.DB, pageHints media.PageHints) (*planRunner, string, error) {
+	client, proxyMode, proxyURL := systemProxyClient()
 	engine, err := media.New(tools, media.Options{
-		HTTPClient: systemProxyClient(),
+		HTTPClient: client,
 		PageHints:  pageHints,
+		ProxyMode:  proxyMode,
+		ProxyURL:   proxyURL,
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return &planRunner{engine: engine, store: db}, nil
+	return &planRunner{engine: engine, store: db}, proxyURL, nil
 }
 
 // adapterDirName 是随程序分发的适配器目录名（[14 §5.3]：扫描它下面的一级子目录）。
@@ -154,25 +161,43 @@ func hostOf(pageURL string) string {
 	return parsed.Hostname()
 }
 
-// systemProxyClient 在默认客户端上接好系统代理。
+// systemProxyClient 在默认客户端上接好系统代理，并返回本次取字节的代理路径
+// （[17 §4.3] 的 `proxy_mode` 观测值）与解析出的代理地址。
+//
+// 第二项只用于**可观测性**，不决定代理是否生效：客户端怎么走仍由
+// `transport.Proxy` 决定（B-314）。它只区分"这次会不会经系统代理"——设置里
+// 启用且地址解析得出来才算 system，其余（未启用、地址坏、读取失败）都是直连。
+//
+// 第三项是同一个代理地址，供 FFmpeg/FFprobe 子进程与创建期 DNS 预检使用；
+// 只在第二项为 system 时非空，保证"观测值与实际生效路径"不会各说各话。
 //
 // 读不到系统代理**不是致命错误**：直连是安全退化（[12 §3.2] 的环境错误 →
 // 降级并记录），而 B-314 要求的是"读取"，没有要求读不到就拒绝下载。
-func systemProxyClient() *http.Client {
+func systemProxyClient() (*http.Client, string, string) {
 	client := media.DefaultHTTPClient()
 
 	settings, err := proxy.RegistryBackend{}.Read()
 	if err != nil {
 		slog.Warn("读取系统代理失败，下载将直连",
 			"component", "app", "event", "proxy_read_failed", "err", err)
-		return client
+		return client, media.ProxyModeDirect, ""
 	}
 	// DefaultHTTPClient 的 Transport 就是 *http.Transport；断言失败时保持默认
 	// （即直连），不 panic——装配层不该因为一个可选优化而让进程起不来。
-	if transport, ok := client.Transport.(*http.Transport); ok {
-		transport.Proxy = proxy.ProxyFunc(settings)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		return client, media.ProxyModeDirect, ""
 	}
-	return client
+	proxyFor := proxy.ProxyFunc(settings)
+	transport.Proxy = proxyFor
+	// 用代理选择函数本身探测"会不会经系统代理"，而不是去猜 Settings 的字段组合：
+	// 探测主机用 .invalid 保留域（RFC 2606），保证它不是回环/本机，
+	// 也不会被回环直连规则意外命中——与真实出站流量的判定路径完全一致。
+	probe := &http.Request{URL: &url.URL{Scheme: "https", Host: "proxy-mode-probe.invalid"}}
+	if proxyURL, _ := proxyFor(probe); proxyURL != nil {
+		return client, media.ProxyModeSystem, proxyURL.String()
+	}
+	return client, media.ProxyModeDirect, ""
 }
 
 // resolveDirs 解析输出目录。

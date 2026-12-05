@@ -268,17 +268,6 @@ func errCoded(code, message string) error {
 	return &service.Error{Code: code, Message: message}
 }
 
-// noOriginService 返回一个"不会被调用"的 Server：这些用例连 Service 的
-// 入口都到不了（端口、Origin、体积上限、路由），因此传零值替身即可。
-func noOriginServer(t *testing.T, origin string) *Server {
-	t.Helper()
-	srv, err := New(Options{Service: &stubService{}, OriginWhitelist: origin})
-	if err != nil {
-		t.Fatalf("New 失败: %v", err)
-	}
-	return srv
-}
-
 // newServer 造一个只跑路由的 Server，返回它与 handler。
 //
 // 不调用 `Start`：绝大多数用例要测的是协议层行为，绑定真实端口只会引入

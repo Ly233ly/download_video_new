@@ -540,6 +540,63 @@ chrome.webRequest.onErrorOccurred.addListener(
     }, { urls: ["<all_urls>"] }
 );
 
+// 轮播帖的视频序号 / 视频总数上限：超过 100 的一律当作脏数据整对丢弃。
+const MEDIA_META_POSITION_LIMIT = 100;
+
+/**
+ * `mediaMeta` → 候选 `info` 字段的白名单（内容脚本上报的元数据不可信）。
+ *
+ * 未知字段一律丢弃，枚举/长度/类型逐项收敛。其中 `mediaIndex` / `mediaCount`
+ * 描述轮播帖（同一父帖多个视频）里该视频的 1-based 序号与帖内视频总数：
+ * 必须是 1..100 的整数，且 `mediaIndex <= mediaCount`。任一不满足就**整对**丢弃
+ * （弹窗展示层会退化成 1/1），而不是报错——旧候选没有这两个字段同样走退化路径。
+ * 类型必须是 number：字符串 `"2"` 之类不算合法输入。
+ */
+function mediaMetaInfoFields(meta, frameId) {
+    const fields = {
+        role: ["video", "audio", "subtitle"].includes(meta.role) ? meta.role : undefined,
+        streamId: String(meta.streamId ?? meta.id ?? "").replace(/[^a-z0-9_.:-]/gi, "").slice(0, 100) || undefined,
+        title: typeof meta.title === "string" ? meta.title.slice(0, 220) : undefined,
+        label: typeof meta.label === "string" ? meta.label.slice(0, 120) : undefined,
+        codec: typeof meta.codec === "string" ? meta.codec.slice(0, 100) : undefined,
+        videoWidth: Number.isFinite(Number(meta.width)) ? Number(meta.width) : undefined,
+        videoHeight: Number.isFinite(Number(meta.height)) ? Number(meta.height) : undefined,
+        frameRate: typeof meta.frameRate === "string" ? meta.frameRate.slice(0, 40) : undefined,
+        bitrate: Number.isFinite(Number(meta.bitrate)) ? Number(meta.bitrate) : undefined,
+        duration: Number.isFinite(Number(meta.duration)) ? Number(meta.duration) : undefined,
+        resolverFrameDataUrl: globalThis.EagleBridgeCandidateLogic.safeFrameDataUrl(meta.frameDataUrl),
+        availableQualities: Array.isArray(meta.availableQualities)
+            ? meta.availableQualities.filter(value => /^\d{2,5}p$/i.test(String(value || ""))).slice(0, 32)
+            : undefined,
+        qualitySource: typeof meta.qualitySource === "string" ? meta.qualitySource.slice(0, 40) : undefined,
+        resolver: ["youtube", "page"].includes(meta.resolver) ? meta.resolver : undefined,
+        reconstructedRange: Boolean(meta.reconstructedRange),
+        separateAv: Boolean(meta.separateAv),
+        drm: Boolean(meta.drm)
+    };
+    if (typeof meta.thumbnailUrl === "string" && meta.thumbnailUrl) {
+        fields.thumbnailUrl = meta.thumbnailUrl.slice(0, 4096);
+    }
+    if (typeof meta.groupKey === "string" && meta.groupKey) {
+        const metaGroupKey = meta.groupKey.slice(0, 200);
+        fields.groupKey = metaGroupKey.startsWith("frame-")
+            ? metaGroupKey
+            : `frame-${Number.isInteger(frameId) ? frameId : 0}:${metaGroupKey}`;
+    }
+    if (Number.isFinite(Number(meta.estimatedSize)) && Number(meta.estimatedSize) > 0) {
+        fields.size = Number(meta.estimatedSize);
+    }
+    const mediaIndex = meta.mediaIndex;
+    const mediaCount = meta.mediaCount;
+    if (Number.isInteger(mediaIndex) && mediaIndex >= 1 && mediaIndex <= MEDIA_META_POSITION_LIMIT
+        && Number.isInteger(mediaCount) && mediaCount >= 1 && mediaCount <= MEDIA_META_POSITION_LIMIT
+        && mediaIndex <= mediaCount) {
+        fields.mediaIndex = mediaIndex;
+        fields.mediaCount = mediaCount;
+    }
+    return fields;
+}
+
 function findMedia(data, isRegex = false, filter = false, timer = false) {
     // Service Worker被强行杀死之后重新自我唤醒，等待全局变量初始化完成。
     if (!G || !G.initSyncComplete || !G.initLocalComplete || G.tabId == undefined || cacheData.init) {
@@ -738,38 +795,7 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
         }
         info.frameId = Number.isInteger(data.frameId) ? data.frameId : 0;
         if (data.mediaMeta && typeof data.mediaMeta === "object") {
-            const meta = data.mediaMeta;
-            info.role = ["video", "audio", "subtitle"].includes(meta.role) ? meta.role : undefined;
-            info.streamId = String(meta.streamId ?? meta.id ?? "").replace(/[^a-z0-9_.:-]/gi, "").slice(0, 100) || undefined;
-            info.title = typeof meta.title === "string" ? meta.title.slice(0, 220) : undefined;
-            info.label = typeof meta.label === "string" ? meta.label.slice(0, 120) : undefined;
-            info.codec = typeof meta.codec === "string" ? meta.codec.slice(0, 100) : undefined;
-            info.videoWidth = Number.isFinite(Number(meta.width)) ? Number(meta.width) : undefined;
-            info.videoHeight = Number.isFinite(Number(meta.height)) ? Number(meta.height) : undefined;
-            info.frameRate = typeof meta.frameRate === "string" ? meta.frameRate.slice(0, 40) : undefined;
-            info.bitrate = Number.isFinite(Number(meta.bitrate)) ? Number(meta.bitrate) : undefined;
-            info.duration = Number.isFinite(Number(meta.duration)) ? Number(meta.duration) : undefined;
-            if (typeof meta.thumbnailUrl === "string" && meta.thumbnailUrl) {
-                info.thumbnailUrl = meta.thumbnailUrl.slice(0, 4096);
-            }
-            info.resolverFrameDataUrl = globalThis.EagleBridgeCandidateLogic.safeFrameDataUrl(meta.frameDataUrl);
-            if (typeof meta.groupKey === "string" && meta.groupKey) {
-                const metaGroupKey = meta.groupKey.slice(0, 200);
-                info.groupKey = metaGroupKey.startsWith("frame-")
-                    ? metaGroupKey
-                    : `frame-${Number.isInteger(data.frameId) ? data.frameId : 0}:${metaGroupKey}`;
-            }
-            info.availableQualities = Array.isArray(meta.availableQualities)
-                ? meta.availableQualities.filter(value => /^\d{2,5}p$/i.test(String(value || ""))).slice(0, 32)
-                : undefined;
-            info.qualitySource = typeof meta.qualitySource === "string" ? meta.qualitySource.slice(0, 40) : undefined;
-            info.resolver = ["youtube", "page"].includes(meta.resolver) ? meta.resolver : undefined;
-            info.reconstructedRange = Boolean(meta.reconstructedRange);
-            info.separateAv = Boolean(meta.separateAv);
-            info.drm = Boolean(meta.drm);
-            if (Number.isFinite(Number(meta.estimatedSize)) && Number(meta.estimatedSize) > 0) {
-                info.size = Number(meta.estimatedSize);
-            }
+            Object.assign(info, mediaMetaInfoFields(data.mediaMeta, data.frameId));
         }
         // 固定字节区间的 CDN 地址（Instagram / Facebook：`bytestart` + `byteend`）抓到的只是
         // **一段**视频，必须还原成完整文件地址再交给下载器；`efg` 里带着资产 ID、编码与轨道
@@ -975,8 +1001,16 @@ loadSiteAdapters();
 const PAGE_DATA_BYTE_LIMIT = 1 << 20;
 const PAGE_DATA_GLOBAL_LIMIT = 8;
 const PAGE_DATA_MARKER_LIMIT = 8;
+// 带 id 的 JSON `<script>`（如 Next.js 的 `__NEXT_DATA__`）：与服务端渲染数据块同一上限。
+const PAGE_DATA_JSON_SCRIPT_LIMIT = 8;
+// 页面 API 二次请求（`pageData.request`）的边界：响应上限、超时、头大小、地址长度。
+const PAGE_API_BYTE_LIMIT = 1 << 20;
+const PAGE_API_TIMEOUT_MS = 8000;
+const PAGE_API_URL_LIMIT = 2048;
+const PAGE_API_HEADER_NAME = /^[a-z0-9-]{1,64}$/;
+const PAGE_API_FORBIDDEN_HEADERS = ["host", "content-length", "connection", "transfer-encoding", "upgrade"];
 
-function readPageDataInMainWorld(globals, scriptMarkers, byteLimit) {
+function readPageDataInMainWorld(globals, scriptMarkers, jsonScripts, byteLimit) {
     const clone = value => {
         try { return JSON.parse(JSON.stringify(value)); } catch (_error) { return undefined; }
     };
@@ -1014,6 +1048,20 @@ function readPageDataInMainWorld(globals, scriptMarkers, byteLimit) {
         }
         return undefined;
     };
+    // 服务端渲染的 JSON 数据块：Next.js 把整棵 props 塞进一个带专属 id、
+    // type="application/json" 的 script 元素里（也见 Nuxt 的 __NUXT_DATA__ 之类）。
+    // 只按 id 取**脚本元素自身**的文本，不读全局量、不读页面之外的存储。
+    const readJsonScript = id => {
+        try {
+            const element = document.getElementById(id);
+            if (!element || String(element.tagName || "").toUpperCase() !== "SCRIPT") return undefined;
+            const text = element.textContent || "";
+            if (!text || text.length > byteLimit) return undefined;
+            return JSON.parse(text);
+        } catch (_error) {
+            return undefined;
+        }
+    };
     const data = {};
     let found = false;
     for (const name of globals) {
@@ -1028,6 +1076,14 @@ function readPageDataInMainWorld(globals, scriptMarkers, byteLimit) {
         const key = String(marker || "").trim();
         if (!key) continue;
         const value = clone(extractByMarker(key));
+        if (value === undefined) continue;
+        data[key] = value;
+        found = true;
+    }
+    for (const id of jsonScripts) {
+        const key = String(id || "").trim();
+        if (!key || Object.prototype.hasOwnProperty.call(data, key)) continue;
+        const value = clone(readJsonScript(key));
         if (value === undefined) continue;
         data[key] = value;
         found = true;
@@ -1058,9 +1114,10 @@ function readPageDataInMainWorld(globals, scriptMarkers, byteLimit) {
  *
  * `globals` 的名字原样保留；内联标记命中的结果按标记里**最后一个标识符**改名
  * （`window.__playinfo__=` → `__playinfo__`），这样声明里的同一条点路径对两个
- * 来源都成立。同名时 `globals` 的值优先，标记只补空缺。
+ * 来源都成立。同名时 `globals` 的值优先，标记只补空缺。`jsonScripts` 用脚本 id
+ * 当键（`__NEXT_DATA__` → `__NEXT_DATA__`），声明里的路径照这个键写。
  */
-function normalizeDeclaredPageData(data, globals, scriptMarkers) {
+function normalizeDeclaredPageData(data, globals, scriptMarkers, jsonScripts) {
     const source = data && typeof data === "object" ? data : {};
     const result = {};
     for (const name of Array.isArray(globals) ? globals : []) {
@@ -1076,30 +1133,101 @@ function normalizeDeclaredPageData(data, globals, scriptMarkers) {
         if (!key || Object.prototype.hasOwnProperty.call(result, key)) continue;
         result[key] = source[raw];
     }
+    for (const id of Array.isArray(jsonScripts) ? jsonScripts : []) {
+        const key = String(id || "").trim();
+        if (!key || Object.prototype.hasOwnProperty.call(result, key)) continue;
+        if (Object.prototype.hasOwnProperty.call(source, key)) result[key] = source[key];
+    }
     return result;
 }
 
 async function collectDeclaredPageData(tabId, frameId, message) {
     const globals = Array.isArray(message.globals) ? message.globals.slice(0, PAGE_DATA_GLOBAL_LIMIT) : [];
     const scriptMarkers = Array.isArray(message.scriptMarkers) ? message.scriptMarkers.slice(0, PAGE_DATA_MARKER_LIMIT) : [];
-    if (!globals.length && !scriptMarkers.length) return { ok: false, reason: "empty_declaration" };
+    const jsonScripts = Array.isArray(message.jsonScripts) ? message.jsonScripts.slice(0, PAGE_DATA_JSON_SCRIPT_LIMIT) : [];
+    if (!globals.length && !scriptMarkers.length && !jsonScripts.length) {
+        return { ok: false, reason: "empty_declaration" };
+    }
     const target = { tabId };
     if (Number.isInteger(frameId)) target.frameIds = [frameId];
     try {
         const results = await chrome.scripting.executeScript({
             target,
             world: "MAIN",
-            args: [globals, scriptMarkers, PAGE_DATA_BYTE_LIMIT],
+            args: [globals, scriptMarkers, jsonScripts, PAGE_DATA_BYTE_LIMIT],
             func: readPageDataInMainWorld
         });
         const payload = results && results[0] ? results[0].result : null;
         if (!payload || payload.ok !== true) {
             return { ok: false, reason: (payload && payload.reason) || "no_result" };
         }
-        return { ok: true, data: normalizeDeclaredPageData(payload.data, globals, scriptMarkers) };
+        return { ok: true, data: normalizeDeclaredPageData(payload.data, globals, scriptMarkers, jsonScripts) };
     } catch (error) {
         return { ok: false, reason: String((error && error.message) || "injection_failed") };
     }
+}
+
+/**
+ * 页面 API 二次请求（[14 §5.5] 扩展）：内容脚本把声明渲染成**一次只读 GET**，
+ * 这里在扩展上下文里发出去 —— 扩展有 `host_permissions`，不受页面 CORS 限制，
+ * 也不需要在页面里执行任何脚本。
+ *
+ * 只接受内容脚本转交的 `{ url, headers }`；地址必须是 http(s)，头只放行
+ * 安全的自定义头（host/content-length 之类由浏览器决定）。失败、超时、非 JSON、
+ * 超大响应一律返回 `{ok:false}`，调用方静默降级（A-122）。
+ */
+function collectDeclaredPageApi(request) {
+    if (!request || typeof request !== "object") return Promise.resolve({ ok: false, reason: "empty_request" });
+    let target = null;
+    try { target = new URL(String(request.url || "")); } catch (_error) { return Promise.resolve({ ok: false, reason: "bad_url" }); }
+    if (!["http:", "https:"].includes(target.protocol) || target.href.length > PAGE_API_URL_LIMIT) {
+        return Promise.resolve({ ok: false, reason: "bad_url" });
+    }
+    // 请求头白名单：只发声明里写明的头，名字必须是安全字符、值不能带换行。
+    const headers = {};
+    const declared = request.headers && typeof request.headers === "object" ? request.headers : {};
+    for (const [name, value] of Object.entries(declared)) {
+        const key = String(name || "").trim().toLowerCase();
+        if (!PAGE_API_HEADER_NAME.test(key) || PAGE_API_FORBIDDEN_HEADERS.includes(key)) continue;
+        const text = String(value === undefined || value === null ? "" : value);
+        if (!text || text.length > 1000 || /[\r\n]/.test(text)) continue;
+        headers[key] = text;
+    }
+    // 凭据口径来自声明：默认 credentials: "omit"（匿名只读，旧行为）；只有明确声明
+    // credentials: "include" 的站点才带会话 Cookie（有的播放器页登录态才返回完整配置）。
+    const credentials = request.credentials === "include" ? "include" : "omit";
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => {
+        try { controller.abort(); } catch (_error) { /* 已结束 */ }
+    }, PAGE_API_TIMEOUT_MS) : null;
+    return fetch(target.href, {
+        method: "GET",
+        headers,
+        credentials,
+        cache: "no-store",
+        signal: controller ? controller.signal : undefined
+    }).then(response => {
+        if (!response || response.ok !== true) {
+            return { ok: false, reason: `http_${response ? response.status : 0}` };
+        }
+        return response.text().then(text => {
+            const body = typeof text === "string" ? text : "";
+            if (!body) return { ok: false, reason: "empty_payload" };
+            if (body.length > PAGE_API_BYTE_LIMIT) return { ok: false, reason: "too_large" };
+            // HTML 模式（`request.html`）：响应是整页 HTML，不是 JSON 文档。这里只把文本
+            // 原样带回，内联 JSON 由内容脚本按声明里的 scriptMarkers 抽取（后台不解析 HTML）。
+            if (request.html === true) return { ok: true, html: body };
+            let data = null;
+            try { data = JSON.parse(body); } catch (_error) { return { ok: false, reason: "invalid_json" }; }
+            if (!data || typeof data !== "object") return { ok: false, reason: "invalid_payload" };
+            return { ok: true, data };
+        });
+    }).catch(error => ({
+        ok: false,
+        reason: (error && error.name === "AbortError") ? "timeout" : String((error && error.message) || "request_failed")
+    })).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
 }
 
 /**
@@ -1155,6 +1283,12 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
     // 真正的取值在页面主世界做一次。与初始化缓存无关，同样放在那道门之前。
     if (Message.Message == "collectPageData" && Number.isInteger(sender?.tab?.id)) {
         collectDeclaredPageData(sender.tab.id, sender.frameId, Message).then(sendResponse);
+        return true;
+    }
+    // 页面 API 二次请求（14 §5.5）：真正发 GET 的是扩展上下文（host_permissions），
+    // 内容脚本只转交声明渲染出的 `{url, headers}`。同样放在那道门之前。
+    if (Message.Message == "collectPageApiData") {
+        collectDeclaredPageApi(Message.request).then(sendResponse);
         return true;
     }
     if (!G.initLocalComplete || !G.initSyncComplete) {

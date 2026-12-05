@@ -1,5 +1,5 @@
 {
-  "note": "页面地址 → 短码的离线用例（[14 §8]、A-112）。`url` 是扩展看到的页面地址或 `identity.domSignals` 收集到的信号值，`id` 是 `identity.urlRules` 的解析结果（空串＝取不到 ID）。canonical 规则见 `identity.canonical`＝https://www.instagram.com/p/{id}/。**未核对**：2026-10-08 匿名抓取 Instagram 帖子页只拿到登录墙/JS 外壳（页面里没有 og 标签），所以这些是地址形态用例，不是页面结构核对。全部离线，不访问站点。",
+  "note": "页面地址 → 短码的离线用例（[14 §8]、A-112）。`url` 是扩展看到的页面地址或 `identity.domSignals` 收集到的信号值，`id` 是 `identity.urlRules` 的解析结果（空串＝取不到 ID）。canonical 规则见 `identity.canonical`＝https://www.instagram.com/p/{id}/。**已核对**：2026-12-04 登录态实测 `/`、`/reels/` 均可正常打开并返回 feed 数据（pageData.hooks 的依据）；短码规则本身仍是地址形态用例，帖子页的 og 选择器尚未在登录态下逐条复验。全部离线，不访问站点。",
   "cases": [
     {
       "url": "https://www.instagram.com/p/CqLM8bIrQzN/",
@@ -50,6 +50,16 @@
       "url": "https://www.instagram.com/nasa/",
       "id": "",
       "why": "负例：个人主页"
+    },
+    {
+      "url": "https://www.instagram.com/explore/",
+      "id": "",
+      "why": "负例：探索页（`/explore/` 本身不是帖子；话题页另有用例）"
+    },
+    {
+      "url": "https://www.instagram.com/p/abc/",
+      "id": "",
+      "why": "负例：短码过短（规则要求 5–20 位，`abc` 不命中）"
     },
     {
       "url": "https://www.instagram.com/explore/tags/video/",

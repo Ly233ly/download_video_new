@@ -13,9 +13,11 @@
 | 通用兜底 | `generic` | L0 | 无匹配时生效，不针对任何站点 | — | — |
 | 抖音 | `douyin` | L1 | 需从多个播放器中选主播放器（`primarySelection: current-player`）；需放宽通用路径「必须有 blob 源」的约束；ID 有路径/查询参数/类名三种来源 | **尚未核对** | [douyin](douyin/README.md) |
 | 哔哩哔哩 | `bilibili` | L1 | 播放页 DOM 里没有可下载地址（MSE，`<video>` 只有 blob），DASH 清单只在页面内联的 `__playinfo__` 里、标题/封面/bvid 在 `__INITIAL_STATE__` 里；靠声明取流与画质即可，无需扩展侧代码 | **2026-10-08**（`durl` 兜底与 DRM 未核对） | [bilibili](bilibili/README.md) |
-| Vimeo | `vimeo` | L1 | 播放清单只在 `player.vimeo.com` 帧的内联 `playerConfig` 里（观看页是 JS 外壳）；需允许直连流，并从多个 CDN 取同一份 HLS | **2026-10-08**（`progressive` 未核对） | [vimeo](vimeo/README.md) |
+| Vimeo | `vimeo` | L1 | 观看页的播放器在顶层用 `blob:` + MSE，`playerConfig` 只在 `player.vimeo.com/video/<id>` 播放器页；2026-12-05 起由 `pageData.request` 的 HTML 模式（`html` + `scriptMarkers` + `credentials: "include"`，模板占位 `{videoId}`）让扩展后台取播放器页抽配置，再从多个 CDN 取同一份 HLS；内嵌帧仍走子帧 `pageData` | **2026-12-05**（观看页真机通过；`progressive` 仍未核对） | [vimeo](vimeo/README.md) |
 | Instagram | `instagram` | L1 | 只负责身份与展示信息（短码取 ID、规范化地址、og 标题/封面）；媒体直链由通用引擎在 webRequest 层还原并去掉分段参数，站点侧不需要代码 | **尚未核对**（未登录是登录墙） | [instagram](instagram/README.md) |
 | 新片场 | `xinpianchang` | L1 | 需允许直连流与网络层裸流：播放器 `<video src>` 就是真实 MP4 直链，页面地址本身对非浏览器请求 403（页面解析不可行）；直链是单文件完整 MP4，**不**声明裸流分轨 | **尚未人工核对**（2026-10-17 调试采集证据，`updatedFor: null`） | [xinpianchang](xinpianchang/README.md) |
+| Behance | `behance` | L1 | 作品页 403（Cloudflare），页面里没有可下载地址——视频是内嵌的 Vimeo / Adobe CCV iframe；2026-12-05 起**不再**放行网络层裸流，内嵌帧清单由子帧 `pageData` 采集（Vimeo `playerConfig` / CCV `ccv$serverData`），本页裸分片按 B-205 默认隐藏 | **2026-12-04**（Stealthy 抓取核对，2 个内嵌 Vimeo 帧） | [behance](behance/README.md) |
+| Adobe CCV | `ccv` | L1 | Behance 作品页的自有视频是 `www-ccv.adobe.io/v1/player/ccv/<ID>/embed` 的播放器 iframe；iframe 内联全局 `ccv$serverData` 带 `m3u8URL`/`mp4URL`/海报/时长；只声明 `pageData` 与直链放宽，子帧通道读取 | **2026-12**（2026-12-05 实测证据：iframe 全局 + 直链 GET 200 + ffprobe，未在本机复测） | [ccv](ccv/README.md) |
 | 微信视频号 | `wechat-channels` | L2 | 需代理捕获与专用解密；媒体 CDN 必须绕过代理 | **尚未移植** | [docs/06-WECHAT.md](../docs/06-WECHAT.md) |
 
 「最后核对」指**按真实页面人工验证过**的时间。旧实现还原出来的适配器一律为「尚未核对」，因为旧行为不等于新架构下已验证的行为。
@@ -30,13 +32,17 @@
 | 哔哩哔哩 | `tests/js/test_adapter_bilibili.js`（身份夹具、`__playinfo__` DASH 流目录、`durl` 兜底、DRM、封面兜底） |
 | Vimeo / Instagram | `tests/js/test_adapter_page_data.js`（F 组遍历 `adapters/*/adapter.json` 与生成物逐字比对；`pageData` 路径方言与流目录整形同在该文件） |
 
+阶段 4 的 Behance / Adobe CCV 同样只跑离线夹具：`tests/js/test_adapter_behance.js`（身份、og 元数据、`capture` 不再含 `allowUnboundStream`）、`tests/js/test_adapter_ccv.js`（iframe 身份、`ccv$serverData` 的 m3u8/mp4/时长/海报候选）。
+
+Vimeo 观看页通道（2026-12-05）：`tests/js/test_adapter_vimeo.js` 的 I 段覆盖 `request` 的 HTML 模式——按 `{videoId}` 渲染播放器页地址、从脱敏 HTML 里按 `playerConfig` 标记抽内联 JSON、产出 HLS 候选；`credentials` 只接受 `omit`/`include`，默认匿名（`omit`），且适配器声明里仍不含任何 Cookie 或签名参数。
+
 跨站点的声明契约（字段、路径方言、只读边界）统一由 `tests/js/test_adapter_page_data.js` 与 `tests/js/test_adapter_runtime.js` 覆盖。
 
 ---
 
 ## 目录约定
 
-```
+```text
 adapters/
   README.md              本文件
   generic/               通用兜底

@@ -36,7 +36,17 @@ type manifestChoice struct {
 	//
 	// **必须显式**（[05 §4.6.1]）：不写时 FFmpeg 默认只取"第一个"，
 	// 而清单里变体的排列顺序不保证与画质有关。
+	//
+	// AudioInput 非空时本字段不生效：那时音频是第二个输入，
+	// 映射必须用 `1:a:0?`，由 [Downloader.runManifestFFmpeg] 按输入数给出。
 	MapArgs []string
+	// AudioInput 是**独立音频**清单的绝对地址（HLS 的 `#EXT-X-MEDIA:TYPE=AUDIO`）。
+	//
+	// 非空表示选中的变体子清单里**只有视频分片**：音频在另一份清单里，
+	// 必须作为 FFmpeg 的**第二个输入**（见 [Downloader.runManifestFFmpeg]）。
+	// 为空是常态：单流清单、DASH、以及音频本来就混在变体子清单里的 HLS
+	// 都维持单输入行为。
+	AudioInput string
 	// TotalTime 是清单总时长（秒）；0 = 未知。
 	//
 	// 它只用于 [05 §4.6.3] 的**时长口径**进度。拿不到时进度退回阶段语义，
@@ -176,7 +186,12 @@ func (d *Downloader) resolveManifest(
 			fmt.Errorf("清单里没有符合档位 %q 的流", req.QualityLabel))
 	}
 
-	choice := manifestChoice{Input: chosen.Input, MapArgs: chosen.MapArgs, Subtitles: subtitles}
+	choice := manifestChoice{
+		Input:      chosen.Input,
+		MapArgs:    chosen.MapArgs,
+		AudioInput: chosen.AudioInput,
+		Subtitles:  subtitles,
+	}
 	// 总时长只影响进度口径，取不到就退化为阶段语义（[05 §4.6.3] 明确允许）。
 	choice.TotalTime = d.probeManifestDuration(ctx, req, chosen.Input)
 	return choice, nil, nil
@@ -205,7 +220,7 @@ func (d *Downloader) fetchManifest(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", "", "", d.fail(req, CodeDownloadFailed, ctxErr)
 		}
-		return "", "", "", d.fail(req, CodeDownloadFailed,
+		return "", "", "", d.fail(req, fetchErrorCode(doErr, CodeDownloadFailed),
 			fmt.Errorf("取清单失败: %w", scrubURLError(doErr)))
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -256,6 +271,13 @@ type manifestVariant struct {
 	// 免得选择逻辑里再掺一次格式判断。
 	Input   string
 	MapArgs []string
+	// AudioInput 是这条变体对应的**独立音频**清单绝对地址。
+	//
+	// 只有主清单的 `#EXT-X-STREAM-INF` 带 `AUDIO="<group>"`、且该 group 里有
+	// 带 `URI` 的 `#EXT-X-MEDIA:TYPE=AUDIO` 条目时才非空。非空时子清单里没有
+	// 音频分片，选中它就必须把 AudioInput 作为 FFmpeg 的第二个输入，
+	// 否则产物无声（[Downloader.runManifestFFmpeg]）。
+	AudioInput string
 }
 
 // hlsStreamInf 匹配 `#EXT-X-STREAM-INF:` 行。
@@ -289,11 +311,20 @@ func parseManifestText(text string, kind Kind, baseURL string) ([]manifestVarian
 
 // parseHLSManifest 解析 HLS 主清单（[05 §5.3] 指定的探测方式：
 // 读 `#EXT-X-STREAM-INF` 的 `BANDWIDTH` 与 `RESOLUTION`）。
+//
+// 同时读 `#EXT-X-MEDIA:TYPE=AUDIO` 的**独立音轨**：变体行带 `AUDIO="<group>"`
+// 时，把该 group 的音频清单地址挂到变体上（[manifestVariant.AudioInput]）。
+// 没有这种声明、或声明里没有 `URI` 的清单保持原行为——音频在变体自己的子清单里。
 func parseHLSManifest(text, baseURL string) ([]manifestVariant, []subtitleTrack, error) {
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || !strings.HasPrefix(strings.TrimSpace(lines[0]), "#EXTM3U") {
 		return nil, nil, errors.New("不是 HLS 清单")
 	}
+
+	// 先扫一遍音频轨目再解析变体：变体行里只有一个 `AUDIO="<group>"` 组名，
+	// 地址要靠这张"组 → 候选"表对上。先扫也避免依赖"EXT-X-MEDIA 必须写在
+	// STREAM-INF 之前"——HLS 不保证这个顺序。
+	audioGroups := parseHLSAudioRenditions(lines, baseURL)
 
 	variants := make([]manifestVariant, 0, 8)
 	for i := 0; i < len(lines); i++ {
@@ -315,9 +346,19 @@ func parseHLSManifest(text, baseURL string) ([]manifestVariant, []subtitleTrack,
 			return nil, nil, errors.New("HLS 变体缺少地址")
 		}
 
+		// 组里没有带 `URI` 的音频条目时留空：那表示音频就在变体自己的子清单里，
+		// 维持 `-map 0:a`（[parseHLSAudioRenditions] 只收带 URI 的条目）。
+		audioInput := ""
+		if groupID := hlsAttributes(line)["AUDIO"]; groupID != "" {
+			if rendition, ok := pickHLSAudioRendition(audioGroups[groupID]); ok {
+				audioInput = rendition.URL
+			}
+		}
+
 		variant := manifestVariant{
-			Input:   resolveManifestURL(baseURL, uri),
-			MapArgs: []string{"-map", "0:v:0?", "-map", "0:a:0?"},
+			Input:      resolveManifestURL(baseURL, uri),
+			MapArgs:    []string{"-map", "0:v:0?", "-map", "0:a:0?"},
+			AudioInput: audioInput,
 		}
 		if match := hlsResolution.FindStringSubmatch(line); match != nil {
 			variant.Width, _ = strconv.Atoi(match[1])
@@ -396,6 +437,70 @@ func hlsAttributes(line string) map[string]string {
 		attributes[strings.ToUpper(match[1])] = value
 	}
 	return attributes
+}
+
+// hlsAudioRendition 是 `#EXT-X-MEDIA:TYPE=AUDIO` 声明的一条**独立音频轨**。
+//
+// 这种形态下变体的子清单只含视频分片，音频在另一份清单上。Vimeo 的主清单就是
+// 如此：每个变体都带 `AUDIO="audio-high"`，音频地址单独写在 `EXT-X-MEDIA` 里。
+// `LANGUAGE` / `NAME` 目前不参与选择，留着让"按语言选音轨"将来有据可依。
+type hlsAudioRendition struct {
+	GroupID  string
+	URL      string
+	Default  bool
+	Language string
+	Name     string
+}
+
+// parseHLSAudioRenditions 抽取带独立 `URI` 的 `TYPE=AUDIO` 轨目，按 `GROUP-ID` 分组。
+//
+// 只收带 `URI` 的条目：没有 URI 表示音频**就在变体自己的子清单里**，
+// 那种形态不需要第二个输入，`-map 0:a` 就能取到。
+//
+// 地址与变体地址走同一条规则解析成绝对地址（相对地址按主清单地址算，[05 §5.3]），
+// 否则 FFmpeg 会按自己的当前目录解释相对路径而取不到音频。
+func parseHLSAudioRenditions(lines []string, baseURL string) map[string][]hlsAudioRendition {
+	groups := make(map[string][]hlsAudioRendition, 4)
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if !hlsMedia.MatchString(line) {
+			continue
+		}
+		attributes := hlsAttributes(line)
+		if !strings.EqualFold(attributes["TYPE"], "AUDIO") {
+			continue
+		}
+		// 没有 GROUP-ID 的轨目和变体的 `AUDIO="<group>"` 对不上，选了也没用。
+		groupID := attributes["GROUP-ID"]
+		uri := strings.TrimSpace(attributes["URI"])
+		if groupID == "" || uri == "" {
+			continue
+		}
+		groups[groupID] = append(groups[groupID], hlsAudioRendition{
+			GroupID:  groupID,
+			URL:      resolveManifestURL(baseURL, uri),
+			Default:  strings.EqualFold(attributes["DEFAULT"], "YES"),
+			Language: attributes["LANGUAGE"],
+			Name:     attributes["NAME"],
+		})
+	}
+	return groups
+}
+
+// pickHLSAudioRendition 从同一个 `GROUP-ID` 的候选里挑一条。
+//
+// 规则是确定的：`DEFAULT=YES` 优先；同组都没标默认时取清单里的第一条
+// （同组多条通常只是不同语言，排序本身没有质量含义）。
+func pickHLSAudioRendition(renditions []hlsAudioRendition) (hlsAudioRendition, bool) {
+	if len(renditions) == 0 {
+		return hlsAudioRendition{}, false
+	}
+	for _, rendition := range renditions {
+		if rendition.Default {
+			return rendition, true
+		}
+	}
+	return renditions[0], true
 }
 
 // mpdDocument 是 DASH 清单里我们真正要用的那几层。
@@ -566,6 +671,12 @@ func firstPositive(values ...int) int {
 }
 
 // resolveManifestURL 把清单里的相对地址按清单地址解析成绝对地址。
+//
+// `reference` 不带查询串而 base 有时，解析结果要**继承 base 的查询串**：
+// RFC 3986 的相对地址解析会把 base 的查询串丢掉，而签名清单的凭证就在
+// base 的查询串里（如 Adobe CCV 的 `?hdnts=st%3D...~hmac%3D...`）。
+// 继承时原样搬运 `RawQuery`，不 decode/encode——签名参数含 `%3D`/`%2F`。
+// 地址自带查询串则用自己的（不合并）；base 没有查询串时行为不变。
 func resolveManifestURL(baseURL, reference string) string {
 	if baseURL == "" {
 		return reference
@@ -578,7 +689,11 @@ func resolveManifestURL(baseURL, reference string) string {
 	if err != nil {
 		return reference
 	}
-	return base.ResolveReference(ref).String()
+	resolved := base.ResolveReference(ref)
+	if ref.RawQuery == "" && base.RawQuery != "" {
+		resolved.RawQuery = base.RawQuery
+	}
+	return resolved.String()
 }
 
 // selectManifestVariant 按 [05 §5.3] 选一条流。
@@ -663,6 +778,9 @@ func (d *Downloader) probeManifestDuration(ctx context.Context, req Request, tar
 		// 不影响下载本身（见上面的说明）。
 		call.Args = append(call.Args, "-headers", headers)
 	}
+	// 系统代理同理：只对网络输入追加，且必须在输入地址之前
+	// （见 [Downloader.appendProxyForInput]）。探测失败仍只是"没有百分比"。
+	call.Args = d.appendProxyForInput(call.Args, target)
 	call.Args = append(call.Args, target)
 
 	out, err := d.runner.Run(ctx, call)
@@ -719,11 +837,36 @@ func (d *Downloader) runManifestFFmpeg(
 ) error {
 	args := []string{"-hide_banner", "-y"}
 	// `-headers` 只在请求头非空时添加（[05 §4.6.1]）。
-	if headers := ffmpegHeaders(req.Headers); headers != "" {
+	//
+	// 它是**按输入**生效的选项：给音频单独加第二个 `-i` 时必须在那个 `-i`
+	// 前面再写一次，否则音频清单那次请求带不上凭据（带签名的站点会 401/403）。
+	//
+	// 系统代理（[Options.ProxyURL]）同样按输入生效：每一份网络输入的 `-i`
+	// 之前都要写一次 `-http_proxy`，否则那份输入仍直连
+	// （见 [Downloader.appendProxyForInput]）。
+	headers := ffmpegHeaders(req.Headers)
+	if headers != "" {
 		args = append(args, "-headers", headers)
 	}
+	args = d.appendProxyForInput(args, choice.Input)
 	args = append(args, "-i", choice.Input)
-	args = append(args, choice.MapArgs...)
+	if choice.AudioInput != "" {
+		// 音频是独立 rendition（HLS 的 `#EXT-X-MEDIA:TYPE=AUDIO`）：选中变体的
+		// 子清单里只有视频分片，音频在**另一份清单**上，必须作为第二个 `-i` 输入。
+		//
+		// 为什么不能只 map `1:a` 而省掉这个输入：没有输入就没有流；
+		// 为什么不能保留 `0:a:0?`：0 号输入根本没有音频轨（就算有，也会和
+		// 1 号输入的同一段音频重复，成品里出现两条音轨）。
+		if headers != "" {
+			args = append(args, "-headers", headers)
+		}
+		args = d.appendProxyForInput(args, choice.AudioInput)
+		args = append(args, "-i", choice.AudioInput)
+		// 映射必须跟着输入序号走：视频来自 0 号输入，音频来自 1 号输入。
+		args = append(args, "-map", "0:v:0?", "-map", "1:a:0?")
+	} else {
+		args = append(args, choice.MapArgs...)
+	}
 	// streamcopy：不重编码（B-302）。
 	args = append(args, "-c", "copy")
 	// `-progress pipe:1` 让 FFmpeg 把结构化进度写到 stdout（[05 §4.6.3]）。

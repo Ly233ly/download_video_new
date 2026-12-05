@@ -1,0 +1,40 @@
+{
+  "id": "ccv",
+  "name": "Adobe CCV",
+  "version": 1,
+  "updatedFor": "2026-12",
+  "match": {
+    "hosts": ["www-ccv.adobe.io"],
+    "priority": 100
+  },
+  "identity": {
+    "urlRules": [
+      { "path": "^/v1/player/ccv/([A-Za-z0-9_-]+)/embed", "id": "$1" }
+    ],
+    "canonical": "https://www-ccv.adobe.io/v1/player/ccv/{id}/embed",
+    "requireId": false
+  },
+  "capture": {
+    "primarySelection": "all",
+    "allowDirectStream": true,
+    "requireBlobSource": false
+  },
+  "title": {
+    "template": "{description}",
+    "fallback": "Adobe CCV 视频 {id}"
+  },
+  "pageData": {
+    "globals": ["ccv$serverData"],
+    "durationPaths": ["ccv$serverData.duration"],
+    "coverPaths": ["ccv$serverData.posterframe"],
+    "groupKeyPaths": ["ccv$serverData.ccvid"],
+    "streams": [
+      { "role": "video", "path": "ccv$serverData", "urlPaths": ["m3u8URL"], "ext": "m3u8" },
+      { "role": "video", "path": "ccv$serverData", "urlPaths": ["mp4URL"], "ext": "mp4" }
+    ]
+  },
+  "resolve": {
+    "engine": "yt-dlp",
+    "requiresFreshCookies": false
+  }
+}

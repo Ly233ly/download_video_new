@@ -158,7 +158,11 @@ func Bootstrap(opts Options) (*Core, error) {
 
 	// 下载引擎由装配层适配后注入：service 不依赖具体引擎（[04 §1.2]），
 	// 只要求"能跑一个计划"（service.Deps.Runner）。
-	runner, err := newPlanRunner(core.tools, db, pageHints)
+	//
+	// 代理地址同时交给 service：创建期 DNS 预检在代理启用时放行解析失败
+	// （[03 §4.3]），用的是与引擎**同一个**解析结果，避免两处各读一次注册表而
+	// 在启动期间代理被改动时给出互相矛盾的判断。
+	runner, proxyURL, err := newPlanRunner(core.tools, db, pageHints)
 	if err != nil {
 		core.closeResources()
 		return nil, err
@@ -169,6 +173,7 @@ func Bootstrap(opts Options) (*Core, error) {
 		Tools:     core.tools,
 		Publisher: events,
 		Runner:    runner,
+		ProxyURL:  proxyURL,
 		// 版本必须注入：`/health` 的 `version` 与前端显示都取自这里，
 		// 而 [12 §8.1] 规定产品版本只有一个来源（本包的 Version 常量）。
 		Version: Version,

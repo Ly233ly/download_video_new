@@ -3,8 +3,8 @@
 | | |
 | --- | --- |
 | ID | `douyin` |
-| 层 | **L1（纯声明）**——`primarySelection`、`urlRules`、`title` 模板等已能表达全部行为，按 A-101 不得写 L2 |
-| 状态 | **待移植**——尚未按新架构核对 |
+| 层 | **L1（纯声明）**——捕获用声明（`capture`/`identity`/`pageData.hooks`），不做站点专用注入脚本 |
+| 状态 | **已落地并真机验证**：扩展页面 hook 通道 2026-12-01 落地；分轨默认合并 2026-12-02 修复并真机 PASS（见 [docs/17 §3.7](../../docs/17-VERIFICATION.md)） |
 | 声明 | [adapter.json](adapter.json) |
 
 ---
@@ -31,17 +31,26 @@
 
 第 5 步的分流决定了后续是否需要合并音视频：直连流通常是合轨，页面解析返回独立音轨。
 
+**第二条采集通道：页面 hook（2026-12-01 落地）**。抖音的 `aweme/v1/web/aweme/detail` 响应由页面自己发出、带 `a_bogus` 等浏览器生成的签名（纯 HTTP 复现 403，见 [liudi-verification skill](../../.dsh/skills/liudi-verification/SKILL.md)）。因此声明 `pageData.hooks`，由 `extension/js/page-hook.js` 在 MAIN world 拦截页面自身的 XHR/fetch 响应，`streams` **必须同时声明视频轨与音频轨**：
+
+- 视频轨：`aweme_detail.video.play_addr.url_list[0]`（`idPath=play_addr.height`、`sizePath=play_addr.data_size`）；
+- 音频轨：`aweme_detail.video.bit_rate_audio[]` 的 `audio_meta.url_list.main_url`/`backup_url`（`idPath=audio_meta.bitrate`、`sizePath=audio_meta.size`、`ext=m4a`）——抖音的声音**不在** `play_addr` 里，只声明视频轨会让产物无声（见 §5 第 6 条）。
+
+hook 只在 `/video/<id>` 详情页有 detail 响应；`jingxuan?modal_id=` 推荐流页不发该接口，由 webRequest 裸流通道兜底：`capture.allowUnboundStream: true` + `unboundStreamRoles`（`media-video`→video、`media-audio`→audio）。
+
+**默认选择必须合并**：同组同时有视频轨与音频轨时，扩展默认选择走 `tracks` 合并下载；同分辨率视频轨优先 H.264（`avc1 > av01 > hevc/hvc1`）。这条是通用规则（`extension/js/eagle-bridge-ui-logic.js` 的 `createDefaultSelection`/`qualityScore`），站点声明不重复表达。
+
 ---
 
 ## 3. 字段映射
 
 | 候选字段 | 来源 |
 | --- | --- |
-| 标题 | `昵称 - 描述`；缺任一时退化为 `抖音视频 <id>` |
+| 标题 | hook：`aweme_detail.desc`；页面候选：DOM `昵称 - 描述`；缺任一时退化为 `抖音视频 <id>` |
 | 页面地址 | 规范化后的 `https://www.douyin.com/video/<id>` |
-| 清晰度 | 直连流取播放器 `videoHeight`；页面解析取 yt-dlp 结果 |
-| 音轨 | 直连流为合轨；页面解析为独立音轨，**需合并** |
-| 归组键 | `douyin:<id>` |
+| 清晰度 | hook：视频轨取 `play_addr.height`、音频轨取 `bit_rate_audio[].audio_meta.bitrate`；直连流取播放器 `videoHeight`；页面解析取 yt-dlp 结果 |
+| 音轨 | hook 通道由 `bit_rate_audio[]` 单独出候选（`role=audio`，m4a），**视频轨 + 音频轨必须合并下载**；直连流为合轨；页面解析为独立音轨 |
+| 归组键 | `douyin:<id>`（hook 通道取 `aweme_detail.aweme_id`） |
 
 ---
 
@@ -64,8 +73,10 @@
 | --- | --- | --- |
 | 1 | 信息流滚动时地址栏频繁变化，若用户滚动与候选上报竞争，可能上报到相邻视频 | 未解决 |
 | 2 | 需要浏览器当前会话的新鲜 Cookie；过期时报 `douyin_session_expired`，需用户刷新页面 | 设计如此 |
-| 3 | `?modal_id=` 形态未在真实页面复验 | 待验证 |
-| 4 | 直播间地址会被匹配到但不可下载 | 待确认是否应直接排除 |
+| 3 | `?modal_id=` 形态未在真实页面复验 | **已验证（2026-12-01）**：产品 canonicalize 为 `/video/<id>` 后 yt-dlp/浏览器链路可解析 |
+| 4 | 直播间地址会被匹配到但不可下载 | 待确认是否应直接排除（目前直播内容不产生有效候选） |
+| 5 | hook 通道只在 `/video/<id>` 详情页有 `aweme_detail` 响应；`jingxuan?modal_id=` 推荐流页不发该接口 | 已定位：推荐流页靠 webRequest 裸流通道（`allowUnboundStream` + `unboundStreamRoles`）兜底 |
+| 6 | 分轨站点默认选择曾只提交单条视频轨，产物**无声但不报错** | **已修复并真机 PASS（2026-12-02，T14）**：`createDefaultSelection` 同组有音频即合并 + 编码偏好 H.264；证据见 [17 §3.7](../../docs/17-VERIFICATION.md) |
 
 ---
 
@@ -77,6 +88,8 @@
 2. 打开抖音首页信息流，滚动若干条 → **只上报当前播放的那一条**。
 3. 刷新页面后立即下载 → 不出现 `douyin_session_expired`。
 4. 点击"下载" → 桌面端完成下载，文件名与标题一致。
+5. **hook 通道**（2026-12-01 起）：打开 `https://www.douyin.com/video/<id>` 并播放 → 候选出现「1080P」视频 + 「音频」条目（`qualitySource=page_hook`）→ 默认选择为合并（`tracks`）→ 下载完成后 `ffprobe` 同时有 video 与 audio 流。
+6. **推荐流页兜底**：打开 `https://www.douyin.com/jingxuan?modal_id=<id>` 播放 → 裸流通道出候选（视频/音频分轨各一条，role 由 `unboundStreamRoles` 声明）→ 合并下载产物有声音。
 
 ### 离线夹具
 
@@ -84,6 +97,7 @@
 | --- | --- | --- |
 | `fixtures/identity.json` | 页面地址 → 视频 ID（路径规则、`modal_id` 查询规则、文本规则、取不到 ID 的负例） | `internal/adapter/adapter_test.go` 的 `TestResolveID_DouyinFixtures` |
 | `fixtures/errors.json` | yt-dlp 错误原文 → 错误码映射（含"未声明的原文不翻译"负例） | `internal/adapter/adapter_test.go` 的 `TestMapError_DouyinFixtures` |
+| `tests/js/fixtures/douyin-aweme-detail.json` | 真实 `aweme/v1/web/aweme/detail` 响应（含 `play_addr_h264` 与 2 档 `bit_rate_audio`），用于验证 hook 声明解析出 1 视频 + 2 音频候选 | `tests/js/test_page_hook.js` |
 
 扩展侧（L1 的声明式行为）由 `tests/js/test_adapter_douyin.js` 覆盖：它用 `extension/js/eagle-bridge-candidate-logic.js` 的通用引擎加本目录的声明，跑匹配、ID、页面地址规范化、标题、主播放器选取与源约束八组断言；其中一组会扫描公共发现代码（剥掉注释后）确认**不含任何站点名**（A-102、`T-ADP-01`）。这些测试全部离线，不访问抖音。
 
@@ -94,4 +108,6 @@
 | 日期 | 变更 | 依据 |
 | --- | --- | --- |
 | 2026-09-27 | 建立适配器目录，从旧实现还原声明 | 旧项目 `chrome-extension/js/content-script.js`、`src/idm_eagle_bridge/media.py`；**未按新架构验证** |
-| 2026-10-02 | **层次由 L2 改为 L1**：`primarySelection: current-player` 就是选主播放器的声明式表达，按 A-101 不得写 L2；删除 `codeReason` 与 `extension.js`。补第三条 `identity.urlRules`（文本规则，覆盖旧实现里"从类名抽 ID"的形态），`identity.domSignals` 增加 `[class*="video_"]`。落地两个夹具与离线测试，并给扩展侧通用声明式引擎补上 `adapter*` 函数 | [14 §5.1](../docs/14-SITE-ADAPTERS.md)、§5.4、§10；契约 A-101/A-102/A-112/A-113 |
+| 2026-10-02 | **层次由 L2 改为 L1**：`primarySelection: current-player` 就是选主播放器的声明式表达，按 A-101 不得写 L2；删除 `codeReason` 与 `extension.js`。补第三条 `identity.urlRules`（文本规则，覆盖旧实现里"从类名抽 ID"的形态），`identity.domSignals` 增加 `[class*="video_"]`。落地两个夹具与离线测试，并给扩展侧通用声明式引擎补上 `adapter*` 函数 | [14 §5.1](../../docs/14-SITE-ADAPTERS.md)、§5.4、§10；契约 A-101/A-102/A-112/A-113 |
+| 2026-12-01 | 新增 `pageData.hooks` 页面 hook 通道（`page-hook.js` 拦截 `aweme/v1/web/aweme/detail` 响应）；新增 `tests/js/test_page_hook.js` 与真实响应夹具；补 `capture.allowUnboundStream` + `unboundStreamRoles`（推荐流页裸流兜底） | [14 §5.5](../../docs/14-SITE-ADAPTERS.md)、[17 §3.7](../../docs/17-VERIFICATION.md)、[liudi-verification skill](../../.dsh/skills/liudi-verification/SKILL.md)；契约 A-120/A-121/A-122 |
+| 2026-12-02 | 分轨默认合并修复（T14）：`pageData.hooks[0].streams` 补音频轨声明（`bit_rate_audio[]`→`audio_meta.url_list.main_url`/`backup_url`，m4a）；扩展默认选择改为同组有音频即合并、同分辨率优先 H.264 | [17 §3.7/§3.8 K10](../../docs/17-VERIFICATION.md)；真机 PASS（219,927,039 B，h264 1920×1080 + aac 192 kbps） |

@@ -9,6 +9,13 @@
     const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg", "ico"]);
     const SUBTITLE_EXTENSIONS = new Set(["vtt", "srt", "ass", "ssa", "ttml"]);
     const TRANSPORT_SEGMENT_EXTENSIONS = new Set(["m4s", "ts"]);
+// 有明显媒体扩展名的地址一律按媒体判型，不受 `resolver: "page"` 影响：页面声明通道
+// （pageData.streams / pageData.hooks）产出的候选带的是真实媒体地址，只是没带
+// `qualitySource` 的老数据/回放数据也不能被误当成"待解析页面"过滤掉。
+const MEDIA_URL_EXTENSIONS = new Set([
+    "mp4", "m4v", "mov", "webm", "mkv", "avi", "flv", "wmv", "ogv", "3gp", "mpeg", "mpg",
+    "m4s", "ts", "m4a", "mp3", "aac", "flac", "wav", "ogg", "oga", "opus", "weba"
+]);
     const normalizedCandidateCache = new WeakMap();
     // 取值域严格取自 03 §3.1（`plans.status` 只有 5 个值）与终态判定表。
     const ACTIVE_TASK_STATUSES = new Set(["queued", "running"]);
@@ -128,6 +135,341 @@
         };
     }
 
+    // ── 清单清晰度档位（HLS/DASH 主清单）────────────────────────────────────
+    // 清单模式的真实档位只能从清单本身读：候选上的 `quality` 标签来自网页播放器
+    // UI，HLS 的 `RESOLUTION`、DASH 的 `Representation@height` 不一定有对应标签。
+    // 详情面板因此按清单地址只读一次主清单（弹窗生命周期内缓存），把真实变体
+    // 归一成「高度 → 档位」。读取失败一律静默降级为空档位（界面与功能上线前一致），
+    // 这是"扩展多读一份清单"不干扰原有下载流程的前提。
+    const MANIFEST_VARIANT_READ_LIMIT_BYTES = 256 * 1024;
+    const MANIFEST_VARIANT_TIMEOUT_MS = 3000;
+    const HLS_STREAM_INF = /^#EXT-X-STREAM-INF:/i;
+
+    function manifestVariantUrl(uri, manifestUrl) {
+        const raw = cleanText(uri, 4000);
+        if (!raw) return "";
+        try {
+            return new URL(raw, manifestUrl).href;
+        } catch (_error) {
+            // 解析不了的相对地址保留原样：档位值才是本功能的关键，URL 只用于标身份。
+            return raw;
+        }
+    }
+
+    function formatManifestBandwidth(bandwidth) {
+        const value = number(bandwidth);
+        if (!(value > 0)) return "";
+        if (value >= 1000000) {
+            const mbps = Math.round(value / 100000) / 10;
+            return `${Number.isInteger(mbps) ? mbps : mbps.toFixed(1)} Mbps`;
+        }
+        return `${Math.round(value / 1000)} Kbps`;
+    }
+
+    // 下拉 label 固定「高度大写在左、带宽在后」：`1080P · 5.2 Mbps`；
+    // 带宽未知只给 `1080P`，避免把 0/未知伪装成可比较的数值。
+    function formatQualityLabel(height, bandwidth) {
+        const rate = formatManifestBandwidth(bandwidth);
+        return rate ? `${height}P · ${rate}` : `${height}P`;
+    }
+
+    /**
+     * 解析 HLS **主清单**（`#EXT-X-STREAM-INF` 的变体列表）。
+     *
+     * 变体 URI 是 `#EXT-X-STREAM-INF` 之后第一条非空、非 `#` 的行；注释行可以夹在
+     * 两者之间（规范允许），所以遇到普通注释继续往下找，遇到下一条 STREAM-INF
+     * 才认为当前变体缺 URI 并放弃——宁可少一档，也不要拿错地址算出假档位。
+     */
+    function parseHlsVariants(text, manifestUrl) {
+        const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+        const variants = [];
+        for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index].trim();
+            if (!HLS_STREAM_INF.test(line)) continue;
+            const resolution = line.match(/RESOLUTION=(\d+)x(\d+)/i);
+            // 优先 BANDWIDTH，没有才退回 AVERAGE-BANDWIDTH：`AVERAGE-BANDWIDTH` 的
+            // 名字里含 `BANDWIDTH`，裸正则会先撞上后者，故用前置分隔符排除。
+            const bandwidth = line.match(/(?:^|[,:\s])BANDWIDTH=(\d+)/i) || line.match(/AVERAGE-BANDWIDTH=(\d+)/i);
+            const height = resolution ? number(resolution[2]) : 0;
+            // 没有 RESOLUTION 的变体无法定义档位（多为纯音频或无法确定高度），
+            // 必须跳过：后端按高度精确选流、匹配不到直接报错且不降级。
+            if (height < 100 || height > 10000) continue;
+            let uri = "";
+            for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+                const candidate = lines[cursor].trim();
+                if (!candidate) continue;
+                if (candidate.startsWith("#")) {
+                    if (HLS_STREAM_INF.test(candidate)) break;
+                    continue;
+                }
+                uri = candidate;
+                break;
+            }
+            if (!uri) continue;
+            const bits = bandwidth ? number(bandwidth[1]) : 0;
+            variants.push({
+                url: manifestVariantUrl(uri, manifestUrl),
+                width: resolution ? number(resolution[1]) : 0,
+                height,
+                bandwidth: bits,
+                label: formatQualityLabel(height, bits)
+            });
+        }
+        return variants;
+    }
+
+    function xmlAttribute(node, name) {
+        if (!node || typeof node !== "object") return "";
+        try {
+            const value = typeof node.getAttribute === "function" ? node.getAttribute(name) : node[name];
+            return value == null ? "" : String(value).trim();
+        } catch (_error) {
+            return "";
+        }
+    }
+
+    /**
+     * 解析 DASH 清单的**视频** Representation。
+     *
+     * 只收视频：mimeType/contentType 以 `video` 开头，或 Representation 自带
+     * width/height（不少站点不带 mimeType，但给高了宽高）。音频/字幕 AdaptationSet
+     * 里的 Representation 混进下拉会选出一个"按高度选流"选不到的档位。
+     * `options.DOMParser` 用于测试注入假文档，生产环境走浏览器自带实现。
+     */
+    function parseDashVariants(text, options = {}) {
+        const source = String(text || "");
+        if (!/<MPD(?:\s|>)/i.test(source)) return [];
+        const Parser = options.DOMParser || (typeof globalThis.DOMParser === "function" ? globalThis.DOMParser : null);
+        if (!Parser) return [];
+        let document = null;
+        try {
+            document = new Parser().parseFromString(source, "application/xml");
+        } catch (_error) {
+            return [];
+        }
+        // XML 语法错误会产出 parsererror 节点（Chrome 行为），此时宁可不给档位。
+        if (!document || document.querySelector?.("parsererror")) return [];
+        const periods = Array.from(document.querySelectorAll?.("Period") || []);
+        const adaptationSets = [];
+        if (periods.length) {
+            for (const period of periods) adaptationSets.push(...Array.from(period.querySelectorAll?.("AdaptationSet") || []));
+        } else {
+            // 容错：少数清单把 AdaptationSet 直接挂在 MPD 下，结构仍可读。
+            adaptationSets.push(...Array.from(document.querySelectorAll?.("AdaptationSet") || []));
+        }
+        const variants = [];
+        for (const set of adaptationSets) {
+            const setMime = xmlAttribute(set, "mimeType");
+            const setContentType = xmlAttribute(set, "contentType");
+            const setWidth = number(xmlAttribute(set, "width"));
+            const setHeight = number(xmlAttribute(set, "height"));
+            for (const representation of Array.from(set.querySelectorAll?.("Representation") || [])) {
+                const mime = xmlAttribute(representation, "mimeType") || setMime;
+                const contentType = xmlAttribute(representation, "contentType") || setContentType;
+                const width = number(xmlAttribute(representation, "width")) || setWidth;
+                const height = number(xmlAttribute(representation, "height")) || setHeight;
+                const video = /^video\//i.test(mime)
+                    || /^video$/i.test(contentType)
+                    || width > 0
+                    || height > 0;
+                if (!video || height < 100 || height > 10000) continue;
+                const bandwidth = number(xmlAttribute(representation, "bandwidth"));
+                variants.push({
+                    url: "",
+                    width,
+                    height,
+                    bandwidth,
+                    label: formatQualityLabel(height, bandwidth)
+                });
+            }
+        }
+        return variants;
+    }
+
+    /**
+     * 变体列表 → 下拉选项：按高度去重（同高度保留带宽最高的一条，与后端
+     * `selectManifestVariant` 的同高度取最高带宽一致）、从高到低。
+     * 返回 `[{ value: "1080p", label: "1080P · 5.2 Mbps" }]`。
+     */
+    function manifestQualityOptions(variants) {
+        const best = new Map();
+        for (const variant of Array.isArray(variants) ? variants : []) {
+            const height = Math.round(number(variant?.height));
+            if (height < 100 || height > 10000) continue;
+            const bandwidth = Math.max(0, number(variant?.bandwidth));
+            const previous = best.get(height);
+            if (previous && previous.bandwidth >= bandwidth) continue;
+            best.set(height, {
+                value: `${height}p`,
+                label: formatQualityLabel(height, bandwidth),
+                bandwidth
+            });
+        }
+        return [...best.values()]
+            .sort((left, right) => Number.parseInt(right.value, 10) - Number.parseInt(left.value, 10))
+            .map(({ value, label }) => ({ value, label }));
+    }
+
+    // 已选档位必须仍在当前清单的真实档位里，否则回「自动」：
+    // 清单换了/变体变了以后旧档位可能选不到，而后端匹配失败不降级、整单报错。
+    function allowedManifestQuality(value, qualityOptions) {
+        const quality = normalizeQualities([value])[0] || "";
+        if (!quality) return "";
+        return (Array.isArray(qualityOptions) ? qualityOptions : []).some(option => option?.value === quality)
+            ? quality
+            : "";
+    }
+
+    // 提交给桌面端的顶层 qualityLabel：只有清单模式有档位语义；
+    // tracks/resolver/direct 的 selection.quality 不是画质档位，一律空串。
+    function planQualityLabel(mode, quality) {
+        return mode === "manifest" ? (normalizeQualities([quality])[0] || "") : "";
+    }
+
+    // 只读前 maxBytes 字节：清单可能带几百 MB 的段列表或错误页，全量读取会把弹窗
+    // 卡住；流式读到上限直接放弃（返回 null = 降级），而不是截断后解析出半个清单。
+    async function readBoundedResponseText(response, maxBytes) {
+        const decoder = new TextDecoder();
+        const body = response?.body;
+        if (!body || typeof body.getReader !== "function") {
+            const text = await response.text();
+            return typeof text === "string" && text.length <= maxBytes ? text : null;
+        }
+        const reader = body.getReader();
+        const chunks = [];
+        let bytes = 0;
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+                bytes += chunk.byteLength;
+                if (bytes > maxBytes) return null;
+                chunks.push(chunk);
+            }
+        } finally {
+            if (typeof reader.cancel === "function") {
+                try {
+                    await reader.cancel();
+                } catch (_error) {
+                    // 已读完/已取消都无所谓，不能因为清理动作把降级变成异常。
+                }
+            }
+        }
+        if (!chunks.length) return "";
+        if (chunks.length === 1) return decoder.decode(chunks[0]);
+        let length = 0;
+        for (const chunk of chunks) length += chunk.byteLength;
+        const merged = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return decoder.decode(merged);
+    }
+
+    function manifestVariantKind(url, hint) {
+        const kind = cleanText(hint, 20).toLowerCase();
+        if (kind === "dash" || kind === "hls") return kind;
+        return /\.mpd(?:[?#]|$)/i.test(String(url || "")) ? "dash" : "hls";
+    }
+
+    /**
+     * 清单档位读取器：按清单地址缓存到弹窗生命周期，同一地址只 fetch 一次。
+     *
+     * 失败也缓存空数组（同一地址不重复打网络）；`peek` 让渲染侧区分
+     * "还没读过"（null）与"读过但没档位"（[]），只有前者才发起读取。
+     * 超时只是不等待：同时 abort 请求，避免面板反复渲染堆出挂起请求。
+     * `fetch`/`AbortController`/`timeoutMs`/`maxBytes` 可注入，测试用假实现。
+     */
+    function createManifestVariantLoader(options = {}) {
+        const fetchImpl = typeof options.fetch === "function"
+            ? options.fetch
+            : typeof globalThis.fetch === "function"
+                ? globalThis.fetch.bind(globalThis)
+                : null;
+        const timeoutMs = Math.max(1, number(options.timeoutMs) || MANIFEST_VARIANT_TIMEOUT_MS);
+        const maxBytes = Math.max(1, number(options.maxBytes) || MANIFEST_VARIANT_READ_LIMIT_BYTES);
+        const AbortControllerImpl = options.AbortController
+            || (typeof globalThis.AbortController === "function" ? globalThis.AbortController : null);
+        const cache = new Map();
+        const pending = new Map();
+
+        async function readText(url) {
+            const controller = typeof AbortControllerImpl === "function" ? new AbortControllerImpl() : null;
+            let timer = null;
+            const timeout = new Promise(resolve => {
+                timer = setTimeout(() => {
+                    try {
+                        controller?.abort?.();
+                    } catch (_error) {
+                        // 中止失败不影响降级。
+                    }
+                    resolve(null);
+                }, timeoutMs);
+            });
+            const request = (async () => {
+                try {
+                    if (typeof fetchImpl !== "function") return null;
+                    const response = await fetchImpl(url, {
+                        // popup 是特权扩展页面（manifest.json host_permissions=<all_urls>），
+                        // 带 cookie 读同源清单不触发 CORS；主清单通常需要登录态才能拿到。
+                        credentials: "include",
+                        cache: "no-store",
+                        ...(controller ? { signal: controller.signal } : {})
+                    });
+                    if (!response || response.ok === false) return null;
+                    const declared = number(response.headers?.get?.("content-length"));
+                    // 声明的长度已超限：连读都不读（错误页/段列表常见上 MB）。
+                    if (declared > maxBytes) return null;
+                    return await readBoundedResponseText(response, maxBytes);
+                } catch (_error) {
+                    // 网络错误、abort、跨域失败都按"拿不到真实档位"处理，静默降级。
+                    return null;
+                }
+            })();
+            try {
+                return await Promise.race([request, timeout]);
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+
+        function load(url, kind) {
+            const key = String(url || "");
+            if (!/^https?:\/\//i.test(key)) return Promise.resolve([]);
+            if (cache.has(key)) return Promise.resolve(cache.get(key));
+            if (pending.has(key)) return pending.get(key);
+            const task = (async () => {
+                let qualityOptions = [];
+                try {
+                    const text = await readText(key);
+                    if (typeof text === "string") {
+                        const variants = manifestVariantKind(key, kind) === "dash"
+                            ? parseDashVariants(text)
+                            : parseHlsVariants(text, key);
+                        qualityOptions = manifestQualityOptions(variants);
+                    }
+                } catch (_error) {
+                    qualityOptions = [];
+                }
+                cache.set(key, qualityOptions);
+                return qualityOptions;
+            })().finally(() => pending.delete(key));
+            pending.set(key, task);
+            return task;
+        }
+
+        function peek(url) {
+            const key = String(url || "");
+            return cache.has(key) ? cache.get(key) : null;
+        }
+
+        return { load, peek };
+    }
+
     function extensionOf(item) {
         const explicit = cleanText(item?.ext || item?.extension, 20).toLowerCase().replace(/[^a-z0-9]/g, "");
         if (explicit) return explicit;
@@ -139,9 +481,24 @@
         }
     }
 
+    function declaredQualitySource(item) {
+        return cleanText(item?.qualitySource, 40).toLowerCase().startsWith("page_");
+    }
+
     function kindCode(item) {
         const resolver = cleanText(item?.resolver, 40).toLowerCase();
-        if (["youtube", "page"].includes(resolver)) return "resolver";
+        // 页面声明（`pageData.streams` / `pageData.hooks`）产出的候选同样带
+        // `resolver: "page"`，但它的地址是**媒体本体**（m3u8 / mp4），不是待解析的
+        // 页面地址。若按 resolver 抢先判成 "resolver"，`isSupportedPageResolverCandidate`
+        // 会拿"路径里必须有数字内容 ID"把它整条丢掉——2026-12-05 实测 Behance 页内嵌
+        // Vimeo 与 Adobe CCV 的清单候选因此全部消失，只剩被隐藏的分片。
+        // 只认地址本身的后缀，不认上游填的 `ext`：页面占位候选的 `ext` 可能被
+        // 上游按别的规则填成媒体值，那不代表它的地址就是媒体。
+        const urlExt = extensionOf({ url: item?.url });
+        const declaredMedia = declaredQualitySource(item)
+            || MANIFEST_EXTENSIONS.has(urlExt)
+            || MEDIA_URL_EXTENSIONS.has(urlExt);
+        if (!declaredMedia && ["youtube", "page"].includes(resolver)) return "resolver";
         const ext = extensionOf(item);
         const type = cleanText(item?.type || item?.mimeType, 120).toLowerCase();
         const explicitRole = cleanText(item?.role, 20).toLowerCase();
@@ -240,6 +597,11 @@
             thumbnailUrl: safeUrl(item?.thumbnailUrl),
             favIconUrl: safeUrl(item?.favIconUrl),
             groupKey: cleanText(item?.groupKey, 220),
+            // 轮播帖子（Instagram carousel 等）：同一父帖里多个视频时，引擎给每个候选
+            // 带 mediaIndex（1-based 视频序号）/ mediaCount（视频总数）；非轮播与旧数据
+            // 一律退化成 1 / 1。UI 只按这两个字段拆分"帖子内视频"，不改变分组本身。
+            mediaIndex: Math.max(1, Math.round(number(item?.mediaIndex)) || 1),
+            mediaCount: Math.max(1, Math.round(number(item?.mediaCount)) || 1),
             contentIdentity: cleanText(item?.contentIdentity || item?.contentFingerprint, 320),
             capturedAt: number(item?.getTime || item?.capturedAt),
             drm: Boolean(item?.drm || item?.pssh || item?.keySystem),
@@ -253,6 +615,9 @@
 
     function isSupportedPageResolverCandidate(candidate) {
         if (candidate?.resolver !== "page") return true;
+        // 只有真正的"页面地址占位"才需要内容页形态；声明通道产出的候选地址是媒体，
+        // 按扩展名/MIME 判型即可（见 kindCode）。
+        if (candidate?.kind !== "resolver" || declaredQualitySource(candidate)) return true;
         // 站点无关的形态校验：桌面端 `page` 解析器需要一个**内容页**——
         // 路径里必须带一个明确的数字内容 ID（`/video/7523401234567890123`、
         // `/comments/abc123/…` 之类），首页、信息流、列表页一律不放行。
@@ -417,12 +782,25 @@
         return `single:${candidate.id}`;
     }
 
+    // 同分辨率下优先通用兼容的编码（2026-12-01 抖音实测）：DASH 分轨同时提供
+    // `avc1`（H.264）与 `hvc1`（HEVC）时，默认应给用户 H.264——HEVC 在旧播放器/
+    // 剪辑软件里常打不开，且部分站点（抖音）把 `hvc1` 放在码率更低的流里，
+    // 单看码率/大小会让它排到最前。未知编码按中间档处理，不改变原有排序。
+    function codecTier(candidate) {
+        const codec = String(candidate.codec || "").toLowerCase();
+        if (/(avc|h264|h\.264)/.test(codec)) return 3;
+        if (/(av01)/.test(codec)) return 2;
+        if (/(hevc|hvc1|h265|h\.265)/.test(codec)) return 1;
+        return 2;
+    }
+
     function qualityScore(candidate) {
         const labelMatch = candidate.label.match(/(\d{3,4})\s*[pP]/);
         const labelHeight = labelMatch ? number(labelMatch[1]) : 0;
         const height = candidate.height || labelHeight;
         const frameRate = number(candidate.frameRate.split("/")[0]);
-        return height * 1e12 + candidate.width * 1e9 + candidate.bitrate * 1e2 + frameRate * 1e4 + candidate.size;
+        return height * 1e12 + candidate.width * 1e9 + codecTier(candidate) * 1e8
+            + candidate.bitrate * 1e2 + frameRate * 1e4 + candidate.size;
     }
 
     function audioScore(candidate) {
@@ -649,7 +1027,13 @@
                 audioId: availableIds.has(previous.audioId) ? previous.audioId : "",
                 directId: availableIds.has(previous.directId) ? previous.directId : "",
                 manifestId: availableIds.has(previous.manifestId) ? previous.manifestId : "",
-                quality: group.availableQualities.includes(previous.quality) ? previous.quality : group.availableQualities[0] || "",
+                quality: previous.mode === "manifest"
+                    // 清单模式的档位是真实清单里的高度，候选标签不一定覆盖（DASH 常见
+                    // 只有 height、没有 `NNNp` 标签），所以这里只规范化、不按标签过滤；
+                    // 选中的档位是否仍存在，由详情面板拿到真实变体后 `allowedManifestQuality`
+                    // 回退。其余模式沿用"档位必须来自候选标签"的旧规则。
+                    ? (normalizeQualities([previous.quality])[0] || "")
+                    : (group.availableQualities.includes(previous.quality) ? previous.quality : group.availableQualities[0] || ""),
                 subtitleIds: (previous.subtitleIds || []).filter(id => availableIds.has(id))
             };
             if (kept.videoId || kept.audioId || kept.directId || kept.manifestId) return kept;
@@ -671,7 +1055,12 @@
         }
         if (group.videos.length || group.audios.length) {
             const standaloneVideo = group.videos.find(item => !item.explicitRole);
-            if (standaloneVideo && !group.videos.some(item => item.explicitRole) && !group.audios.some(item => item.explicitRole)) {
+            // 同组已经捕获到音频轨时，单独一条"视频"不再是完整媒体：抖音等站点把
+            // 音视频作为 DASH 分轨分别下发，只提交视频轨会得到无声文件
+            // （2026-12-01 抖音实测：单条 HEVC 视频轨、产物无音轨）。只有组内确实
+            // 没有音频时，才把裸视频当完整文件直接下载。音频比视频更具决定性：
+            // 有音频就合并，避免把页面音乐误当完整视频的单轨候选兜底掉。
+            if (!group.audios.length && standaloneVideo && !group.videos.some(item => item.explicitRole)) {
                 return { mode: "direct", directId: standaloneVideo.id, videoId: "", audioId: "", manifestId: "", quality: "", subtitleIds: [] };
             }
             return {
@@ -685,7 +1074,9 @@
             };
         }
         if (group.manifests.length) {
-            return { mode: "manifest", manifestId: group.manifests[0].id, videoId: "", audioId: "", directId: "", quality: group.availableQualities[0] || "", subtitleIds: [] };
+            // 默认「自动（最高画质）」：空档位表示不声明高度，由桌面端自己取最高画质；
+            // 候选标签里的 availableQualities[0] 不一定是真实清单的最高档（标签来自网页 UI）。
+            return { mode: "manifest", manifestId: group.manifests[0].id, videoId: "", audioId: "", directId: "", quality: "", subtitleIds: [] };
         }
         const direct = group.attachments[0] || group.items[0];
         return { mode: "direct", directId: direct?.id || "", videoId: "", audioId: "", manifestId: "", quality: "", subtitleIds: [] };
@@ -763,6 +1154,108 @@
             };
         }
         return { ok: true, value: name, message: "" };
+    }
+
+    /**
+     * 轮播帖子（一个帖子内多个视频）的「帖子内视频」拆分。
+     *
+     * 引擎给网页数据通道的候选带 `mediaIndex` / `mediaCount`（该视频在父帖视频里的
+     * 1-based 序号与总数）；同一媒体的视频轨 / 音频轨 / 清单共享同一个序号，按序号
+     * 聚合即可把"一条帖子 = N 个可下载媒体"还原出来。旧候选没有这两个字段，一律
+     * 退化成 1 / 1 —— 与旧版"一个候选组只有一条媒体"的界面行为完全一致。
+     *
+     * 返回每条都带 `items`（该媒体的候选）与 `mode`（按该媒体自己的候选推导出的
+     * 下载模式）：UI 的逐条下载只读这个结构，不碰组级 selection——组级选择会把
+     * 不同视频的视频轨/音频轨混在一个 tracks 任务里。
+     */
+    function mediaPositionNumber(value, fallback) {
+        const parsed = Math.round(number(value));
+        return parsed >= 1 ? parsed : fallback;
+    }
+
+    /** 把一个条目自己的候选包装成最小可用的"组"，直接复用 createDefaultSelection。 */
+    function mediaScopedGroup(group, entry) {
+        const items = Array.isArray(entry?.items) ? entry.items : [];
+        return {
+            id: `${group?.id || "group"}::media:${entry?.index || 1}`,
+            items,
+            videos: sortVideo(items.filter(item => item.kind === "video")),
+            audios: sortAudio(items.filter(item => item.kind === "audio")),
+            subtitles: items.filter(item => item.kind === "subtitle"),
+            manifests: items.filter(isManifest),
+            resolvers: items.filter(item => item.kind === "resolver"),
+            attachments: items.filter(item => ["image", "file"].includes(item.kind)),
+            availableQualities: normalizeQualities(items.flatMap(item => item.availableQualities)),
+            drm: items.some(item => item.drm),
+            segmentOnly: false,
+            technicalOnly: false
+        };
+    }
+
+    function buildMediaEntry(group, index, total, items) {
+        if (!items.length) return null;
+        const scoped = mediaScopedGroup(group, { index, items });
+        const selection = createDefaultSelection(scoped, null);
+        const selected = selectedCandidates(scoped, selection);
+        const mediaItems = selected.length ? selected : items;
+        const declaredDuration = Math.max(0, ...items.map(item => item.duration));
+        // 单条媒体沿用组级时长（旧数据只有父帖时长）；轮播里父帖时长是"最长那条"，
+        // 不能拿来冒充每个条目，取不到就留 0，由 UI 隐藏。
+        const duration = declaredDuration || (total === 1 ? group?.duration || 0 : 0);
+        const size = mediaItems.reduce((sum, item) => sum + Math.max(0, item.size), 0);
+        const thumbnailUrl = items.find(item => item.thumbnailUrl)?.thumbnailUrl
+            || (total === 1 ? cleanText(group?.thumbnailUrl, 900) : "");
+        return {
+            index,
+            total,
+            streamId: (mediaItems.find(item => item.streamId) || items.find(item => item.streamId))?.streamId || "",
+            manifestId: selection.mode === "manifest" ? selection.manifestId : "",
+            title: items.find(item => item.title)?.title || group?.title || "",
+            duration,
+            size,
+            thumbnailUrl,
+            items,
+            mode: selection.mode
+        };
+    }
+
+    function groupMediaEntries(group) {
+        const items = Array.isArray(group?.items) ? group.items : [];
+        if (!items.length) return [];
+        const buckets = new Map();
+        let total = 1;
+        for (const item of items) {
+            const declaredIndex = mediaPositionNumber(item?.mediaIndex, 1);
+            const declaredTotal = mediaPositionNumber(item?.mediaCount, 1);
+            total = Math.max(total, declaredTotal);
+            // 序号必须落在 [1, total] 内：引擎给过坏数据时退化为第 1 条，不丢候选。
+            const index = Math.min(declaredIndex, declaredTotal);
+            if (!buckets.has(index)) buckets.set(index, []);
+            buckets.get(index).push(item);
+        }
+        return [...buckets.keys()]
+            .sort((left, right) => left - right)
+            .map(index => buildMediaEntry(group, index, Math.max(total, index), buckets.get(index)))
+            .filter(Boolean);
+    }
+
+    /** 「下载这个」/「全部下载」为每条媒体单独建计划时的默认 selection。 */
+    function defaultSelectionForMedia(group, entry) {
+        return createDefaultSelection(mediaScopedGroup(group, entry), null);
+    }
+
+    /**
+     * 逐条下载的文件名：单条媒体与 `defaultOutputName` 完全一致；轮播（total > 1）
+     * 在扩展名前追加 `_<index>` 防止同名覆盖（`作者_文案_2.mp4`）。
+     */
+    function outputNameForMedia(group, selection, entry) {
+        const base = defaultOutputName(group, selection);
+        const total = Math.max(1, Math.round(number(entry?.total)) || 1);
+        if (total <= 1) return base;
+        const index = Math.max(1, Math.round(number(entry?.index)) || 1);
+        const dot = base.lastIndexOf(".");
+        if (dot <= 0) return `${base}_${index}`;
+        return `${base.slice(0, dot)}_${index}${base.slice(dot)}`;
     }
 
     function validateSelection(group, selection, options = {}) {
@@ -886,6 +1379,54 @@
         const video = items.find(item => item.kind === "video");
         const audio = items.find(item => item.kind === "audio");
         return [video ? (video.label || (video.height ? `${video.height}P 视频` : "视频")) : "", audio ? (audio.language || audio.label || "音频") : ""].filter(Boolean).join(" + ");
+    }
+
+    /**
+     * 候选行的“类型”标签（B-202：标题、类型都要能直接看到）。
+     * 站点无关：只看归组后的结构，不判断站点名。
+     */
+    function groupKindLabel(group) {
+        if (!group) return "内容";
+        if (group.segmentOnly || group.technicalOnly) return "技术";
+        const manifest = group.manifests?.[0];
+        const hasVideo = Boolean(group.videos?.length);
+        const hasAudio = Boolean(group.audios?.length);
+        const hasAttachment = Boolean(group.attachments?.length);
+        const hasResolver = Boolean(group.resolvers?.length);
+        if (manifest) return manifest.kind === "dash" ? "DASH" : "HLS";
+        if (hasVideo && hasAudio) return "视频+音频";
+        if (hasVideo) return "视频";
+        if (hasAudio) return "音频";
+        if (hasAttachment) {
+            const attachment = group.attachments[0];
+            if (attachment.kind === "image") return "图片";
+            return String(attachment.extension || "文件").toUpperCase();
+        }
+        if (hasResolver) return "页面";
+        return "内容";
+    }
+
+    /**
+     * 候选行第二行：类型之外的清晰度/音轨摘要 + 时长 + 预计大小。
+     * 与 `groupSummary` 拆开是因为候选行要“两行、可区分”，而检查器只需要摘要本身；
+     * 摘要里已经带大小时不重复追加。
+     */
+    function groupRowMeta(group, selection) {
+        if (!group) return "";
+        const summary = groupSummary(group, selection);
+        const parts = [summary];
+        const duration = formatDuration(group.duration);
+        if (duration) parts.push(duration);
+        let totalSize = 0;
+        for (const item of selectedCandidates(group, selection)) {
+            const size = number(item?.size);
+            if (size > 0) totalSize += size;
+        }
+        if (totalSize > 0) {
+            const size = formatBytes(totalSize);
+            if (!summary.includes(size)) parts.push(size);
+        }
+        return parts.filter(Boolean).join(" · ");
     }
 
     /**
@@ -1146,14 +1687,30 @@
         outputContainer,
         defaultOutputName,
         normalizeOutputName,
+        groupMediaEntries,
+        defaultSelectionForMedia,
+        outputNameForMedia,
         formatBytes,
         formatDuration,
         qualityCatalogInfo,
+        MANIFEST_VARIANT_READ_LIMIT_BYTES,
+        MANIFEST_VARIANT_TIMEOUT_MS,
+        parseHlsVariants,
+        parseDashVariants,
+        formatManifestBandwidth,
+        formatQualityLabel,
+        manifestQualityOptions,
+        allowedManifestQuality,
+        planQualityLabel,
+        readBoundedResponseText,
+        createManifestVariantLoader,
         videoLabel,
         manifestLabel,
         directLabel,
         audioLabel,
         groupSummary,
+        groupKindLabel,
+        groupRowMeta,
         taskView,
         hasActiveTasks,
         deliveryCapabilities,

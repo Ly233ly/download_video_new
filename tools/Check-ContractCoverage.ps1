@@ -28,20 +28,33 @@ $root = Split-Path $PSScriptRoot -Parent
 $d11 = Get-Content (Join-Path $root 'docs\11-ACCEPTANCE.md') -Raw -Encoding UTF8
 
 function Expand-Coverage {
+    # A coverage cell is a pure ID list: contract-ID groups separated by
+    # U+3001 (the Chinese enumeration comma, written as a regex escape to keep
+    # this file ASCII-only).  The list may mix namespaces (B-226/P-110 style),
+    # so a cell counts when *all* of its non-separator text is ID groups; the
+    # letter filter is applied while collecting.  Each group may use the
+    # `A-101/102` short form.
     param([string]$Text, [string]$Letter)
     $set = New-Object System.Collections.Generic.HashSet[string]
-    $pattern = '\| (' + $Letter + '-\d+(?:/\d+)*) \|'
-    foreach ($m in [regex]::Matches($Text, $pattern)) {
-        $parts = $m.Groups[1].Value -split '/'
-        $head = $parts[0]
-        [void]$set.Add($head)
-        $dash = $head.IndexOf('-')
-        $digits = $head.Substring($dash + 1)
-        if ($parts.Count -gt 1) {
-            foreach ($suf in $parts[1..($parts.Count - 1)]) {
-                if (-not $suf) { continue }
-                $keep = $digits.Length - $suf.Length
-                [void]$set.Add($Letter + '-' + $digits.Substring(0, $keep) + $suf)
+    $any = '[BPA]-\d+(?:/\d+)*'
+    foreach ($cell in [regex]::Matches($Text, '(?<=\|) ([^|]*) (?=\|)')) {
+        $content = $cell.Groups[1].Value.Trim()
+        if (-not [regex]::IsMatch($content, $any)) { continue }
+        $rest = [regex]::Replace($content, $any, '')
+        $rest = [regex]::Replace($rest, '\u3001', '')
+        if ($rest.Trim() -ne '') { continue }
+        foreach ($grp in [regex]::Matches($content, $Letter + '-\d+(?:/\d+)*')) {
+            $parts = $grp.Value -split '/'
+            $head = $parts[0]
+            [void]$set.Add($head)
+            $dash = $head.IndexOf('-')
+            $digits = $head.Substring($dash + 1)
+            if ($parts.Count -gt 1) {
+                foreach ($suf in $parts[1..($parts.Count - 1)]) {
+                    if (-not $suf) { continue }
+                    $keep = $digits.Length - $suf.Length
+                    [void]$set.Add($Letter + '-' + $digits.Substring(0, $keep) + $suf)
+                }
             }
         }
     }
@@ -49,15 +62,22 @@ function Expand-Coverage {
 }
 
 function Get-Defined {
+    # One definition row may list several IDs, separated by U+00B7 (the middle
+    # dot used by trimmed tables), e.g. `| B-101 . B-102 |`.  A-1xx definitions
+    # keep the single-ID `**A-101**` shape, so splitting is a no-op there.
     param([string]$Path, [string]$Pattern)
     $text = Get-Content $Path -Raw -Encoding UTF8
     $set = New-Object System.Collections.Generic.HashSet[string]
-    foreach ($m in [regex]::Matches($text, $Pattern)) { [void]$set.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($text, $Pattern)) {
+        foreach ($id in ($m.Groups[1].Value -split ' \u00B7 ')) {
+            if ($id) { [void]$set.Add($id.Trim()) }
+        }
+    }
     return $set
 }
 
 $cases = @(
-    @{ Letter = 'B'; DefFile = 'docs\02-BEHAVIOR.md';      DefPattern = '(?m)^\| (B-\d+) \|' },
+    @{ Letter = 'B'; DefFile = 'docs\02-BEHAVIOR.md';      DefPattern = '(?m)^\| (B-\d+(?: \u00B7 B-\d+)*) \|' },
     @{ Letter = 'P'; DefFile = 'docs\07-EXTENSION.md';     DefPattern = '(?m)^\| (P-\d+) \|' },
     # ASCII-only on purpose: the definitions look like "**\u5951\u7ea6 A-101**", but putting that
     # non-ASCII literal in this script breaks under PS 5.1's ANSI decoding (the exact
@@ -72,7 +92,7 @@ $definedIds = New-Object System.Collections.Generic.HashSet[string]
 Write-Host '=== 1. coverage: defined in docs/02, 07, 14 -> covered in docs/11 ==='
 foreach ($c in $cases) {
     $defined = Get-Defined -Path (Join-Path $root $c.DefFile) -Pattern $c.DefPattern
-    $covered = Expand-Coverage -Text $d11 -Letter $c.Letter
+    $covered = @(Expand-Coverage -Text $d11 -Letter $c.Letter)
     foreach ($id in $defined) { [void]$definedIds.Add($id) }
     $missing = @($defined | Where-Object { -not $covered.Contains($_) } | Sort-Object)
     $extra = @($covered | Where-Object { -not $defined.Contains($_) } | Sort-Object)

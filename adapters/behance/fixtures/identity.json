@@ -1,0 +1,70 @@
+{
+  "note": "Behance 作品页地址 → 作品 ID 的离线用例（[14 §8]、A-112）。`url` 是扩展看到的页面地址（或 identity.domSignals 收集到的信号值），`id` 是 `identity.urlRules` 的解析结果（空串＝取不到 ID，此时按 `requireId: false` 仍可产出通用候选）。canonical 规则见 `identity.canonical`＝https://www.behance.net/gallery/{id}/。全部离线，不访问站点。核对时间 2026-12-04（headless Chromium 取回的真实作品页存档，见 README「验证方法」）。",
+  "cases": [
+    {
+      "url": "https://www.behance.net/gallery/238756213/Figure-F03",
+      "id": "238756213",
+      "why": "主形态：`/gallery/<数字 ID>/<slug>`；canonical 解析为 https://www.behance.net/gallery/238756213/"
+    },
+    {
+      "url": "https://www.behance.net/gallery/238756213/Figure-F03/",
+      "id": "238756213",
+      "why": "带尾斜杠"
+    },
+    {
+      "url": "https://www.behance.net/gallery/238756213/Figure-F03?tracking_source=search_projects%7Cfigure",
+      "id": "238756213",
+      "why": "带 `?tracking*` 查询参数：path 规则只看 pathname"
+    },
+    {
+      "url": "https://behance.net/gallery/238756213/Figure-F03",
+      "id": "238756213",
+      "why": "裸域（`match.hosts` 同时列了 behance.net 与 www.behance.net）"
+    },
+    {
+      "url": "https://www.behance.net/gallery/238756213/",
+      "id": "238756213",
+      "why": "只有 ID、没有 slug 的作品地址（第二条 path 规则；真实分享链接可能被截断成这种形态）"
+    },
+    {
+      "url": "https://www.behance.net/search/projects?search=figure",
+      "id": "",
+      "why": "负例：搜索结果页不是作品页"
+    },
+    {
+      "url": "https://www.behance.net/search",
+      "id": "",
+      "why": "负例：搜索页根路径"
+    },
+    {
+      "url": "https://www.behance.net/",
+      "id": "",
+      "why": "负例：首页"
+    },
+    {
+      "url": "https://www.behance.net/tendril",
+      "id": "",
+      "why": "负例：用户主页（单段路径，且不是 /gallery/）"
+    },
+    {
+      "url": "https://www.behance.net/gallery",
+      "id": "",
+      "why": "负例：作品列表页，没有数字 ID"
+    },
+    {
+      "url": "https://www.behance.net/gallery/abc/Figure-F03",
+      "id": "",
+      "why": "负例：ID 不是数字"
+    },
+    {
+      "url": "https://player.vimeo.com/video/1125905459?badge=0",
+      "id": "",
+      "why": "负例：内嵌 Vimeo 播放器帧的地址归 Vimeo 适配器（vimeo.com / *.vimeo.com），Behance 规则不命中"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed?api_key=behance1&bgcolor=%23191919",
+      "id": "",
+      "why": "负例：内嵌 Adobe CCV 播放器帧的地址归 CCV 适配器（www-ccv.adobe.io，见 adapters/ccv/），Behance 规则不命中"
+    }
+  ]
+}

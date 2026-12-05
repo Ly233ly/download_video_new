@@ -557,6 +557,15 @@
             adapter = EagleBridgeCandidateLogic.matchAdapter(adapters, host);
             if (adapter) {
                 declaration = EagleBridgeCandidateLogic.pageDataDeclaration(adapter);
+                // hooks 不在 `pageDataDeclaration` 的整形结果里（它只描述页面内联通道）；
+                // 采集时补上 URL 匹配串，才能判断"声明是否装上/是否该有候选"。
+                const hooks = EagleBridgeCandidateLogic.pageDataHooks?.(adapter.pageData) || [];
+                if (hooks.length) {
+                    const patterns = hooks.map(hook => hook && hook.urlPattern).filter(Boolean);
+                    declaration = declaration || {};
+                    declaration.hooks = patterns;
+                    declaration.hookCount = hooks.length;
+                }
                 if (declaration && declaration.usable) {
                     pageData = await collectDeclaredPageData(normalized, 0, {
                         globals: declaration.globals,

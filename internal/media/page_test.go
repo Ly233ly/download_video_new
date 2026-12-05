@@ -43,7 +43,7 @@ func (r *pageRunner) Run(ctx context.Context, call ToolCall) (ToolOutput, error)
 	if isYtDlpCall(call) {
 		return r.ytdlp(call)
 	}
-	return r.scriptedRunner.run(ctx, call, nil)
+	return r.run(ctx, call, nil)
 }
 
 func (r *pageRunner) RunStreaming(
@@ -52,7 +52,7 @@ func (r *pageRunner) RunStreaming(
 	if isYtDlpCall(call) {
 		return r.ytdlp(call)
 	}
-	return r.scriptedRunner.run(ctx, call, onChunk)
+	return r.run(ctx, call, onChunk)
 }
 
 func (r *pageRunner) ytdlp(call ToolCall) (ToolOutput, error) {

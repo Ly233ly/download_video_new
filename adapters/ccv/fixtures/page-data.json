@@ -1,0 +1,44 @@
+{
+  "note": "2026-12-05 脱敏夹具：结构抄自 Behance 作品页内嵌 Adobe CCV 播放器 iframe 的内联全局 `window.ccv$serverData`（包装对象根，键名就是声明里的全局名，含 `$`）。真实约定（2026-12-05 实测）：`m3u8URL` 指向 master.m3u8（576/720/1080 三档），`mp4URL` 是完整 MP4（ffprobe h264 1024x576 + aac / 15.07s，3,202,457 字节），`posterframe` 是海报图；两者直接 GET 均 200，不需要 Referer/Cookie。夹具地址全部换成 example.invalid，`hdnts` 等签名参数与真实 CCV ID 已替换为示例值（A-111 红线）。",
+  "pageUrl": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed?api_key=behance1&bgcolor=%23191919",
+  "declaredNames": ["ccv$serverData"],
+  "root": {
+    "ccv$serverData": {
+      "status": "ok",
+      "duration": 15.034,
+      "ccvid": "VW5KyGUwVmM",
+      "m3u8URL": "https://cdn.example.invalid/ccv/VW5KyGUwVmM/rend/master.m3u8",
+      "mp4URL": "https://cdn.example.invalid/ccv/VW5KyGUwVmM/rend/VW5KyGUwVmM_576.mp4",
+      "posterframe": "https://cdn.example.invalid/ccv/image/VW5KyGUwVmM_poster.jpg"
+    }
+  },
+  "expect": {
+    "title": "",
+    "thumbnailUrl": "https://cdn.example.invalid/ccv/image/VW5KyGUwVmM_poster.jpg",
+    "groupKey": "VW5KyGUwVmM",
+    "drm": false,
+    "separateAv": false,
+    "duration": 15,
+    "candidates": [
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "m3u8",
+        "streamId": "VW5KyGUwVmM:video:1",
+        "url": "https://cdn.example.invalid/ccv/VW5KyGUwVmM/rend/master.m3u8"
+      },
+      {
+        "role": "video",
+        "label": "",
+        "extraExt": "mp4",
+        "streamId": "VW5KyGUwVmM:video:1",
+        "url": "https://cdn.example.invalid/ccv/VW5KyGUwVmM/rend/VW5KyGUwVmM_576.mp4"
+      }
+    ],
+    "notes": [
+      "候选顺序 = 声明顺序（m3u8 → mp4）。两条流的 `path` 都指向同一个 `ccv$serverData` 对象（引擎要求 path 解析出的元素是对象，再用 `urlPaths` 取地址），元素位置都是第 1 个，所以两条候选的 `streamId` 前缀相同（`<ccvid>:video:1`）——跨声明重号是既有行为（见 vimeo 夹具）。",
+      "`durationPaths` 取 `ccv$serverData.duration` 的 15.034，扩展按 Math.round 上报 15；`coverPaths` 取 `posterframe`；`groupKeyPaths` 取 `ccvid`。",
+      "`separateAv: false` 是因为适配器只声明 video 流；CCV 的 `mp4URL` 是视频+音轨合一的单文件，HLS master 清单自带音轨，都不需要扩展侧拆轨合并。"
+    ]
+  }
+}

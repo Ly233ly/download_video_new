@@ -192,10 +192,18 @@ func statusCause(status int) error {
 // 原始文本形如 `Get "https://…?sign=…": dial tcp …`——**含完整签名 URL**，
 // 而 B-303/B-722 明令禁止它进日志与用户消息。排错需要的分类信息
 // （超时 / 取消 / 连接错误）在这条错误里保留，细节靠调用方的本地日志。
+//
+// **跨源重定向必须在"统一成网络错误"之前单独判定**（[17 §4.2.2]）：它是安全
+// 策略的主动拒绝，不是网络故障。一旦先压成"网络错误"，哨兵链就断了，上层
+// 再也分不出"地址指向别处"与"网络不好"，只能落成可重试的 download_failed。
 func scrubURLError(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, errCrossOriginRedirect):
+		// 哨兵本身不含 URL（`net/http` 的 `*url.Error` 才含），直接返回它
+		// 即保留了 errors.Is 可识别性，同时丢掉带签名 URL 的外层包装。
+		return errCrossOriginRedirect
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("请求超时")
 	case errors.Is(err, context.Canceled):
@@ -203,4 +211,17 @@ func scrubURLError(err error) error {
 	default:
 		return errors.New("网络错误")
 	}
+}
+
+// fetchErrorCode 给"取字节失败"挑稳定错误码（[17 §4.2.2] 的分型矩阵）。
+//
+// 判据只看**错误链**（[12 §3.3] 的 E5：禁止用错误文本做流程控制）：
+// 跨源重定向是安全策略的主动拒绝，不可重试，必须与普通网络失败分开记；
+// 其余情况一律回落到调用方给的既有码（直链/清单 → download_failed，
+// 字幕 → subtitle_download_failed），不改变既有分型。
+func fetchErrorCode(err error, fallback Code) Code {
+	if errors.Is(err, errCrossOriginRedirect) {
+		return CodeRedirectCrossOrigin
+	}
+	return fallback
 }

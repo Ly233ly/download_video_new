@@ -4,6 +4,58 @@
   "note": "本文件由 build/gen-site-adapters.ps1 生成，禁止手工编辑（[14 §4] 契约 A-105）。唯一事实源是 adapters/<id>/adapter.json。",
   "adapters": [
     {
+      "id": "behance",
+      "name": "Behance",
+      "version": 2,
+      "updatedFor": "2026-12",
+      "match": {
+        "hosts": [
+          "behance.net",
+          "www.behance.net"
+        ],
+        "priority": 100
+      },
+      "identity": {
+        "urlRules": [
+          {
+            "path": "^/gallery/(\\d+)/[^/]+/?$",
+            "id": "$1"
+          },
+          {
+            "path": "^/gallery/(\\d+)/?$",
+            "id": "$1"
+          }
+        ],
+        "canonical": "https://www.behance.net/gallery/{id}/",
+        "requireId": false
+      },
+      "capture": {
+        "primarySelection": "all",
+        "allowDirectStream": true,
+        "requireBlobSource": false
+      },
+      "title": {
+        "template": "{description}",
+        "fallback": "Behance 作品 {id}"
+      },
+      "metadata": {
+        "description": {
+          "selectors": [
+            "meta[property=\"og:title\"]",
+            "meta[name=\"twitter:title\"]"
+          ],
+          "attribute": "content"
+        },
+        "cover": {
+          "selectors": [
+            "meta[property=\"og:image\"]",
+            "meta[name=\"twitter:image\"]"
+          ],
+          "attribute": "content"
+        }
+      }
+    },
+    {
       "id": "bilibili",
       "name": "哔哩哔哩",
       "version": 1,
@@ -156,6 +208,69 @@
       }
     },
     {
+      "id": "ccv",
+      "name": "Adobe CCV",
+      "version": 1,
+      "updatedFor": "2026-12",
+      "match": {
+        "hosts": [
+          "www-ccv.adobe.io"
+        ],
+        "priority": 100
+      },
+      "identity": {
+        "urlRules": [
+          {
+            "path": "^/v1/player/ccv/([A-Za-z0-9_-]+)/embed",
+            "id": "$1"
+          }
+        ],
+        "canonical": "https://www-ccv.adobe.io/v1/player/ccv/{id}/embed",
+        "requireId": false
+      },
+      "capture": {
+        "primarySelection": "all",
+        "allowDirectStream": true,
+        "requireBlobSource": false
+      },
+      "title": {
+        "template": "{description}",
+        "fallback": "Adobe CCV 视频 {id}"
+      },
+      "pageData": {
+        "globals": [
+          "ccv$serverData"
+        ],
+        "durationPaths": [
+          "ccv$serverData.duration"
+        ],
+        "coverPaths": [
+          "ccv$serverData.posterframe"
+        ],
+        "groupKeyPaths": [
+          "ccv$serverData.ccvid"
+        ],
+        "streams": [
+          {
+            "role": "video",
+            "path": "ccv$serverData",
+            "urlPaths": [
+              "m3u8URL"
+            ],
+            "ext": "m3u8"
+          },
+          {
+            "role": "video",
+            "path": "ccv$serverData",
+            "urlPaths": [
+              "mp4URL"
+            ],
+            "ext": "mp4"
+          }
+        ]
+      }
+    },
+    {
       "id": "douyin",
       "name": "抖音",
       "version": 1,
@@ -200,7 +315,18 @@
         ],
         "primarySelection": "current-player",
         "allowDirectStream": true,
-        "requireBlobSource": false
+        "requireBlobSource": false,
+        "allowUnboundStream": true,
+        "unboundStreamRoles": [
+          {
+            "match": "media-audio",
+            "role": "audio"
+          },
+          {
+            "match": "media-video",
+            "role": "video"
+          }
+        ]
       },
       "title": {
         "template": "{nickname} - {description}",
@@ -219,6 +345,54 @@
           ],
           "attribute": "text"
         }
+      },
+      "pageData": {
+        "hooks": [
+          {
+            "urlPattern": "aweme/v1/web/aweme/detail",
+            "titlePaths": [
+              "aweme_detail.desc"
+            ],
+            "coverPaths": [
+              "aweme_detail.video.cover.url_list[0]"
+            ],
+            "groupKeyPaths": [
+              "aweme_detail.aweme_id"
+            ],
+            "durationPaths": [
+              "aweme_detail.video.duration"
+            ],
+            "durationDivisor": 1000,
+            "streams": [
+              {
+                "role": "video",
+                "path": "aweme_detail.video",
+                "urlPaths": [
+                  "play_addr.url_list[0]"
+                ],
+                "idPath": "play_addr.height",
+                "sizePath": "play_addr.data_size",
+                "qualityMap": {
+                  "1080": "1080P",
+                  "720": "720P",
+                  "540": "540P"
+                },
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "path": "aweme_detail.video.bit_rate_audio[]",
+                "urlPaths": [
+                  "audio_meta.url_list.main_url",
+                  "audio_meta.url_list.backup_url"
+                ],
+                "idPath": "audio_meta.bitrate",
+                "sizePath": "audio_meta.size",
+                "ext": "m4a"
+              }
+            ]
+          }
+        ]
       }
     },
     {
@@ -292,13 +466,185 @@
           ],
           "attribute": "content"
         }
+      },
+      "pageData": {
+        "hooks": [
+          {
+            "urlPattern": "graphql/query",
+            "itemsPath": "data.xdt_api__v1__feed__timeline__connection.edges[].node.media",
+            "titlePaths": [
+              "caption.text"
+            ],
+            "titleTemplate": "@{user.username} · {caption.text}",
+            "coverPaths": [
+              "image_versions2.candidates[].url"
+            ],
+            "groupKeyPaths": [
+              "code",
+              "pk"
+            ],
+            "durationPaths": [
+              "video_duration"
+            ],
+            "streams": [
+              {
+                "role": "video",
+                "dashPath": "video_dash_manifest",
+                "path": "video_versions[]",
+                "urlPaths": [
+                  "url"
+                ],
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "dashPath": "video_dash_manifest",
+                "ext": "mp4"
+              }
+            ]
+          },
+          {
+            "urlPattern": "api/graphql",
+            "itemsPath": "data.xdt_api__v1__feed__timeline__connection.edges[].node.media",
+            "titlePaths": [
+              "caption.text"
+            ],
+            "titleTemplate": "@{user.username} · {caption.text}",
+            "coverPaths": [
+              "image_versions2.candidates[].url"
+            ],
+            "groupKeyPaths": [
+              "code",
+              "pk"
+            ],
+            "durationPaths": [
+              "video_duration"
+            ],
+            "streams": [
+              {
+                "role": "video",
+                "dashPath": "video_dash_manifest",
+                "path": "video_versions[]",
+                "urlPaths": [
+                  "url"
+                ],
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "dashPath": "video_dash_manifest",
+                "ext": "mp4"
+              }
+            ]
+          },
+          {
+            "urlPattern": "graphql/query",
+            "itemsPath": "data.xdt_api__v1__feed__timeline__connection.edges[].node.media.carousel_media[]",
+            "titlePaths": [
+              "caption.text"
+            ],
+            "titleTemplate": "@{user.username} · {caption.text}",
+            "coverPaths": [
+              "image_versions2.candidates[].url"
+            ],
+            "groupKeyPaths": [
+              "code"
+            ],
+            "durationPaths": [
+              "video_duration"
+            ],
+            "streams": [
+              {
+                "role": "video",
+                "dashPath": "video_dash_manifest",
+                "path": "video_versions[]",
+                "urlPaths": [
+                  "url"
+                ],
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "dashPath": "video_dash_manifest",
+                "ext": "mp4"
+              }
+            ]
+          },
+          {
+            "urlPattern": "api/graphql",
+            "itemsPath": "data.xdt_api__v1__clips__home__connection_v2.edges[].node.media",
+            "titlePaths": [
+              "caption.text"
+            ],
+            "titleTemplate": "@{user.username} · {caption.text}",
+            "coverPaths": [
+              "image_versions2.candidates[].url"
+            ],
+            "groupKeyPaths": [
+              "code",
+              "pk"
+            ],
+            "durationPaths": [
+              "video_duration"
+            ],
+            "streams": [
+              {
+                "role": "video",
+                "dashPath": "video_dash_manifest",
+                "path": "video_versions[]",
+                "urlPaths": [
+                  "url"
+                ],
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "dashPath": "video_dash_manifest",
+                "ext": "mp4"
+              }
+            ]
+          },
+          {
+            "urlPattern": "api/graphql",
+            "itemsPath": "data.xdt_api__v1__clips__home__connection_v2.edges[].node.media.carousel_media[]",
+            "titlePaths": [
+              "caption.text"
+            ],
+            "titleTemplate": "@{user.username} · {caption.text}",
+            "coverPaths": [
+              "image_versions2.candidates[].url"
+            ],
+            "groupKeyPaths": [
+              "code"
+            ],
+            "durationPaths": [
+              "video_duration"
+            ],
+            "streams": [
+              {
+                "role": "video",
+                "dashPath": "video_dash_manifest",
+                "path": "video_versions[]",
+                "urlPaths": [
+                  "url"
+                ],
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "dashPath": "video_dash_manifest",
+                "ext": "mp4"
+              }
+            ]
+          }
+        ]
       }
     },
     {
       "id": "vimeo",
       "name": "Vimeo",
-      "version": 1,
-      "updatedFor": "2026-10",
+      "version": 2,
+      "updatedFor": "2026-12",
       "match": {
         "hosts": [
           "vimeo.com",
@@ -309,15 +655,15 @@
       "identity": {
         "urlRules": [
           {
-            "path": "^/(?:video/)?([0-9]{6,12})/?$",
-            "id": "$1"
+            "pattern": "(?:https?:)?//(?:www\\.)?vimeo\\.com/(?:video/)?([0-9]{6,12})/([0-9A-Za-z]+)(?:[/?#]|$)",
+            "id": "$1/$2"
           },
           {
-            "path": "^/(?:video/)?([0-9]{6,12})/[0-9A-Za-z]+/?$",
-            "id": "$1"
+            "pattern": "(?:https?:)?//player\\.vimeo\\.com/video/([0-9]{6,12})\\?(?:[^#\\s]*&)?h=([0-9A-Za-z]+)",
+            "id": "$1/$2"
           },
           {
-            "pattern": "vimeo\\.com/(?:video/)?([0-9]{6,12})",
+            "pattern": "(?:https?:)?//(?:www\\.|player\\.)?vimeo\\.com/(?:video/)?([0-9]{6,12})(?:[/?#]|$)",
             "id": "$1"
           }
         ],
@@ -365,6 +711,63 @@
         "groupKeyPaths": [
           "playerConfig.video.id"
         ],
+        "request": {
+          "url": "https://player.vimeo.com/video/{videoId}",
+          "html": true,
+          "credentials": "include",
+          "scriptMarkers": [
+            "playerConfig"
+          ],
+          "titlePaths": [
+            "playerConfig.video.title"
+          ],
+          "coverPaths": [
+            "playerConfig.video.thumbnail_url"
+          ],
+          "groupKeyPaths": [
+            "playerConfig.video.id"
+          ],
+          "durationPaths": [
+            "playerConfig.video.duration"
+          ],
+          "streams": [
+            {
+              "role": "video",
+              "path": "playerConfig.request.files.hls.cdns.*",
+              "urlPaths": [
+                "avc_url",
+                "url"
+              ],
+              "ext": "m3u8"
+            },
+            {
+              "role": "video",
+              "path": "playerConfig.request.files.dash.cdns.*",
+              "urlPaths": [
+                "avc_url",
+                "url"
+              ],
+              "ext": "mpd"
+            },
+            {
+              "role": "video",
+              "path": "playerConfig.request.files.progressive[]",
+              "urlPaths": [
+                "url"
+              ],
+              "idPath": "quality",
+              "qualityMap": {
+                "240p": "240P",
+                "360p": "360P",
+                "480p": "480P",
+                "540p": "540P",
+                "720p": "720P",
+                "1080p": "1080P"
+              },
+              "ext": "mp4"
+            }
+          ]
+        },
         "streams": [
           {
             "role": "video",
@@ -439,7 +842,66 @@
         "requireBlobSource": false,
         "allowUnboundStream": true
       },
-      "title": null
+      "title": null,
+      "pageData": {
+        "jsonScripts": [
+          "__NEXT_DATA__"
+        ],
+        "groupKeyPaths": [
+          "__NEXT_DATA__.props.pageProps.detail.id",
+          "__NEXT_DATA__.props.pageProps.detail.video.vid"
+        ],
+        "titlePaths": [
+          "__NEXT_DATA__.props.pageProps.detail.title"
+        ],
+        "coverPaths": [
+          "__NEXT_DATA__.props.pageProps.detail.cover"
+        ],
+        "durationPaths": [
+          "__NEXT_DATA__.props.pageProps.detail.duration"
+        ],
+        "request": {
+          "url": "https://mod-api.xinpianchang.com/mod/api/v2/media/{vid}?appKey={appKey}&extend=userInfo,userStatus",
+          "params": {
+            "vid": "__NEXT_DATA__.props.pageProps.detail.video.vid",
+            "appKey": "__NEXT_DATA__.props.pageProps.detail.video.appKey"
+          },
+          "headers": {
+            "accept": "application/json"
+          },
+          "mediaHeaders": {
+            "referer": "{pageOrigin}/"
+          },
+          "titlePaths": [
+            "data.title"
+          ],
+          "coverPaths": [
+            "data.cover"
+          ],
+          "groupKeyPaths": [
+            "data.mid"
+          ],
+          "durationPaths": [
+            "data.duration"
+          ],
+          "streams": [
+            {
+              "role": "video",
+              "path": "data.resource.progressive[]",
+              "urlPaths": [
+                "url"
+              ],
+              "idPath": "quality",
+              "sizePath": "filesize",
+              "qualityMap": {
+                "720p": "720P",
+                "360p": "360P"
+              },
+              "ext": "mp4"
+            }
+          ]
+        }
+      }
     }
   ]
 }

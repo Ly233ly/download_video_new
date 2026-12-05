@@ -516,7 +516,9 @@ function candidate(overrides = {}) {
     assert.strictEqual(logic.manifestLabel(group.manifests[0]), "HLS · 最高 1080p · 自动选择最佳");
     const selection = logic.createDefaultSelection(group);
     assert.strictEqual(selection.mode, "manifest");
-    assert.strictEqual(selection.quality, "1080p", "the highest advertised quality should be selected by default");
+    // 清单模式默认「自动（最高画质）」：真实档位要读主清单的变体才知道，候选标签
+    // （网页播放器 UI 给的）不一定是清单里的最高档，不再拿它当默认值。
+    assert.strictEqual(selection.quality, "", "manifest mode must default to automatic quality");
 }
 
 {
@@ -988,6 +990,38 @@ async function testBoundedAsyncMapping() {
     assert.strictEqual(mixed.resolvers.length, 1);
     assert.strictEqual(mixed.attachments.length, 1);
     assert.notStrictEqual(logic.createDefaultSelection(mixed).mode, "resolver", "a real file must win over the page placeholder inside one group");
+}
+
+{
+    // 2026-12-01 抖音实测回归（T14）：DASH 音视频分轨默认必须合并，且同分辨率下
+    // 优先 H.264（avc1）而不是 HEVC（hvc1）——只提交单条视频轨会得到无声文件；
+    // 抖音的 hvc1 档码率更低，只按码率/大小排序会把它顶到第一位。
+    const dashGroup = logic.groupCandidates([
+        candidate({ requestId: "dash-hvc1", url: "https://v26-web.douyinvod.com/media-video-hvc1", codec: "hvc1.1.6.L120.90", label: "1080P", height: 1080, width: 1920, groupKey: "network:9:douyinvod.com", estimatedSize: 24_000_000 }),
+        candidate({ requestId: "dash-avc1", url: "https://v26-web.douyinvod.com/media-video-avc1", codec: "avc1.640028", label: "1080P", height: 1080, width: 1920, groupKey: "network:9:douyinvod.com", estimatedSize: 28_800_000 }),
+        candidate({ requestId: "dash-audio", url: "https://v26-web.douyinvod.com/media-audio-und-mp4a", role: "audio", type: "audio/mp4", codec: "mp4a.40.2", label: "128K", groupKey: "network:9:douyinvod.com", estimatedSize: 1_056_235 })
+    ])[0];
+    assert.strictEqual(dashGroup.videos.length, 2, "two video renditions must stay separate choices");
+    const dashSelection = logic.createDefaultSelection(dashGroup);
+    assert.strictEqual(dashSelection.mode, "tracks", "DASH 音视频分轨必须默认合并下载");
+    assert.strictEqual(dashSelection.videoId, "9:dash-avc1", "同分辨率下默认 H.264 视频轨");
+    assert.strictEqual(dashSelection.audioId, "9:dash-audio", "默认携带音频轨");
+    const dashValidation = logic.validateSelection(dashGroup, dashSelection, { desktopAvailable: true });
+    assert.strictEqual(dashValidation.ok, true);
+    assert.strictEqual(dashValidation.merge, true, "视频+音频必须以合并任务提交");
+    assert.strictEqual(dashValidation.outputContainer, "mp4");
+}
+
+{
+    // 裸流（webRequest 捕获、无显式 role）同样适用：同组有音频就必须合并。
+    const unboundGroup = logic.groupCandidates([
+        candidate({ requestId: "u-video", url: "https://v26-web.douyinvod.com/media-video", role: undefined, ext: "mp4", type: "video/mp4", codec: "avc1.640028", height: 1080, width: 1920, groupKey: "network:9:douyinvod.com" }),
+        candidate({ requestId: "u-audio", url: "https://v26-web.douyinvod.com/media-audio", role: undefined, ext: "mp4", type: "audio/mp4", codec: "mp4a.40.2", groupKey: "network:9:douyinvod.com" })
+    ])[0];
+    assert.strictEqual(unboundGroup.audios.length, 1, "未声明的音频裸流进组后必须可被识别");
+    const unboundSelection = logic.createDefaultSelection(unboundGroup);
+    assert.strictEqual(unboundSelection.mode, "tracks", "同组有音频时裸视频不能单独提交");
+    assert.ok(unboundSelection.videoId && unboundSelection.audioId, "裸流分轨也要选满视频与音频");
 }
 
 Promise.all([testValidatedTaskStart(), testOutOfOrderLatestResponse(), testBoundedAsyncMapping()]).then(

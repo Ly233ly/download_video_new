@@ -49,6 +49,9 @@
         connectFailed: "仍未能连接。请确认已安装并启动最新版留底桌面端。",
         noMedia: "暂未发现媒体",
         noMediaBody: "播放视频后再打开此窗口。",
+        loadingMedia: "正在读取页面内容…",
+        loadingMediaBody: "首次打开需要几秒；播放视频后再打开会更快。",
+        itemCount: "{count} 个资源",
         captured: "已捕获 {count} 个内容",
         hiddenSegments: "已隐藏 {count} 个技术资源",
         refresh: "刷新", clearMedia: "清空当前页媒体", clearConfirm: "清空当前页面捕获到的全部媒体？",
@@ -58,6 +61,7 @@
         notGrouped: "未归组资源", technicalResource: "技术",
         segmentOnlyTitle: "无法确认归属的播放资源",
         selectVersion: "视频质量", uploadVersion: "上传版本", recommendedQuality: "推荐",
+        quality: "清晰度", autoQuality: "自动（最高画质）",
         currentQuality: "当前播放 {quality}",
         audio: "音频", noAudio: "不选择音频", subtitles: "字幕（将单独下载）",
         filename: "文件名", technicalInfo: "技术信息", copyLink: "复制链接", copied: "链接已复制",
@@ -99,16 +103,25 @@
         invalidOutputName: "请输入有效的 Windows 文件名",
         enhancedDiscovery: "增强发现",
         enhancedDiscoveryHint: "站点专用注入脚本不在本版本内提供，后续阶段随站点适配器启用。",
+        enhancedDiscoveryInfo: "增强发现依赖站点专用注入脚本；本版本尚未随扩展提供，因此当前不可用。启用后会在支持的站点自动补充发现候选，与页面数据解析是两条独立通道。",
         debugCapture: "开发者调试",
         debugCaptureHint: "把当前页的采集信息写入本机调试文件，默认关闭",
         debugCaptureInfo: "开启后，扩展会在网页加载完成时自动采集一次，也可点下方按钮立即采集；记录写入桌面端数据目录的 debug 子目录（JSONL，按天切分）。这是完整采集：页面 URL（含签名参数）、请求/响应头（含 Cookie、Authorization、Referer 等原值）、document.cookie、localStorage/sessionStorage、页面 HTML、video 状态、适配器匹配、pageData 结构与网络请求全量。记录文件只用于本地排错、不参与下载也不上传，但含敏感信息——不要分享或提交；排障后可清空 debug 目录。",
         captureDebugNow: "采集当前页",
         captureDebugNowHint: "写入桌面端 debug/capture-日期.jsonl；需先连接桌面端",
+        captureDebugNowInfo: "把当前标签页的完整采集写入桌面端数据目录的 debug/capture-日期.jsonl。需先连接桌面端，并开启上方“开发者调试”。记录含页面 URL、请求头、Cookie、存储等敏感原值，只用于本地排错、不参与下载也不上传；排障后可清空 debug 目录。",
         captureDebugNowBusy: "采集中…",
         captureDebugNowDone: "调试记录已写入本机",
         captureDebugNowFailed: "采集失败：{reason}",
         batchTitle: "批量操作", batchBody: "每个内容会创建独立任务，不会把不同视频的音轨混在一起。",
-        selectAllImport: "批量导入 Eagle", selectAllLocal: "批量仅下载", copySelected: "复制链接"
+        selectAllImport: "批量导入 Eagle", selectAllLocal: "批量仅下载", copySelected: "复制链接",
+        // 轮播帖子（一个帖子多个视频）的「帖子内视频」列表。
+        mediaListTitle: "{n} 个视频",
+        mediaListHint: "一个帖子里的多个视频会分别下载，文件名自动带序号；也可以点「全部下载」。",
+        mediaItem: "视频 {index}/{total}",
+        mediaThumb: "视频",
+        downloadThis: "下载这个",
+        downloadAll: "全部下载（{n}）"
     };
 
     const strings = { ...zhHans };
@@ -138,6 +151,8 @@
         activeGroupId: "",
         selections: new Map(),
         drafts: new Map(),
+        // 轮播帖子逐条下载的 selection：key = `组 id::media:序号`（改清晰度/上传版本时用）。
+        mediaSelections: new Map(),
         hiddenSegmentCount: 0,
         plans: [],
         taskSyncError: "",
@@ -150,6 +165,10 @@
 
     const candidateList = { controller: null };
     const taskList = { controller: null };
+
+    // 清单清晰度档位读取器（只读主清单、按地址缓存到弹窗生命周期）。
+    // 放在模块级是因为档位与"当前渲染了哪一屏"无关：切分组回来不需要重读。
+    const manifestVariantLoader = logic.createManifestVariantLoader();
 
     let toastTimer = null;
     let taskPollTimer = null;
@@ -172,6 +191,41 @@
 
     function asset(path) {
         return chrome.runtime.getURL(path);
+    }
+
+    const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+    /**
+     * 09 §4.7：图标一律用内联 SVG（`currentColor` 描边），禁止字体字符拼图。
+     * 旧实现用 "ⓘ" 文本字符画圆形提示图标，依赖字体基线，换字体或缩放会错位。
+     */
+    function infoIcon() {
+        const svg = document.createElementNS(SVG_NAMESPACE, "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("width", "15");
+        svg.setAttribute("height", "15");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("focusable", "false");
+        const ring = document.createElementNS(SVG_NAMESPACE, "circle");
+        ring.setAttribute("cx", "8");
+        ring.setAttribute("cy", "8");
+        ring.setAttribute("r", "6.6");
+        ring.setAttribute("fill", "none");
+        ring.setAttribute("stroke", "currentColor");
+        ring.setAttribute("stroke-width", "1.2");
+        const dot = document.createElementNS(SVG_NAMESPACE, "circle");
+        dot.setAttribute("cx", "8");
+        dot.setAttribute("cy", "4.9");
+        dot.setAttribute("r", "0.95");
+        dot.setAttribute("fill", "currentColor");
+        const stem = document.createElementNS(SVG_NAMESPACE, "path");
+        stem.setAttribute("d", "M8 7.1v4.2");
+        stem.setAttribute("fill", "none");
+        stem.setAttribute("stroke", "currentColor");
+        stem.setAttribute("stroke-width", "1.3");
+        stem.setAttribute("stroke-linecap", "round");
+        contact(svg, ring, dot, stem);
+        return svg;
     }
 
     function contact(top, ...rest) {
@@ -563,6 +617,42 @@
         return panel;
     }
 
+    // ---------------------------------------------------------------- 画布尺寸
+
+    // 设计稿画布是固定 396×574（09 §4.8 保留弹窗原生约束），但扩展同时被用作
+    // 侧边栏页面（manifest 的 side_panel）且弹窗高度会被屏幕可用高度夹小。
+    // 视口确实更小时让画布跟随视口，否则固定尺寸会被 `overflow:hidden` 裁掉
+    // 底部（用户截图里 Eagle 提示恰好被裁在窗口边缘）。
+    // 不用 100vw/100vh：弹窗视口由内容决定，百分比会形成循环依赖。
+    const CANVAS_WIDTH = 396;
+    const CANVAS_HEIGHT = 574;
+    let canvasFitFrame = 0;
+
+    function fitCanvas() {
+        const width = Math.round(window.innerWidth);
+        const height = Math.round(window.innerHeight);
+        // 下限 240px 是防呆：视口尚未完成布局（0/极小）时保持设计稿尺寸，
+        // 让浏览器按内容把弹窗撑到 396×574，再由 resize 回调修正。
+        const narrow = width >= 240 && width < CANVAS_WIDTH;
+        const short = height >= 240 && height < CANVAS_HEIGHT;
+        for (const target of [document.documentElement, document.body]) {
+            if (!target) continue;
+            target.style.width = narrow ? `${width}px` : "";
+            target.style.minWidth = narrow ? "0" : "";
+            target.style.height = short ? `${height}px` : "";
+            target.style.minHeight = short ? "0" : "";
+            target.style.maxHeight = short ? "none" : "";
+        }
+    }
+
+    function scheduleFitCanvas() {
+        if (state.disposed || canvasFitFrame) return;
+        canvasFitFrame = requestAnimationFrame(() => {
+            canvasFitFrame = 0;
+            fitCanvas();
+        });
+    }
+
     function initShell() {
         const content = el("div", {
             className: "bridge-content",
@@ -618,10 +708,10 @@
     function buildCandidateRow(row) {
         // 行内节点数受 `PF-A7`（200 条候选下 DOM 节点总数 ≤ **60**）硬约束。
         // 20 行窗口下每行只摊到 2 个节点，所以行本身承担缩略图与状态类，
-        // 唯一的子节点承载全部文本：
+        // 唯一的子节点承载全部文本——两行文本 + 类型都由 **CSS 伪元素**画：
         //   `<div class="bridge-row">`  →  `background-image` 缩略图（P-107）
-        //     └── `<span class="bridge-row-text">` → 一行候选信息（B-202 必显信息）
-        // 这与 `css/eagle-bridge.css` 末尾的 `.bridge-row*` 规则配套。
+        //     └── `<span class="bridge-row-text">` → `::before` 标题 / `::after` 摘要
+        // 文本内容放进 `data-title` / `data-meta`，不新增 DOM 节点。
         const text = el("span", { className: "bridge-row-text" });
         // 缩略图载体就是行本身：`patchImage` 找 `[data-row-image]`。
         row.dataset.rowImage = "1";
@@ -638,21 +728,35 @@
             : group.id === state.activeGroupId;
         const technical = Boolean(group.segmentOnly || group.technicalOnly);
 
-        const duration = logic.formatDuration(group.duration);
-        const source = [group.sourceDomain || t("candidates"), duration].filter(Boolean).join(" · ");
+        // B-202：标题、类型、清晰度、音轨、时长、预计大小都要能直接看到。
+        // 56px 行高放不下“标题 + 全部信息”的单行——单行时标题一长就把类型/清晰度
+        // 挤到屏幕外（用户截图里两条候选看起来完全一样）。这里拆成两行：
+        //   第一行：标题（长标题省略，行本身用 title 提供全文）
+        //   第二行：类型 · 清晰度/音轨摘要 · 时长 · 大小 · 来源 · 资源数
+        // 文本经 CSS 伪元素从 data-* 读取，行内仍只有 2 个节点（PF-A7 ≤ 60）。
+        const title = group.title || t("notGrouped");
+        const kindLabel = logic.groupKindLabel(group);
+        const meta = logic.groupRowMeta(group, selection);
+        const count = group.items?.length || 0;
+        const metaLine = [
+            kindLabel,
+            meta,
+            group.sourceDomain || "",
+            count ? t("itemCount", { count }) : ""
+        ].filter(Boolean).join(" · ");
         const text = row.querySelector(".bridge-row-text");
         if (text) {
-            // B-202：标题、类型/清晰度摘要、来源与条目数、时长都在这一行里。
-            text.textContent = [
-                group.title || t("notGrouped"),
-                logic.groupSummary(group, selection),
-                `${source} · ${group.items?.length || 0}`
-            ].filter(Boolean).join(" · ");
+            text.dataset.title = title;
+            text.dataset.meta = metaLine;
+            text.textContent = "";
         }
+        row.title = title;
+        row.dataset.kindLabel = kindLabel;
+        row.dataset.hasThumb = logic.rowThumbUrl(group) ? "1" : "0";
 
         row.setAttribute("aria-selected", String(selected));
         row.setAttribute("aria-current", String(group.id === state.activeGroupId));
-        row.setAttribute("aria-label", `${group.title || t("notGrouped")} · ${logic.groupSummary(group, selection)}`);
+        row.setAttribute("aria-label", `${title} · ${kindLabel} · ${meta}`);
         row.classList.toggle("bridge-row-selected", selected);
         row.classList.toggle("bridge-segment-only", technical);
         row.classList.toggle("bridge-row-technical", technical);
@@ -707,16 +811,19 @@
         const detail = row.querySelector(".bridge-task-detail");
         if (detail) {
             detail.textContent = task.detail || "";
+            detail.title = task.detail || "";
             detail.hidden = !task.detail;
         }
         const path = row.querySelector(".bridge-task-path");
         if (path) {
             path.textContent = task.finalPath ? t("outputLocation", { path: task.finalPath }) : "";
+            path.title = task.finalPath || "";
             path.hidden = !task.finalPath;
         }
         const error = row.querySelector(".bridge-task-error");
         if (error) {
             error.textContent = task.error || "";
+            error.title = task.error || "";
             error.hidden = !task.error;
         }
 
@@ -773,6 +880,16 @@
                 state.drafts.set(group.id, { outputName: logic.defaultOutputName(group, state.selections.get(group.id)) });
             }
         }
+        // 轮播帖子的逐条媒体选择：丢弃本次重建后已不存在的条目（索引/清单变了的情况）。
+        const liveMediaKeys = new Set();
+        for (const group of state.groups) {
+            const entries = logic.groupMediaEntries(group);
+            if (entries.length <= 1) continue;
+            for (const entry of entries) liveMediaKeys.add(mediaSelectionKey(group, entry));
+        }
+        for (const key of state.mediaSelections.keys()) {
+            if (!liveMediaKeys.has(key)) state.mediaSelections.delete(key);
+        }
         state.selectedGroupIds = new Set([...state.selectedGroupIds].filter(id => state.groups.some(group => (
             group.id === id && !group.segmentOnly && !group.technicalOnly
         ))));
@@ -783,16 +900,7 @@
         // P-101/P-103：由控制器判定"集合是否真的变了"；不变就只原位重绘。
         candidateList.controller?.setItems(state.groups);
         // 候选为空时列表里没有任何行，必须单独给空态（检查器默认收起）。
-        const empty = root.querySelector("#bridgeCandidateEmpty");
-        if (empty) {
-            empty.hidden = state.groups.length > 0;
-            if (state.groups.length === 0) {
-                clearChildren(empty);
-                contact(empty,
-                    el("h2", { text: t("noMedia") }),
-                    el("p", { text: t("noMediaBody") }));
-            }
-        }
+        renderCandidateEmpty();
         const inspectorDetails = root.querySelector("#bridgeInspectorDetails");
         if (inspectorDetails) inspectorDetails.hidden = state.groups.length === 0;
         // B-206：滚动位置保持——只有跟随最新时才滚到底部。
@@ -815,11 +923,29 @@
         let text = t("captured", { count: state.groups.length });
         if (state.hiddenSegmentCount) text += ` · ${t("hiddenSegments", { count: state.hiddenSegmentCount })}`;
         title.textContent = text;
+        title.title = text;
         const batchButton = root.querySelector("#bridgeBatchButton");
         if (batchButton) {
             batchButton.textContent = state.batchMode ? t("exitBatch") : t("batch");
             batchButton.setAttribute("aria-pressed", String(state.batchMode));
         }
+    }
+
+    /**
+     * 候选列表空态。
+     * 连接还在探测时显示“正在读取页面内容…”，否则首屏会先闪一下“暂未发现媒体”，
+     * 让人以为没捕获到内容（连接完成后 patchHeader 会再调一次刷新文案）。
+     */
+    function renderCandidateEmpty() {
+        const empty = root.querySelector("#bridgeCandidateEmpty");
+        if (!empty) return;
+        empty.hidden = state.groups.length > 0;
+        if (state.groups.length > 0) return;
+        const loading = state.connection === "checking";
+        clearChildren(empty);
+        contact(empty,
+            el("h2", { text: loading ? t("loadingMedia") : t("noMedia") }),
+            el("p", { text: loading ? t("loadingMediaBody") : t("noMediaBody") }));
     }
 
     function renderBatchBar() {
@@ -871,16 +997,22 @@
         const delivery = logic.deliveryCapabilities(state);
         const group = activeGroup();
         const selection = state.selections.get(group?.id);
+        // 轮播帖子：底部主按钮变成「全部下载（N）」，单个视频的按钮在详情面板里。
+        const mediaEntries = group ? logic.groupMediaEntries(group) : [];
+        const multiMedia = mediaEntries.length > 1;
         // 04 §2.3.2：协议不匹配时禁用依赖新协议的动作，并明示原因，不得静默。
         const blocked = !delivery.canDownload || protocolMismatch();
-        const validation = blocked
-            ? { ok: false }
-            : logic.validateSelection(group, selection, { desktopAvailable: true });
+        const validation = multiMedia
+            ? { ok: true }
+            : blocked
+                ? { ok: false }
+                : logic.validateSelection(group, selection, { desktopAvailable: true });
         const disabled = !validation.ok || state.busy;
         const signature = [
             group?.id || "", disabled ? "1" : "0", state.busy ? "1" : "0",
             delivery.preferLocal ? "local" : delivery.canImport ? "eagle" : "none",
-            state.batchMode ? "1" : "0", protocolMismatch() ? "proto" : "ok"
+            state.batchMode ? "1" : "0", protocolMismatch() ? "proto" : "ok",
+            multiMedia ? `multi:${mediaEntries.length}` : "single"
         ].join("|");
         if (footer.dataset.signature === signature) return;
         footer.dataset.signature = signature;
@@ -890,6 +1022,22 @@
             return;
         }
         footer.hidden = false;
+        if (multiMedia) {
+            footer.appendChild(el("button", {
+                className: "bridge-primary-button",
+                attrs: {
+                    type: "button",
+                    "data-action": "media-download-all",
+                    ...(blocked || state.busy ? { disabled: "disabled" } : {})
+                },
+                text: t("downloadAll", { n: mediaEntries.length })
+            }));
+            const mediaNote = protocolMismatch() ? t("protocolMismatch", { expected: EXPECTED_API_PROTOCOL, actual: state.apiProtocol })
+                : !delivery.canDownload ? t("desktopUnavailableHint")
+                    : delivery.preferLocal ? t("eagleOptionalHint") : "";
+            if (mediaNote) footer.appendChild(el("p", { className: "bridge-legal-note", text: mediaNote }));
+            return;
+        }
 
         const primary = el("button", {
             className: "bridge-primary-button",
@@ -920,7 +1068,12 @@
         const group = activeGroup();
         // 详情抽屉的标题行同时是开关：显示当前候选项，收起时也能点开。
         const summaryText = root.querySelector("#bridgeInspectorSummaryText");
-        if (summaryText) summaryText.textContent = group ? `${t("selectVersion")} · ${group.title}` : t("noMedia");
+        if (summaryText) {
+            const summaryLabel = group ? `${t("selectVersion")} · ${group.title}` : t("noMedia");
+            summaryText.textContent = summaryLabel;
+            // 抽屉标题行只显示两行，长标题的全文仍可通过悬停查看（09 §5 长文本）。
+            summaryText.title = summaryLabel;
+        }
         if (!group) {
             clearChildren(inspector);
             inspector.appendChild(el("div", {
@@ -933,12 +1086,19 @@
             return;
         }
         const selection = state.selections.get(group.id);
+        // 轮播帖子（一个帖子多个视频）：详情面板换成「帖子内视频」列表，每个视频
+        // 各自一份 selection / 文件名；组级选择会把不同视频的音轨混进同一个计划。
+        const mediaEntries = logic.groupMediaEntries(group);
+        const multiMedia = mediaEntries.length > 1;
+        // 清单档位先于其它字段就绪：reconcile 可能把越界档位回退成「自动」，
+        // 这样默认文件名、meta 摘要和下拉选中项读到的都是同一个值。
+        const qualityOptions = !multiMedia && selection?.mode === "manifest" ? manifestQualityOptionsFor(group, selection) : [];
         const draft = state.drafts.get(group.id) || { outputName: logic.defaultOutputName(group, selection) };
         const delivery = logic.deliveryCapabilities(state);
-        const validation = delivery.canDownload
-            ? logic.validateSelection(group, selection, { desktopAvailable: true })
-            : { ok: false, message: t("desktopUnavailableHint") };
-        const outputValidation = logic.normalizeOutputName(draft.outputName);
+        const validation = !delivery.canDownload
+            ? { ok: false, message: t("desktopUnavailableHint") }
+            : multiMedia ? { ok: true } : logic.validateSelection(group, selection, { desktopAvailable: true });
+        const outputValidation = multiMedia ? { ok: true } : logic.normalizeOutputName(draft.outputName);
         const effective = validation.ok && !outputValidation.ok
             ? { ok: false, message: outputValidation.message || t("invalidOutputName") }
             : validation;
@@ -987,10 +1147,16 @@
             children: [
                 el("span", { text: source || t("candidates") }),
                 el("span", { text: "·" }),
-                el("span", { text: logic.groupSummary(group, selection) })
+                el("span", { text: multiMedia ? t("mediaListTitle", { n: mediaEntries.length }) : logic.groupSummary(group, selection) })
             ]
         }));
-        for (const field of buildSelectionFields(group, selection)) inspector.appendChild(field);
+        // 轮播帖子：列表 + 逐条/全部下载；单条媒体的界面路径完全不变。
+        if (multiMedia) {
+            inspector.appendChild(buildMediaList(group, mediaEntries));
+            inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("legal") }));
+            return;
+        }
+        for (const field of buildSelectionFields(group, selection, { qualityOptions })) inspector.appendChild(field);
 
         const actionSummaryText = !delivery.canDownload ? t("desktopUnavailableHint")
             : delivery.preferLocal ? t("localDownloadInfo")
@@ -1021,13 +1187,207 @@
         inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("legal") }));
     }
 
+    function selectedManifest(group, selection) {
+        if (!group || selection?.mode !== "manifest") return null;
+        return (group.manifests || []).find(item => item.id === selection.manifestId)
+            || (group.manifests || [])[0]
+            || null;
+    }
+
+    /**
+     * 按一组候选里的清单读真实档位，并把选中档位回退到合法值（组级与轮播逐条共用）。
+     *
+     * 首次调用发起一次只读 fetch（loader 内按清单地址缓存/去重），返回 [] 表示"还没读到/
+     * 读不到"——界面此时与「没有清晰度选择」的旧版完全一致，不占位、不报错、不阻塞下载。
+     * 读完后由调用方传入的 `onLoaded` 重绘各自范围（组级重绘详情面板+底栏，逐条只重绘面板）。
+     */
+    function manifestQualityOptionsFrom(manifests, selection, onLoaded) {
+        if (selection?.mode !== "manifest") return [];
+        const list = (Array.isArray(manifests) ? manifests : []).filter(Boolean);
+        const manifest = list.find(item => item.id === selection.manifestId) || list[0] || null;
+        const url = String(manifest?.url || "");
+        if (!/^https?:\/\//i.test(url)) return [];
+        const loaded = manifestVariantLoader.peek(url);
+        if (loaded === null) {
+            manifestVariantLoader.load(url, manifest.kind).then(qualityOptions => {
+                // 读不到档位（失败/超时/超限/零变体）就静默降级：没有下拉，也不提示。
+                if (state.disposed || state.view !== "candidates" || !qualityOptions.length) return;
+                onLoaded();
+            });
+            return [];
+        }
+        // 已选档位必须落在真实清单里，否则回「自动」：后端按高度精确选流、匹配不到
+        // 不降级，旧档位会让整单报 manifest_no_matching_stream；空列表（读不到档位）
+        // 同理——切过清单后旧档位一定不属于新清单。
+        const allowed = logic.allowedManifestQuality(selection.quality, loaded);
+        if (allowed !== selection.quality) selection.quality = allowed;
+        return loaded;
+    }
+
+    /** 组级清单档位：加载完成后只重绘详情面板与底栏（不能整体重绘列表）。 */
+    function manifestQualityOptionsFor(group, selection) {
+        const manifest = selectedManifest(group, selection);
+        return manifestQualityOptionsFrom(manifest ? [manifest] : [], selection, () => {
+            const current = activeGroup();
+            if (!current || current.id !== group.id) return;
+            const currentSelection = state.selections.get(current.id);
+            if (currentSelection?.mode !== "manifest") return;
+            if (String(selectedManifest(current, currentSelection)?.url || "") !== String(manifest?.url || "")) return;
+            state.selections.set(group.id, currentSelection);
+            renderInspector();
+            renderCandidateFooter();
+        });
+    }
+
+    // 提交给桌面端的顶层 qualityLabel：只有清单模式带档位；且必须落在已读到的真实
+    // 变体里（读取完成前不可能有值，这里防的是清单刷新后档位失效）。
+    function manifestQualityLabelFor(group, selection) {
+        if (selection?.mode !== "manifest") return "";
+        const quality = logic.planQualityLabel(selection.mode, selection.quality);
+        if (!quality) return "";
+        const manifest = selectedManifest(group, selection);
+        const loaded = manifest ? manifestVariantLoader.peek(String(manifest.url || "")) : null;
+        return loaded ? logic.allowedManifestQuality(quality, loaded) : "";
+    }
+
+    /**
+     * 轮播帖子逐条媒体的清单清晰度档位。
+     * 与 `manifestQualityOptionsFor` 同一套 loader / 回退规则，只是清单来自该条目
+     * 自己的 items（一个帖子里的多个视频各有各的清单），读完后只重绘详情面板。
+     */
+    function manifestQualityOptionsForMediaEntry(entry, selection) {
+        const items = Array.isArray(entry?.items) ? entry.items : [];
+        const manifests = items.filter(item => logic.isManifest(item));
+        return manifestQualityOptionsFrom(manifests, selection, renderInspector);
+    }
+
+    function mediaSelectionKey(group, entry) {
+        return `${group?.id || ""}::media:${entry?.index || 1}`;
+    }
+
+    /**
+     * 某个条目自己的 selection（用户改过的清晰度/版本要跨重绘保留）。
+     * 候选刷新后旧 id 可能已不存在——引用失效就退回该条目的默认选择，避免建计划时才报错。
+     */
+    function mediaSelectionFor(group, entry) {
+        const stored = state.mediaSelections.get(mediaSelectionKey(group, entry));
+        const availableIds = new Set((entry?.items || []).map(item => item.id));
+        const referenced = stored
+            ? [stored.videoId, stored.audioId, stored.directId, stored.manifestId].filter(Boolean)
+            : [];
+        if (stored && referenced.every(id => availableIds.has(id))) return stored;
+        const selection = logic.defaultSelectionForMedia(group, entry);
+        state.mediaSelections.set(mediaSelectionKey(group, entry), selection);
+        return selection;
+    }
+
+    function buildMediaRow(group, entry) {
+        const selection = mediaSelectionFor(group, entry);
+        const qualityOptions = selection.mode === "manifest"
+            ? manifestQualityOptionsForMediaEntry(entry, selection)
+            : [];
+        const thumb = el("div", {
+            className: "bridge-media-thumb",
+            attrs: { "aria-hidden": "true" },
+            text: entry.thumbnailUrl ? "" : t("mediaThumb")
+        });
+        if (entry.thumbnailUrl) {
+            const image = el("img", { attrs: { src: entry.thumbnailUrl, alt: "" } });
+            image.addEventListener("error", () => {
+                image.remove();
+                if (!thumb.textContent) thumb.textContent = t("mediaThumb");
+            });
+            thumb.appendChild(image);
+        }
+
+        const metaParts = [];
+        const duration = logic.formatDuration(entry.duration);
+        if (duration) metaParts.push(duration);
+        if (entry.size > 0) metaParts.push(logic.formatBytes(entry.size));
+
+        const actions = el("div", { className: "bridge-media-actions" });
+        if (qualityOptions.length) {
+            const select = el("select", {
+                className: "bridge-field-select bridge-media-quality",
+                dataset: { mediaSelection: "quality", mediaIndex: String(entry.index) }
+            });
+            select.appendChild(optionEl("", !selection.quality, t("autoQuality")));
+            for (const option of qualityOptions) {
+                select.appendChild(optionEl(option.value, selection.quality === option.value, option.label));
+            }
+            actions.appendChild(select);
+        }
+        actions.appendChild(el("button", {
+            className: "bridge-small-button",
+            attrs: {
+                type: "button",
+                "data-media-action": "download-one",
+                "data-media-index": String(entry.index),
+                ...(state.busy ? { disabled: "disabled" } : {})
+            },
+            text: t("downloadThis")
+        }));
+
+        return el("div", {
+            className: "bridge-media-row",
+            dataset: { mediaIndex: String(entry.index) },
+            children: [
+                thumb,
+                el("div", {
+                    className: "bridge-media-copy",
+                    children: [
+                        el("span", {
+                            className: "bridge-media-name",
+                            text: t("mediaItem", { index: entry.index, total: entry.total }),
+                            attrs: { title: entry.title || "" }
+                        }),
+                        metaParts.length
+                            ? el("span", { className: "bridge-media-meta", text: metaParts.join(" · ") })
+                            : null
+                    ]
+                }),
+                actions
+            ]
+        });
+    }
+
+    /** 详情面板里的「帖子内视频」列表：只在轮播（>1 条）时出现，不进候选虚拟列表。
+     * 头部与「全部下载」固定在列表外，只有视频行滚动——否则 8 条轮播要把抽屉
+     * 滚到底才看得到按钮（用户真机反馈：详情里滑不下去、看不到下面是什么）。 */
+    function buildMediaList(group, entries) {
+        const rows = el("div", { className: "bridge-media-list" });
+        for (const entry of entries) rows.appendChild(buildMediaRow(group, entry));
+        return el("div", {
+            className: "bridge-media-block",
+            children: [
+                el("div", {
+                    className: "bridge-media-list-head",
+                    children: [
+                        el("span", { className: "bridge-field-label", text: t("mediaListTitle", { n: entries.length }) }),
+                        el("span", { className: "bridge-media-list-hint", text: t("mediaListHint") })
+                    ]
+                }),
+                rows,
+                el("button", {
+                    className: "bridge-primary-button bridge-media-download-all",
+                    attrs: {
+                        type: "button",
+                        "data-media-action": "download-all",
+                        ...(state.busy ? { disabled: "disabled" } : {})
+                    },
+                    text: t("downloadAll", { n: entries.length })
+                })
+            ]
+        });
+    }
+
     function optionEl(value, selected, label) {
         const attrs = { value };
         if (selected) attrs.selected = "selected";
         return el("option", { attrs, text: label });
     }
 
-    function buildSelectionFields(group, selection) {
+    function buildSelectionFields(group, selection, options = {}) {
         const fields = [];
         if (selection.mode === "tracks") {
             if (group.videos.length) {
@@ -1056,6 +1416,18 @@
                 fields.push(el("label", {
                     className: "bridge-field",
                     children: [el("span", { className: "bridge-field-label", text: t("uploadVersion") }), select]
+                }));
+            }
+            // 清晰度下拉只列**真实清单里存在**的档位（读取失败就没有这个下拉），
+            // 首项「自动」= 空值 = 不声明高度，交给桌面端取最高画质。
+            const qualityOptions = Array.isArray(options.qualityOptions) ? options.qualityOptions : [];
+            if (qualityOptions.length) {
+                const select = el("select", { className: "bridge-field-select", dataset: { selection: "quality" } });
+                select.appendChild(optionEl("", !selection.quality, t("autoQuality")));
+                for (const option of qualityOptions) select.appendChild(optionEl(option.value, selection.quality === option.value, option.label));
+                fields.push(el("label", {
+                    className: "bridge-field",
+                    children: [el("span", { className: "bridge-field-label", text: t("quality") }), select]
                 }));
             }
             return fields;
@@ -1216,12 +1588,13 @@
     function settingsRow(name, hint, control, infoText = "") {
         const nameLine = el("span", { className: "bridge-setting-name", text: name });
         if (infoText) {
-            nameLine.appendChild(el("span", {
+            const icon = el("span", {
                 className: "bridge-info",
                 attrs: { tabindex: "0", role: "button", "aria-label": infoText },
-                dataset: { tooltip: infoText },
-                text: "ⓘ"
-            }));
+                dataset: { tooltip: infoText }
+            });
+            icon.appendChild(infoIcon());
+            nameLine.appendChild(icon);
         }
         return el("div", {
             className: "bridge-setting-row",
@@ -1330,7 +1703,9 @@
                         : { disabled: "disabled" })
                 },
                 text: state.debugCaptureBusy ? t("captureDebugNowBusy") : t("captureDebugNow")
-            })
+            }),
+            // 说明只允许一行（09 §4.8），被省略的完整含义收进 ⓘ。
+            t("captureDebugNowInfo")
         ));
         body.appendChild(settingsRow(
             t("enhancedDiscovery"),
@@ -1339,7 +1714,8 @@
                 className: "bridge-small-button",
                 attrs: { type: "button", disabled: "disabled" },
                 text: "—"
-            })
+            }),
+            t("enhancedDiscoveryInfo")
         ));
         body.appendChild(settingsRow(
             t("diagnostics"),
@@ -1389,6 +1765,8 @@
                 : state.connection === "checking" ? t("checking") : t("offline");
         }
         patchBadges();
+        // 空态文案依赖连接状态：连接探测结束后要把“正在读取”换成“暂未发现媒体”。
+        if (!state.groups.length) renderCandidateEmpty();
     }
 
     function patchBadges() {
@@ -1572,28 +1950,32 @@
         return raw;
     }
 
-    function selectedRawItemsForGroup(group) {
-        const selection = state.selections.get(group?.id);
+    function selectedRawItemsForSelection(group, selection) {
         return logic.selectedCandidates(group, selection)
             .map(candidate => rawItem(candidate, group, selection))
             .filter(Boolean);
     }
 
-    async function createPlanForGroup(group, importToEagle) {
+    function selectedRawItemsForGroup(group) {
+        return selectedRawItemsForSelection(group, state.selections.get(group?.id));
+    }
+
+    /**
+     * 建一个计划：组级下载与轮播帖子的逐条下载共用。
+     * `outputNameValue` 由调用方决定——组级用文件名输入框，轮播逐条用
+     * `logic.outputNameForMedia` 生成带序号的名字（`作者_文案_2.mp4`）。
+     */
+    async function createPlanForSelection(group, selection, outputNameValue, importToEagle) {
         const delivery = logic.deliveryCapabilities(state);
         if (!delivery.canDownload) throw new Error(t("desktopUnavailableHint"));
         if (importToEagle && !delivery.canImport) throw new Error(t("eagleOptionalHint"));
-        const selection = state.selections.get(group?.id);
         const validation = logic.validateSelection(group, selection, { desktopAvailable: true });
         if (!validation.ok) throw new Error(validation.message);
-        const outputName = logic.normalizeOutputName(
-            state.drafts.get(group.id)?.outputName || logic.defaultOutputName(group, selection)
-        );
+        const outputName = logic.normalizeOutputName(outputNameValue);
         if (!outputName.ok) throw new Error(outputName.message || t("invalidOutputName"));
-        state.drafts.set(group.id, { ...(state.drafts.get(group.id) || {}), outputName: outputName.value });
         const plan = await ask({
             eagleBridge: "createPlan",
-            items: selectedRawItemsForGroup(group),
+            items: selectedRawItemsForSelection(group, selection),
             options: {
                 outputName: outputName.value,
                 outputContainer: validation.outputContainer,
@@ -1601,23 +1983,36 @@
                 // 弹窗承诺本机下载文件会保留；删除文件是桌面端单独的显式动作。
                 deleteAfterImport: false,
                 // 模式在**创建计划时**决定（04 §2.5）。
-                browserDownloadMode: state.browserDownloadMode === true
+                browserDownloadMode: state.browserDownloadMode === true,
+                // 清单模式把所选高度作为顶层 qualityLabel 交给桌面端精确选流（03 §2.1）；
+                // tracks/resolver/direct 的 quality 不是画质档位，一律空串（桌面端忽略）。
+                qualityLabel: manifestQualityLabelFor(group, selection)
             }
         });
-        if (state.browserDownloadMode === true && plan?.id) enqueueBrowserDownload(plan, group);
-        return plan;
+        if (state.browserDownloadMode === true && plan?.id) {
+            enqueueBrowserDownload(plan, logic.selectedCandidates(group, selection));
+        }
+        return { plan, outputName: outputName.value };
+    }
+
+    async function createPlanForGroup(group, importToEagle) {
+        const selection = state.selections.get(group?.id);
+        const draftName = state.drafts.get(group.id)?.outputName || logic.defaultOutputName(group, selection);
+        const created = await createPlanForSelection(group, selection, draftName, importToEagle);
+        state.drafts.set(group.id, { ...(state.drafts.get(group.id) || {}), outputName: created.outputName });
+        return created.plan;
     }
 
     /**
      * `AD-8`：浏览器下载模式的中转上传。
      * 上传循环交给 Service Worker（与弹窗解耦，B-222）；这里只发起。
      */
-    function enqueueBrowserDownload(plan, group) {
-        const items = logic.selectedCandidates(group, state.selections.get(group?.id));
-        items.forEach((item, index) => {
+    function enqueueBrowserDownload(plan, items) {
+        const selected = Array.isArray(items) ? items : [];
+        selected.forEach((item, index) => {
             const track = ["video", "audio"].includes(item.role)
                 ? item.role
-                : items.length === 1 ? "main" : index === 0 ? "video" : "audio";
+                : selected.length === 1 ? "main" : index === 0 ? "video" : "audio";
             send({
                 eagleBridge: "runUpload",
                 task: {
@@ -1657,6 +2052,96 @@
             state.busy = false;
             if (!state.disposed) renderCandidateFooter();
         }
+    }
+
+    /**
+     * 轮播帖子：下载其中一个视频（每个条目各自的 selection / 带序号文件名）。
+     */
+    async function downloadMediaEntry(group, entry, importToEagle) {
+        if (!group || !entry || state.busy) return;
+        if (!logic.deliveryCapabilities(state).canDownload) {
+            showToast(t("desktopUnavailableHint"), "error", 4200);
+            return;
+        }
+        const selection = mediaSelectionFor(group, entry);
+        const validation = logic.validateSelection(group, selection, { desktopAvailable: true });
+        if (!validation.ok) {
+            showToast(validation.message, "error");
+            return;
+        }
+        state.busy = true;
+        renderInspector();
+        renderCandidateFooter();
+        try {
+            const outputName = logic.outputNameForMedia(group, selection, entry);
+            const created = await createPlanForSelection(group, selection, outputName, importToEagle);
+            state.plans = [created.plan, ...state.plans.filter(item => item.id !== created.plan.id)];
+            showToast(t("taskStarted"));
+            switchView("tasks");
+            scheduleTaskPoll();
+        } catch (error) {
+            showToast(error.message || error, "error", 4200);
+        } finally {
+            state.busy = false;
+            if (!state.disposed) {
+                renderInspector();
+                renderCandidateFooter();
+            }
+        }
+    }
+
+    /**
+     * 轮播帖子：按帖子内顺序为每个视频各建一个计划（同一个页面 / tabId，各自文件名）。
+     * 与批量下载同策略：单个失败不阻塞其余条目，最后统一提示成功数。
+     */
+    async function downloadAllMediaEntries(group, entries) {
+        const mediaEntries = Array.isArray(entries) ? entries : [];
+        if (!group || !mediaEntries.length || state.busy) return;
+        const delivery = logic.deliveryCapabilities(state);
+        if (!delivery.canDownload) {
+            showToast(t("desktopUnavailableHint"), "error", 4200);
+            return;
+        }
+        // 与底部主按钮一致：能进 Eagle 就进 Eagle，否则下载到电脑。
+        const importToEagle = !delivery.preferLocal;
+        state.busy = true;
+        renderInspector();
+        renderCandidateFooter();
+        const plans = [];
+        let failures = 0;
+        try {
+            for (const entry of mediaEntries) {
+                const selection = mediaSelectionFor(group, entry);
+                try {
+                    const created = await createPlanForSelection(
+                        group,
+                        selection,
+                        logic.outputNameForMedia(group, selection, entry),
+                        importToEagle
+                    );
+                    plans.push(created.plan);
+                } catch (_error) {
+                    failures += 1;
+                }
+            }
+            if (plans.length) {
+                const ids = new Set(plans.map(plan => plan.id));
+                state.plans = [...plans, ...state.plans.filter(plan => !ids.has(plan.id))];
+                switchView("tasks");
+                scheduleTaskPoll();
+            }
+        } finally {
+            state.busy = false;
+            if (!state.disposed && !plans.length) {
+                renderInspector();
+                renderCandidateFooter();
+            }
+        }
+        showToast(
+            failures ? t("batchPartial", { count: plans.length }) : t("taskStarted"),
+            failures ? "error" : "info",
+            4200
+        );
     }
 
     async function runTaskAction(planId, operation) {
@@ -2024,6 +2509,20 @@
                 }
                 return;
             }
+            // 轮播帖子的「下载这个」/「全部下载」：按条目各自的 selection 建计划。
+            const mediaButton = event.target.closest("[data-media-action]");
+            if (mediaButton) {
+                const group = activeGroup();
+                if (!group || state.busy) return;
+                const entries = logic.groupMediaEntries(group);
+                if (mediaButton.dataset.mediaAction === "download-one") {
+                    const entry = entries.find(item => item.index === Number(mediaButton.dataset.mediaIndex));
+                    if (entry) downloadMediaEntry(group, entry, !logic.deliveryCapabilities(state).preferLocal);
+                } else if (mediaButton.dataset.mediaAction === "download-all") {
+                    downloadAllMediaEntries(group, entries);
+                }
+                return;
+            }
             const view = event.target.closest("[data-view]")?.dataset.view;
             if (view && !event.target.closest("[data-action]") && !event.target.closest("[data-batch-action]")) {
                 switchView(view);
@@ -2043,6 +2542,10 @@
                 renderCandidateFooter();
             } else if (action === "download-eagle") downloadForActiveGroup(true);
             else if (action === "download-local") downloadForActiveGroup(false);
+            else if (action === "media-download-all") {
+                const group = activeGroup();
+                if (group) downloadAllMediaEntries(group, logic.groupMediaEntries(group));
+            }
             else if (action === "refresh-tasks") { if (state.desktopAvailable) refreshPlans().catch(error => showToast(error.message, "error")); }
             else if (action === "clear-tasks") clearTasks();
             else if (action === "open-download-folder") openDownloadFolder();
@@ -2070,12 +2573,29 @@
                 changeDebugCapture(event.target.checked);
                 return;
             }
+            // 轮播帖子逐条媒体的清晰度：只更新该条目自己的 selection。
+            const mediaSelect = event.target.closest("[data-media-selection]");
+            if (mediaSelect) {
+                const group = activeGroup();
+                if (!group) return;
+                const entry = logic.groupMediaEntries(group)
+                    .find(item => item.index === Number(mediaSelect.dataset.mediaIndex));
+                if (!entry) return;
+                const selection = mediaSelectionFor(group, entry);
+                selection[mediaSelect.dataset.mediaSelection] = mediaSelect.value;
+                state.mediaSelections.set(mediaSelectionKey(group, entry), selection);
+                renderInspector();
+                return;
+            }
             const select = event.target.closest("[data-selection]");
             if (select) {
                 const group = activeGroup();
                 if (!group) return;
                 const selection = state.selections.get(group.id);
                 selection[select.dataset.selection] = select.value;
+                // 切换「上传版本」＝换了清单：旧档位一定不属于新清单，先回「自动」，
+                // 等新清单的真实档位读回来后用户再选（读不到也没有旧值可误提交）。
+                if (select.dataset.selection === "manifestId") selection.quality = "";
                 state.selections.set(group.id, selection);
                 const draft = state.drafts.get(group.id);
                 if (draft && !draft.outputNameTouched) draft.outputName = logic.defaultOutputName(group, selection);
@@ -2105,6 +2625,14 @@
 
         document.addEventListener("keydown", event => {
             if (event.key !== "Escape") return;
+            root.querySelector(".bridge-tooltip")?.remove();
+        });
+
+        // tooltip 是 fixed 坐标：任一滚动容器一动它就会飘在错误位置，滚动/缩放即关闭。
+        window.addEventListener("scroll", () => {
+            root.querySelector(".bridge-tooltip")?.remove();
+        }, { capture: true, passive: true });
+        window.addEventListener("resize", () => {
             root.querySelector(".bridge-tooltip")?.remove();
         });
 
@@ -2170,6 +2698,7 @@
         state.candidates = [];
         state.selections.clear();
         state.drafts.clear();
+        state.mediaSelections.clear();
         state.selectedGroupIds.clear();
         state.activeGroupId = "";
         state.batchMode = false;
@@ -2194,6 +2723,7 @@
 
     window.addEventListener("pagehide", dispose);
     window.addEventListener("beforeunload", dispose);
+    window.addEventListener("resize", scheduleFitCanvas);
 
     // 暴露最小只读测试面：性能门禁（T-EXT-15 / PF-A7）需要在真实 DOM 上断言
     // "状态更新后列表容器未被整体重建"、固定行高与窗口大小。不改变任何行为。
@@ -2221,7 +2751,10 @@
     };
 
     (async () => {
+        fitCanvas();
         initShell();
+        // 首帧后再量一次：弹窗此时才按内容定完尺寸（侧边栏则本来就是最终尺寸）。
+        scheduleFitCanvas();
         loadDebugCaptureState();
         await refreshAll();
     })().catch(error => {

@@ -5,9 +5,9 @@
 #
 # 调用方：build/check-go.ps1（[12 §6.2] 门禁第 1 项）。
 #
-# 状态：本机（CONTEXT §3.4）**尚未安装 golangci-lint**，因此本文件与
-# check-go.ps1 的第三步**均未实测**；安装后需按实际版本校验语法
-# （下方 `version: "2"` 与 `default: none` 是 golangci-lint v2 的写法）。
+# 状态：2026-11-30 已在本机安装 v2.15.0 并实测通过（`build/check-go.ps1`
+# 第 1 项现为 OK、`golangci-lint run` 0 issues），下方 `version: "2"` 与
+# `default: none` 的语法已按实际版本校验。
 version: "2"
 
 linters:

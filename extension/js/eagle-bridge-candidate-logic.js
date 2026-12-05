@@ -217,7 +217,7 @@
             .trim()
             .slice(0, 220);
         // 播放器自己的控件说明（「点击按住可拖动视频」这类）不是标题：它们出现在
-        // `img[alt]` / `aria-label` 上，且会盖过真正的标题（真机首测，phase3-report §8.6）。
+        // `img[alt]` / `aria-label` 上，且会盖过真正的标题（真机首测，记录见 git 历史中的 phase3-report.md §8.6）。
         // 只拦"以控件用语开头且很短"的文本，不做任何站点判断。
         const placeholderLabel = /^(?:点击按住|按住.{0,3}拖动|拖动.{0,3}(?:视频|播放)|点击.{0,3}(?:播放|查看|拖动|按住)|双击.{0,3}(?:播放|全屏)|播放(?:视频)?$|视频(?:加载中|封面)|click to play|play video|video player|loading)/i;
         const meaningful = (value, base) => {
@@ -726,9 +726,180 @@
     const DECLARED_URL_LIMIT = 4096;
     const PAGE_PATH_DEPTH_LIMIT = 12;
     const PAGE_PATH_VALUE_LIMIT = 64;
+    // 单条 hook 一次调用最多产出的候选数。**不是**整次调用的上限：一个适配器可能声明
+    // 多条 hook（feed 顶层、轮播、clips…），旧的"单条上限即整体上限"会让第一条 hook
+    // 吃满 40 条后整个调用返回，后面的轮播 hook 永远执行不到（真机采集已印证）。
     const PAGE_DATA_STREAM_LIMIT = 40;
+    // 整次 `pageDataHookCandidates` 调用的候选总上限：5 条 hook × 40 条足够覆盖
+    // feed + 轮播 + clips，同时挡住异常声明把候选数组撑爆。**只有**到这条上限才
+    // 结束整次调用；单条 hook 到 `PAGE_DATA_STREAM_LIMIT` 时只跳过该 hook。
+    const PAGE_DATA_HOOK_TOTAL_LIMIT = 200;
     const DECLARED_ATTRIBUTES = ["text", "content", "src", "href", "data-src"];
     const DECODED_ASSET_KEYS = ["xpv_asset_id", "video_id", "asset_id", "media_id"];
+
+    // ——— 页面 API 二次请求通道（`pageData.request`，[14 §5.5] 的扩展）———
+    // 有些站点的媒体地址不在页面数据里，要**再调一次页面自己的只读接口**才拿得到
+    // （例：Next.js 页面数据里只有 vid/appKey，签名直链要调站点 API 换）。通道仍然
+    // 完全声明驱动：接口地址、参数来源、响应路径全部来自 adapter.json；扩展源码
+    // 不含任何站点名判断（07 §2 / A-105）。
+    const PAGE_API_URL_LIMIT = 2048;
+    const PAGE_API_PARAM_LIMIT = 16;
+    const PAGE_API_HEADER_LIMIT = 16;
+    const PAGE_API_HEADER_VALUE_LIMIT = 1000;
+    const PAGE_API_TEMPLATE_VALUE_LIMIT = 300;
+    const PAGE_API_SIZE_LIMIT = 1e12;
+    // 模板里可直接用的内建变量（页面地址本身 / 适配器身份规则解析出的视频 id，
+    // 都不需要从页面数据取）。`videoId` 让"接口地址就是播放器页"的站点不必先有内联数据。
+    const PAGE_API_BUILTIN_VALUES = ["pageUrl", "pageOrigin", "pageHost", "videoId"];
+    // 媒体下载请求头只允许这几个（与 background `getRequestHeaders` 的白名单一致）。
+    const PAGE_API_MEDIA_HEADER_NAMES = ["referer", "origin", "user-agent", "authorization", "cookie"];
+    // 浏览器受限 / 传输层自带头，声明了也不转发。
+    const PAGE_API_FORBIDDEN_HEADERS = ["host", "content-length", "connection", "transfer-encoding", "upgrade"];
+    const PAGE_API_PLACEHOLDER = /\{([A-Za-z_$][A-Za-z0-9_$]*)\}/g;
+    // HTML 模式（`pageData.request.html`）：响应是整页 HTML，内联 JSON 靠
+    // `request.scriptMarkers` 抽取。条数/单条长度上限与桌面端声明校验（A-119）一致，
+    // 单次抽样长度给足 2M 字符（播放器页 HTML 通常几百 KB）。
+    const PAGE_API_MARKER_COUNT_LIMIT = 8;
+    const PAGE_API_MARKER_LIMIT = 120;
+    const PAGE_API_HTML_SAMPLE_LIMIT = 2000000;
+
+    // ——— 页面 hook 通道（`pageData.hooks`，[14 §5.5] 的扩展）———
+    // 有些站点的媒体直链只出现在页面自己发出的签名接口响应里（扩展无法复现签名，
+    // 纯 HTTP 请求被 403）。`js/page-hook.js` 在 MAIN world 拦截页面 XHR/fetch 的
+    // JSON 响应并 postMessage 给内容脚本；拦截哪些地址、怎么从响应里取值全部来自
+    // adapter.json 的 hooks 声明（07 §2 / A-105）。
+    const PAGE_DATA_HOOK_LIMIT = 8;
+    const PAGE_DATA_HOOK_PATTERN_LIMIT = 300;
+    const PAGE_DATA_HOOK_URL_LIMIT = 4096;
+    // 页面 hook 的标题模板（`hooks[].titleTemplate`，[14 §5.5] 2026-12-05 增补）：
+    // 模板总长 ≤200 字符（与桌面端 validatePageDataHooks 同口径），单个占位值截断
+    // 60 字符（文案可能很长），渲染后标题截断 120 字符；按 `·` 分段、空段丢弃。
+    const PAGE_DATA_HOOK_TITLE_TEMPLATE_LIMIT = 200;
+    const PAGE_DATA_HOOK_TITLE_VALUE_LIMIT = 60;
+    const PAGE_DATA_HOOK_TITLE_LIMIT = 120;
+
+    // ——— `streams[].dashPath`（MPD 字符串里的视频/音频双轨）———
+    // 部分站点不在页面数据里给直链，只给一段 DASH MPD **字符串**（每个 Representation
+    // 一个完整 fMP4 的 BaseURL）。这里只做字符串扫描，不引入 XML 依赖；标签/属性
+    // 写法容错（属性乱序、单双引号、自闭合、`&amp;` 实体）。
+    const DASH_MANIFEST_LIMIT = 262144;
+    const DASH_TAG_SOURCE = "<\\s*(\\/?)\\s*([A-Za-z][A-Za-z0-9._:-]*)((?:\"[^\"]*\"|'[^']*'|[^>\"'])*?)(\\/?)\\s*>";
+
+    function declaredPath(value) {
+        const text = String(value === undefined || value === null ? "" : value).trim();
+        return text && parsePagePath(text) ? text : "";
+    }
+
+    /** XML 文本/属性值反转义（`&amp;` → `&`）；只做一遍，避免二次解码。 */
+    function decodeXmlText(value) {
+        const text = String(value === undefined || value === null ? "" : value);
+        if (!text || text.indexOf("&") < 0) return text;
+        return text.replace(/&(#x?[0-9A-Fa-f]+|lt|gt|amp|quot|apos);/g, (all, entity) => {
+            const named = { lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'" };
+            if (Object.prototype.hasOwnProperty.call(named, entity)) return named[entity];
+            const code = entity.charAt(1) === "x" || entity.charAt(1) === "X"
+                ? parseInt(entity.slice(2), 16)
+                : parseInt(entity.slice(1), 10);
+            return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+        });
+    }
+
+    /** 扫描一个标签里的属性（属性名统一小写）；不合法/重复属性按第一个为准。 */
+    function parseXmlAttributes(source) {
+        const result = {};
+        const pattern = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*("([^"]*)"|'([^']*)')/g;
+        const text = String(source || "");
+        let match = pattern.exec(text);
+        while (match) {
+            const name = match[1].toLowerCase();
+            if (!Object.prototype.hasOwnProperty.call(result, name)) {
+                result[name] = decodeXmlText(match[3] !== undefined ? match[3] : match[4]);
+            }
+            match = pattern.exec(text);
+        }
+        return result;
+    }
+
+    /**
+     * 从一段 DASH MPD 字符串里取全部 Representation（只保留带 BaseURL 的）：
+     * `{ role, url, label, height, bandwidth }`。`role` 由 mimeType 或所属
+     * AdaptationSet 的 contentType 判定；BaseURL 按 `pageUrl` 绝对化（实测都是绝对
+     * 地址，但相对地址按页面地址解析）。同一 Representation 里多个 BaseURL 只取第一个。
+     */
+    function pageDataDashRepresentations(manifest, pageUrl) {
+        const xml = typeof manifest === "string" ? manifest : "";
+        if (!xml || xml.length > DASH_MANIFEST_LIMIT || xml.indexOf("<Representation") < 0) return [];
+        const pattern = new RegExp(DASH_TAG_SOURCE, "g");
+        const representations = [];
+        let adaptation = null;
+        let current = null;
+        let capturing = false;
+        let cursor = 0;
+        let match = pattern.exec(xml);
+        while (match) {
+            const between = xml.slice(cursor, match.index);
+            if (capturing && current && !current.baseUrl) {
+                const text = between.trim();
+                if (text) current.baseUrl = decodeXmlText(text);
+                capturing = false;
+            }
+            cursor = match.index + match[0].length;
+            const closing = match[1] === "/";
+            const name = match[2].toLowerCase();
+            let attributeText = match[3] || "";
+            let selfClosing = match[4] === "/";
+            if (!selfClosing && /\/\s*$/.test(attributeText)) {
+                selfClosing = true;
+                attributeText = attributeText.replace(/\/\s*$/, "");
+            }
+            const attributes = closing ? {} : parseXmlAttributes(attributeText);
+            if (name === "adaptationset") {
+                adaptation = closing ? null : attributes;
+                if (closing) current = null;
+            } else if (name === "representation") {
+                if (closing) {
+                    appendDashRepresentation(representations, adaptation, current, pageUrl);
+                    current = null;
+                    capturing = false;
+                } else if (selfClosing) {
+                    appendDashRepresentation(representations, adaptation, { attributes, baseUrl: "" }, pageUrl);
+                } else {
+                    current = { attributes, baseUrl: "" };
+                    capturing = false;
+                }
+            } else if (name === "baseurl") {
+                if (closing) capturing = false;
+                else if (current) capturing = true;
+            }
+            match = pattern.exec(xml);
+        }
+        return representations;
+    }
+
+    function appendDashRepresentation(list, adaptation, representation, pageUrl) {
+        if (!representation) return;
+        const attributes = representation.attributes || {};
+        const inherited = adaptation || {};
+        const mimeType = String(attributes.mimetype || inherited.mimetype || "").trim().toLowerCase();
+        const contentType = String(inherited.contenttype || "").trim().toLowerCase();
+        let role = "";
+        if (mimeType.indexOf("video/") === 0) role = "video";
+        else if (mimeType.indexOf("audio/") === 0) role = "audio";
+        else if (contentType === "video") role = "video";
+        else if (contentType === "audio") role = "audio";
+        if (!role) return;
+        const url = declaredMediaUrl(representation.baseUrl || "", pageUrl);
+        if (!url) return;
+        const height = Number(attributes.height);
+        const bandwidth = Number(attributes.bandwidth);
+        list.push({
+            role,
+            url,
+            label: cleanAdapterText(attributes.fbqualitylabel || "").slice(0, 40),
+            height: Number.isFinite(height) && height > 0 ? Math.round(height) : 0,
+            bandwidth: Number.isFinite(bandwidth) && bandwidth > 0 ? Math.round(bandwidth) : 0
+        });
+    }
 
     /** `metadata.<key>` 声明（`nickname` / `description` / `cover`）。取不到或写法不合法即返回 null（A-122）。 */
     function adapterMetadataField(adapter, key) {
@@ -852,61 +1023,207 @@
         return false;
     }
 
-    /** `pageData` 声明整形 + 合法性过滤；`usable` 为假表示这段声明写了也没用（A-122 降级）。 */
+    /** 声明里的字符串数组：去空白、限长。 */
+    function declaredStrings(value) {
+        return (Array.isArray(value) ? value : [])
+            .map(item => String(item === undefined || item === null ? "" : item).trim())
+            .filter(item => item && item.length <= 200);
+    }
+
+    /** 声明里的路径数组：只保留能编译的合法路径。 */
+    function declaredPaths(value) {
+        return (Array.isArray(value) ? value : [])
+            .map(item => String(item === undefined || item === null ? "" : item).trim())
+            .filter(item => item && parsePagePath(item));
+    }
+
+    /**
+     * 只取标量的路径（`idPath` / `sizePath`）：带 `[]` / `[N]` 的写法取到的是整个
+     * 数组或某个元素，与标量语义对不上，直接判非法（A-119 与桌面端同口径）。
+     */
+    function declaredScalarPath(value) {
+        const text = String(value === undefined || value === null ? "" : value).trim();
+        return text && !text.includes("[") && parsePagePath(text) ? text : "";
+    }
+
+    /** `pageData.streams[]` / `request.streams[]` 的单条声明整形；非法返回 null。 */
+    function normalizePageDataStream(item) {
+        if (!item || typeof item !== "object") return null;
+        const role = String(item.role || "").trim().toLowerCase();
+        if (role !== "video" && role !== "audio") return null;
+        const path = declaredPath(item.path);
+        // `dashPath` 指向 DASH MPD 字符串；`path` 与 `dashPath` 至少声明一个。
+        const dashPath = declaredPath(item.dashPath);
+        if (!path && !dashPath) return null;
+        const urlPaths = path ? declaredPaths(item.urlPaths) : [];
+        if (path && !urlPaths.length) return null;
+        const qualityMap = {};
+        const declaredQuality = item.qualityMap && typeof item.qualityMap === "object" ? item.qualityMap : {};
+        for (const [key, value] of Object.entries(declaredQuality)) {
+            const label = cleanAdapterText(value);
+            if (key && label) qualityMap[String(key)] = label.slice(0, 60);
+        }
+        const ext = String(item.ext || "").trim().toLowerCase();
+        return {
+            role,
+            path,
+            dashPath,
+            urlPaths,
+            idPath: declaredScalarPath(item.idPath),
+            // 文件大小（字节）：仅用于候选展示与"大小未知"兜底，取值失败静默降级。
+            sizePath: declaredScalarPath(item.sizePath),
+            qualityMap,
+            ext: /^[a-z0-9]{1,8}$/.test(ext) ? ext : ""
+        };
+    }
+
+    /** `request.headers` / `request.mediaHeaders` 的头声明整形（名字小写、值限长、禁换行）。 */
+    function normalizePageApiHeaders(value, allowedNames) {
+        const result = {};
+        if (!value || typeof value !== "object") return result;
+        for (const [rawName, rawValue] of Object.entries(value)) {
+            if (Object.keys(result).length >= PAGE_API_HEADER_LIMIT) break;
+            const name = String(rawName || "").trim().toLowerCase();
+            if (!/^[a-z][a-z0-9-]{0,63}$/.test(name)) continue;
+            if (PAGE_API_FORBIDDEN_HEADERS.includes(name)) continue;
+            if (allowedNames && !allowedNames.includes(name)) continue;
+            const text = String(rawValue === undefined || rawValue === null ? "" : rawValue).trim();
+            if (!text || text.length > PAGE_API_HEADER_VALUE_LIMIT || /[\r\n]/.test(text)) continue;
+            result[name] = text;
+        }
+        return result;
+    }
+
+    /** 模板里的占位符名字（`{vid}` → `vid`）。 */
+    function pageApiPlaceholders(template) {
+        const names = [];
+        const pattern = new RegExp(PAGE_API_PLACEHOLDER.source, "g");
+        const text = String(template === undefined || template === null ? "" : template);
+        let match = pattern.exec(text);
+        while (match) {
+            names.push(match[1]);
+            match = pattern.exec(text);
+        }
+        return names;
+    }
+
+    /**
+     * 渲染声明模板（`{name}` 占位）。
+     *
+     * 取值只来自内建页面变量（`pageUrl` / `pageOrigin` / `pageHost`）与声明 `params`
+     * 从页面数据取到的标量；**任一占位取不到就整体失败**（返回空串，A-122 静默降级）。
+     * `encode` 为真时对 `params` 的值做 URL 编码（内建变量本身已是合法 URL 片段）。
+     */
+    function renderPageApiTemplate(template, values, encode = false) {
+        const text = String(template === undefined || template === null ? "" : template);
+        if (!text || text.length > PAGE_API_URL_LIMIT) return "";
+        let missing = false;
+        const rendered = text.replace(new RegExp(PAGE_API_PLACEHOLDER.source, "g"), (_all, name) => {
+            const raw = values[name];
+            const value = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+            if (!value || value.length > PAGE_API_TEMPLATE_VALUE_LIMIT || /[\r\n]/.test(value)) {
+                missing = true;
+                return "";
+            }
+            return encode && !PAGE_API_BUILTIN_VALUES.includes(name) ? encodeURIComponent(value) : value;
+        });
+        return missing ? "" : rendered;
+    }
+
+    /**
+     * `pageData.request` 声明整形：接口地址模板、参数来源、请求头、媒体请求头、
+     * 响应侧路径与流目录。整段不合法（缺地址/缺流目录/占位符无来源）返回 null。
+     */
+    function normalizePageDataRequest(value) {
+        if (!value || typeof value !== "object") return null;
+        const url = String(value.url || "").trim();
+        if (!url || url.length > PAGE_API_URL_LIMIT || !/^https?:\/\//i.test(url)) return null;
+        // HTML 模式：响应不是 JSON 文档，而是整页 HTML；声明 `scriptMarkers` 指定从
+        // 哪些内联脚本里抽 JSON。字段名/上限与桌面端声明校验（A-119）保持一致。
+        const html = value.html === true;
+        const scriptMarkers = (Array.isArray(value.scriptMarkers) ? value.scriptMarkers : [])
+            .map(marker => String(marker === undefined || marker === null ? "" : marker).trim())
+            .filter(marker => marker && marker.length <= PAGE_API_MARKER_LIMIT)
+            .slice(0, PAGE_API_MARKER_COUNT_LIMIT);
+        // 凭据口径：只有明确声明 "include" 才带站点会话 Cookie（登录态页面），
+        // 其它任何写法一律回落匿名（默认口径 == 旧行为）。
+        const credentials = value.credentials === "include" ? "include" : "omit";
+        const streams = (Array.isArray(value.streams) ? value.streams : [])
+            .map(normalizePageDataStream)
+            .filter(Boolean);
+        if (!streams.length) return null;
+        const params = {};
+        const declaredParams = value.params && typeof value.params === "object" ? value.params : {};
+        for (const [rawName, rawPath] of Object.entries(declaredParams)) {
+            if (Object.keys(params).length >= PAGE_API_PARAM_LIMIT) break;
+            const name = String(rawName || "").trim();
+            if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) continue;
+            const path = declaredScalarPath(rawPath);
+            if (!path) continue;
+            params[name] = path;
+        }
+        // URL 模板里的每个占位必须有来源（内建变量或 params）；否则这段声明没意义。
+        const resolvable = pageApiPlaceholders(url)
+            .every(name => PAGE_API_BUILTIN_VALUES.includes(name) || Object.prototype.hasOwnProperty.call(params, name));
+        return {
+            url,
+            html,
+            scriptMarkers,
+            credentials,
+            params,
+            headers: normalizePageApiHeaders(value.headers),
+            mediaHeaders: normalizePageApiHeaders(value.mediaHeaders, PAGE_API_MEDIA_HEADER_NAMES),
+            titlePaths: declaredPaths(value.titlePaths),
+            coverPaths: declaredPaths(value.coverPaths),
+            groupKeyPaths: declaredPaths(value.groupKeyPaths),
+            durationPaths: declaredPaths(value.durationPaths),
+            streams,
+            usable: resolvable && streams.length > 0
+        };
+    }
+
+    /**
+     * `pageData` 声明整形 + 合法性过滤；`usable` 为假表示这段声明写了也没用（A-122 降级）。
+     *
+     * 取数入口三选一：`globals`（页面全局量）、`scriptMarkers`（`window.X = {...}` 内联
+     * 赋值）、`jsonScripts`（带 id 的 JSON `<script>`，如 Next.js 的 `__NEXT_DATA__`）。
+     * 流目录二选一：顶层 `streams`（地址就在页面数据里），或 `request`
+     * （再调页面自己的只读接口拿地址）。
+     */
     function pageDataDeclaration(adapter) {
         const pageData = adapter && adapter.pageData;
         if (!pageData || typeof pageData !== "object") return null;
-        const strings = value => (Array.isArray(value) ? value : [])
-            .map(item => String(item === undefined || item === null ? "" : item).trim())
-            .filter(item => item && item.length <= 200);
-        const paths = value => (Array.isArray(value) ? value : [])
-            .map(item => String(item === undefined || item === null ? "" : item).trim())
-            .filter(item => item && parsePagePath(item));
+        const globals = declaredStrings(pageData.globals);
+        const scriptMarkers = declaredStrings(pageData.scriptMarkers);
+        const jsonScripts = declaredStrings(pageData.jsonScripts);
         const streams = (Array.isArray(pageData.streams) ? pageData.streams : [])
-            .map(item => {
-                if (!item || typeof item !== "object") return null;
-                const role = String(item.role || "").trim().toLowerCase();
-                if (role !== "video" && role !== "audio") return null;
-                const path = String(item.path || "").trim();
-                if (!path || !parsePagePath(path)) return null;
-                const urlPaths = (Array.isArray(item.urlPaths) ? item.urlPaths : [])
-                    .map(value => String(value === undefined || value === null ? "" : value).trim())
-                    .filter(value => value && parsePagePath(value));
-                if (!urlPaths.length) return null;
-                const idPath = String(item.idPath || "").trim();
-                const qualityMap = {};
-                const declaredQuality = item.qualityMap && typeof item.qualityMap === "object" ? item.qualityMap : {};
-                for (const [key, value] of Object.entries(declaredQuality)) {
-                    const label = cleanAdapterText(value);
-                    if (key && label) qualityMap[String(key)] = label.slice(0, 60);
-                }
-                const ext = String(item.ext || "").trim().toLowerCase();
-                return {
-                    role,
-                    path,
-                    urlPaths,
-                    // `idPath` 取的是**标量**：带 `[]` / `[N]` 只会取到整个数组或某个
-                    // 元素，与 `qualityMap` 的键对不上。桌面端加载器对同样的写法直接
-                    // 报错（internal/adapter 的 validatePathExpression(..., false)），
-                    // 扩展侧取不到画质就静默降级（A-122）——两端口径必须一致。
-                    idPath: idPath && !idPath.includes("[") && parsePagePath(idPath) ? idPath : "",
-                    qualityMap,
-                    ext: /^[a-z0-9]{1,8}$/.test(ext) ? ext : ""
-                };
-            })
+            .map(normalizePageDataStream)
             .filter(Boolean);
-        const globals = strings(pageData.globals);
-        const scriptMarkers = strings(pageData.scriptMarkers);
+        const request = normalizePageDataRequest(pageData.request);
+        const loaded = globals.length > 0 || scriptMarkers.length > 0 || jsonScripts.length > 0;
         return {
             globals,
             scriptMarkers,
-            titlePaths: paths(pageData.titlePaths),
-            coverPaths: paths(pageData.coverPaths),
-            groupKeyPaths: paths(pageData.groupKeyPaths),
-            drmPaths: paths(pageData.drmPaths),
+            jsonScripts,
+            // `itemsPath`（可选）：页面数据是一个"容器"而非单条媒体时（流式 feed），
+            // 先取出元素数组，其余路径与流都相对每个元素解析。
+            itemsPath: declaredPath(pageData.itemsPath),
+            titlePaths: declaredPaths(pageData.titlePaths),
+            coverPaths: declaredPaths(pageData.coverPaths),
+            groupKeyPaths: declaredPaths(pageData.groupKeyPaths),
+            durationPaths: declaredPaths(pageData.durationPaths),
+            drmPaths: declaredPaths(pageData.drmPaths),
             streams,
-            usable: (globals.length > 0 || scriptMarkers.length > 0) && streams.length > 0
+            request,
+            usable: loaded && (streams.length > 0 || Boolean(request && request.usable))
         };
+    }
+
+    /** 声明对象是否已整形（`pageDataDeclaration` 的返回值）；否则按原始适配器重新整形。 */
+    function resolvePageDataDeclaration(declaration) {
+        return declaration && Array.isArray(declaration.streams) && !declaration.pageData
+            ? declaration
+            : pageDataDeclaration(declaration);
     }
 
     /** 页面 JSON 里的地址：只接受 http(s)，按页面地址绝对化（A-120 说明：仍走桌面端校验）。 */
@@ -931,56 +1248,565 @@
         }
     }
 
+    /** 声明路径取**原始字符串**（MPD 字符串可能有 5KB+，不走 `cleanAdapterText` 的空白折叠）。 */
+    function rawPagePathFirst(root, expression, limit) {
+        for (const value of resolvePagePath(root, expression)) {
+            if (typeof value === "string" && value.trim()) return value.trim().slice(0, limit);
+            if (typeof value === "number" && Number.isFinite(value)) return String(value);
+        }
+        return "";
+    }
+
+    /**
+     * `itemsPath`：把页面数据拆成元素数组（流式 feed 里每条 media 一个元素）。
+     * 没声明 `itemsPath` 时返回根对象本身——与旧行为逐字一致。
+     */
+    function pageDataItems(source, itemsPath) {
+        if (!itemsPath) return [source];
+        const items = [];
+        for (const value of resolvePagePath(source, itemsPath)) {
+            if (value && typeof value === "object" && !Array.isArray(value)) items.push(value);
+            if (items.length >= PAGE_PATH_VALUE_LIMIT) break;
+        }
+        return items;
+    }
+
+    /**
+     * `resolvePagePath` 的带父对象版本：每个命中值同时记录它所在的容器。
+     * 末尾 `[]` 遍历数组时，父对象是**数组所属的对象**——轮播内层元素的
+     * code / caption / 作者字段通常挂在父 media 上，候选取值要回退到它。
+     * 仅 `pageDataItemsWithOwner` 使用；`resolvePagePath` 保持原有纯值行为。
+     */
+    function resolvePagePathEntries(root, expression) {
+        const segments = Array.isArray(expression) ? expression : parsePagePath(expression);
+        if (!segments || !segments.length) return [];
+        let current = [{ value: root, parent: null }];
+        for (const segment of segments) {
+            const next = [];
+            for (const entry of current) {
+                const value = entry.value;
+                if (value === undefined || value === null) continue;
+                if (segment.mode === "wildcard") {
+                    if (Array.isArray(value)) {
+                        for (const child of value) next.push({ value: child, parent: value });
+                    } else if (typeof value === "object") {
+                        for (const child of Object.values(value)) next.push({ value: child, parent: value });
+                    }
+                    continue;
+                }
+                if (typeof value !== "object") continue;
+                const child = value[segment.key];
+                if (child === undefined || child === null) continue;
+                if (segment.mode === "each") {
+                    if (Array.isArray(child)) {
+                        for (const element of child) next.push({ value: element, parent: value });
+                    } else if (typeof child === "object") {
+                        for (const element of Object.values(child)) next.push({ value: element, parent: value });
+                    } else {
+                        next.push({ value: child, parent: value });
+                    }
+                    continue;
+                }
+                if (segment.mode === "index") {
+                    if (Array.isArray(child) && child[segment.index] !== undefined) {
+                        next.push({ value: child[segment.index], parent: value });
+                    }
+                    continue;
+                }
+                next.push({ value: child, parent: value });
+            }
+            current = next.slice(0, PAGE_PATH_VALUE_LIMIT);
+            if (!current.length) return [];
+        }
+        return current.slice(0, PAGE_PATH_VALUE_LIMIT);
+    }
+
+    /**
+     * `pageDataItems` 的带父对象版本（页面 hook 专用；其他调用方仍拿到纯 item 数组）：
+     * 返回 `{ item, owner }`。`itemsPath` 以 `[]` 结尾时 owner 是数组所属的父对象，
+     * 否则为 null（行为与 `pageDataItems` 的元素集合一致，绝不破坏原有调用方）。
+     */
+    function pageDataItemsWithOwner(source, itemsPath) {
+        if (!itemsPath) return [{ item: source, owner: null }];
+        const segments = parsePagePath(itemsPath);
+        const last = segments && segments[segments.length - 1];
+        // 只有末尾是 `[]`（遍历子元素，典型是 carousel_media[]）才继承父对象。
+        const owned = Boolean(last && last.mode === "each");
+        const entries = [];
+        for (const entry of resolvePagePathEntries(source, itemsPath)) {
+            const item = entry.value;
+            if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+            const parent = entry.parent;
+            const owner = owned && parent && typeof parent === "object" && !Array.isArray(parent) ? parent : null;
+            entries.push({ item, owner });
+            if (entries.length >= PAGE_PATH_VALUE_LIMIT) break;
+        }
+        return entries;
+    }
+
+    /** 元素上取不到时回退到父对象（轮播内层元素的组键/标题/封面/时长在父 media 上）。 */
+    function pagePathFirstInherited(item, owner, expression, limit) {
+        const own = pagePathFirst(item, expression, limit);
+        if (own || !owner) return own;
+        return pagePathFirst(owner, expression, limit);
+    }
+
+    /**
+     * `titleTemplate` 的一段：把 `{path}` 占位替换成元素上的值（取不到回退父对象），
+     * 再折叠空白、去掉段首尾残留的分隔符。渲染为空返回 ""（调用方丢弃该段）。
+     * 占位取不到值时会留下孤立的 `@`（模板写 `@{user.username}`），这种段同样丢弃，
+     * 避免渲染出 `@ · 文案` 这种没有作者来源的怪标题。
+     */
+    function pageDataHookTitlePart(part, item, owner) {
+        const rendered = String(part === undefined || part === null ? "" : part)
+            .replace(/\{([^{}]+)\}/g, (_all, expression) => {
+                return pagePathFirst(item, [expression], PAGE_DATA_HOOK_TITLE_VALUE_LIMIT)
+                    || pagePathFirst(owner, [expression], PAGE_DATA_HOOK_TITLE_VALUE_LIMIT)
+                    || "";
+            });
+        const cleaned = cleanAdapterText(rendered)
+            .replace(/^[\s·|,:\-]+/u, "")
+            .replace(/[\s·|,:\-]+$/u, "")
+            .trim();
+        return /^@[\s·|,:\-]*$/u.test(cleaned) ? "" : cleaned;
+    }
+
+    /**
+     * 一条 hook 的候选标题。声明了 `titleTemplate` 时按 `{path}` 逐个渲染：
+     * 值先从元素取、取不到再回退父对象（轮播内层没有 code / caption / user，
+     * 身份与文案都在父 media 上）。模板按 `·` 分段，渲染为空的段丢弃，再用
+     * ` · ` 连接；结果为空才回退 `titlePaths`（没声明模板的适配器行为不变）。
+     */
+    function pageDataHookTitle(hook, item, owner, context = {}) {
+        const fallback = pagePathFirstInherited(item, owner, hook && hook.titlePaths)
+            || cleanAdapterText(context && context.title).slice(0, METADATA_VALUE_LIMIT);
+        const template = String((hook && hook.titleTemplate) || "");
+        if (!template) return fallback;
+        const parts = [];
+        for (const part of template.split("·")) {
+            const rendered = pageDataHookTitlePart(part, item, owner);
+            if (rendered) parts.push(rendered);
+        }
+        const title = parts.join(" · ").slice(0, PAGE_DATA_HOOK_TITLE_LIMIT);
+        return title || fallback;
+    }
+
+    /** 元素自身是否声明了可解析的媒体（DASH 清单字符串，或 `path` 能解析出对象）。 */
+    function pageDataElementHasStreams(element, streams) {
+        if (!element || typeof element !== "object") return false;
+        for (const stream of streams) {
+            if (stream.dashPath) {
+                for (const value of resolvePagePath(element, stream.dashPath)) {
+                    if (typeof value === "string" && value.trim()) return true;
+                }
+            }
+            if (stream.path) {
+                for (const value of resolvePagePath(element, stream.path)) {
+                    if (value && typeof value === "object") return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 轮播序号：`itemsPath` 以 `[]` 结尾时元素挂在父对象（父 media）的同一个数组下，
+     * 返回该视频在**视频元素**中的 1-based 序号与视频总数（图片等无媒体元素不计数）。
+     * 非轮播（没有父对象 / 末尾不是 `[]` / 数组里没有多个媒体）一律 1 / 1。
+     */
+    function pageDataHookMediaPosition(hook, item, owner) {
+        const plain = { mediaIndex: 1, mediaCount: 1 };
+        if (!owner || !hook.itemsPath) return plain;
+        const segments = parsePagePath(hook.itemsPath);
+        const last = segments && segments[segments.length - 1];
+        if (!last || last.mode !== "each" || !last.key) return plain;
+        const siblings = owner[last.key];
+        if (!Array.isArray(siblings) || !siblings.length) return plain;
+        const videos = siblings.filter(sibling => pageDataElementHasStreams(sibling, hook.streams));
+        if (videos.length <= 1) return plain;
+        const position = videos.indexOf(item);
+        return {
+            mediaIndex: position >= 0 ? position + 1 : 1,
+            mediaCount: videos.length
+        };
+    }
+
+    /**
+     * 单条流在一个元素上的候选种子：`dashPath` 解析出的 Representation 优先，
+     * 解析失败/零候选时回退 `path`（旧路径）。种子带稳定 `identity`，供
+     * `streamId = groupKey:role:identity` 在签名地址变化时保持幂等。
+     */
+    function pageDataStreamSeeds(stream, element, pageUrl, manifestBaseUrl) {
+        const seeds = [];
+        if (stream.dashPath) {
+            const manifest = rawPagePathFirst(element, stream.dashPath, DASH_MANIFEST_LIMIT);
+            if (manifest) {
+                for (const representation of pageDataDashRepresentations(manifest, manifestBaseUrl || pageUrl)) {
+                    if (representation.role !== stream.role) continue;
+                    // label 只用 FBQualityLabel / 高度；音频这两个都没有 → 由调用方兜底成"音频"。
+                    const rawLabel = representation.label
+                        || (representation.height ? `${representation.height}p` : "");
+                    seeds.push({
+                        url: representation.url,
+                        label: (rawLabel && stream.qualityMap[rawLabel]) || rawLabel,
+                        // 稳定身份：label 优先，其次带宽，最后序号；与签名地址无关。
+                        identity: rawLabel || (representation.bandwidth ? String(representation.bandwidth) : String(seeds.length + 1)),
+                        size: 0
+                    });
+                }
+            }
+        }
+        if (!seeds.length && stream.path) {
+            for (const [position, child] of resolvePagePath(element, stream.path).entries()) {
+                if (!child || typeof child !== "object") continue;
+                // `idPath` 是**相对每个流元素**的路径（`id` / `quality` 之类），
+                // 取不到时再退回元素本身（少数站点把画质放在外层）。
+                const id = stream.idPath
+                    ? (pagePathFirst(child, stream.idPath, 60) || pagePathFirst(element, stream.idPath, 60))
+                    : "";
+                let url = "";
+                for (const urlPath of stream.urlPaths) {
+                    url = declaredMediaUrl(pagePathFirst(child, urlPath, DECLARED_URL_LIMIT), pageUrl);
+                    if (url) break;
+                }
+                if (!url) continue;
+                seeds.push({
+                    url,
+                    label: (id && stream.qualityMap[id]) || "",
+                    identity: id || String(position + 1),
+                    size: declaredSizeOf(child, stream.sizePath)
+                });
+            }
+        }
+        return seeds;
+    }
+
     /**
      * 把 `pageData` 声明 + 页面 JSON 变成候选（与 `addMedia` 同形状的入参）。
      * `role` 必填，因此这些候选**不是**传输分片（[14 §5.5]：`m4s` 不再被当技术资源隐藏）。
+     * 声明了 `itemsPath` 时逐元素产出自己的 `groupKey`；否则整段响应共用一个（旧行为）。
      */
     function pageDataStreamCandidates(declaration, pageData, context = {}) {
-        const resolved = declaration && Array.isArray(declaration.streams) && !declaration.pageData
-            ? declaration
-            : pageDataDeclaration(declaration);
+        const resolved = resolvePageDataDeclaration(declaration);
         if (!resolved || !resolved.usable) return [];
         const source = pageData && typeof pageData === "object" ? pageData : null;
         if (!source) return [];
         const pageUrl = String(context.pageUrl || "");
-        const groupKey = pagePathFirst(source, resolved.groupKeyPaths, 120)
-            || String(context.groupKey || "")
-            || String(context.videoId || "");
-        const title = pagePathFirst(source, resolved.titlePaths);
-        const cover = declaredMediaUrl(pagePathFirst(source, resolved.coverPaths, DECLARED_URL_LIMIT), pageUrl);
-        const drm = pagePathFlag(source, resolved.drmPaths) || context.drm === true;
         const candidates = [];
         const seen = new Set();
-        for (const stream of resolved.streams) {
-            for (const [position, element] of resolvePagePath(source, stream.path).entries()) {
-                if (!element || typeof element !== "object") continue;
-                // `idPath` 是**相对每个流元素**的路径（`id` / `quality` 之类），
-                // 取不到时再退回页面根（少数站点把画质放在外层）。
-                const id = stream.idPath
-                    ? (pagePathFirst(element, stream.idPath, 60) || pagePathFirst(source, stream.idPath, 60))
-                    : "";
-                const label = (id && stream.qualityMap[id]) || "";
-                let url = "";
-                for (const urlPath of stream.urlPaths) {
-                    url = declaredMediaUrl(pagePathFirst(element, urlPath, DECLARED_URL_LIMIT), pageUrl);
-                    if (url) break;
+        for (const item of pageDataItems(source, resolved.itemsPath)) {
+            const groupKey = pagePathFirst(item, resolved.groupKeyPaths, 120)
+                || String(context.groupKey || "")
+                || String(context.videoId || "");
+            const title = pagePathFirst(item, resolved.titlePaths);
+            const cover = declaredMediaUrl(pagePathFirst(item, resolved.coverPaths, DECLARED_URL_LIMIT), pageUrl);
+            const drm = pagePathFlag(item, resolved.drmPaths) || context.drm === true;
+            const declaredDuration = Number(pagePathFirst(item, resolved.durationPaths, 60));
+            const duration = Number.isFinite(declaredDuration) && declaredDuration > 0
+                ? Math.round(declaredDuration)
+                : (Number.isFinite(Number(context.duration)) && Number(context.duration) > 0 ? Math.round(Number(context.duration)) : 0);
+            for (const stream of resolved.streams) {
+                for (const seed of pageDataStreamSeeds(stream, item, pageUrl, pageUrl)) {
+                    const streamId = [groupKey, stream.role, seed.identity].filter(Boolean).join(":");
+                    // 旧声明按规范化地址去重；声明了 `itemsPath` 时按 streamId 去重，
+                    // 同一 media 被重复喂入（签名地址变了）也不会产生重复候选。
+                    const dedupeKey = resolved.itemsPath ? streamId : canonicalMediaSource(seed.url);
+                    if (!dedupeKey || seen.has(dedupeKey)) continue;
+                    seen.add(dedupeKey);
+                    candidates.push({
+                        role: stream.role,
+                        url: seed.url,
+                        extraExt: stream.ext || mediaExtensionFromUrl(seed.url),
+                        label: seed.label || (stream.role === "audio" ? "音频" : ""),
+                        streamId,
+                        groupKey,
+                        title,
+                        thumbnailUrl: cover,
+                        drm,
+                        size: seed.size,
+                        duration
+                    });
+                    if (candidates.length >= PAGE_DATA_STREAM_LIMIT) return candidates;
                 }
-                if (!url) continue;
-                const canonical = canonicalMediaSource(url);
-                if (!canonical || seen.has(canonical)) continue;
-                seen.add(canonical);
+            }
+        }
+        return candidates;
+    }
+
+    /** 声明 `sizePath` 指向的文件字节数；取不到 / 非法一律 0（大小未知）。 */
+    function declaredSizeOf(element, sizePath) {
+        if (!sizePath || !element || typeof element !== "object") return 0;
+        const value = Number(pagePathFirst(element, sizePath, 60));
+        return Number.isFinite(value) && value > 0 && value <= PAGE_API_SIZE_LIMIT ? Math.round(value) : 0;
+    }
+
+    /**
+     * 页面 API 二次请求：把 `pageData.request` 声明 + 页面数据渲染成**一次只读 GET**。
+     *
+     * 返回 `{ url, headers }`；声明不可用、参数缺失、地址不合法都返回 null（A-122）。
+     * 实际发请求的是 background（扩展上下文，有 host_permissions，不受页面 CORS 限制），
+     * 内容脚本只负责转交这次请求描述。
+     */
+    function pageDataApiRequest(declaration, pageData, context = {}) {
+        const resolved = resolvePageDataDeclaration(declaration);
+        const request = resolved && resolved.request;
+        if (!request || !request.usable) return null;
+        const pageUrl = String(context.pageUrl || "");
+        let page = null;
+        try { page = new URL(pageUrl); } catch (_error) { return null; }
+        if (!["http:", "https:"].includes(page.protocol)) return null;
+        const videoId = String(context.videoId === undefined || context.videoId === null ? "" : context.videoId).trim();
+        // URL 模板里引用了内建 `{videoId}`，但页面地址/身份规则没解析出 id：
+        // 这条请求无论怎么渲染都不成立，直接静默放弃（A-122），不发给背景侧。
+        if (pageApiPlaceholders(request.url).includes("videoId") && !videoId) return null;
+        const source = pageData && typeof pageData === "object" ? pageData : null;
+        const values = {
+            pageUrl: page.href,
+            pageOrigin: page.origin,
+            pageHost: page.hostname,
+            videoId
+        };
+        for (const [name, expression] of Object.entries(request.params)) {
+            // 参数来自页面数据：取不到就无法构造这次请求，整条通道静默放弃。
+            const value = source ? pagePathFirst(source, expression, PAGE_API_TEMPLATE_VALUE_LIMIT) : "";
+            if (!value) return null;
+            values[name] = value;
+        }
+        const rendered = renderPageApiTemplate(request.url, values, true);
+        if (!rendered) return null;
+        let target = null;
+        try { target = new URL(rendered); } catch (_error) { return null; }
+        if (!["http:", "https:"].includes(target.protocol) || target.href.length > PAGE_API_URL_LIMIT) return null;
+        const headers = {};
+        for (const [name, template] of Object.entries(request.headers)) {
+            const value = renderPageApiTemplate(template, values, false);
+            if (value) headers[name] = value.slice(0, PAGE_API_HEADER_VALUE_LIMIT);
+        }
+        const result = { url: target.href, headers };
+        // 只有声明写了才带回这两个字段：默认返回形状保持 `{url, headers}` 不变
+        // （调用方按缺省值当作"JSON 响应 / 匿名请求"处理）。
+        if (request.html === true) result.html = true;
+        if (request.credentials === "include") result.credentials = "include";
+        return result;
+    }
+
+    /** 媒体下载请求头（`request.mediaHeaders`）：只允许内建页面变量，取不到的头丢弃。 */
+    function pageDataApiMediaHeaders(request, pageUrl) {
+        const result = {};
+        const declared = request && typeof request === "object" && request.mediaHeaders && typeof request.mediaHeaders === "object"
+            ? request.mediaHeaders
+            : {};
+        let page = null;
+        try { page = new URL(String(pageUrl || "")); } catch (_error) { return result; }
+        if (!["http:", "https:"].includes(page.protocol)) return result;
+        const values = { pageUrl: page.href, pageOrigin: page.origin, pageHost: page.hostname };
+        for (const [name, template] of Object.entries(declared)) {
+            const value = renderPageApiTemplate(template, values, false);
+            if (value) result[name] = value.slice(0, PAGE_API_HEADER_VALUE_LIMIT);
+        }
+        return result;
+    }
+
+    /**
+     * 把页面 API 响应变成候选（与 `pageDataStreamCandidates` 同形状，额外带
+     * `size` / `duration` / `mediaHeaders` / `qualitySource` / `dedupeKey`）。
+     *
+     * **去重按画质标识（`role + 流 id`），不按签名地址**：签名直链每次调用都可能变，
+     * 按 URL 去重会把同一档位反复入列。`streamId` 也只用声明里的稳定字段拼装，
+     * 保证每次刷新页面都得到同一个 ID（UI 靠它合并轮换流）。
+     */
+    function pageDataApiCandidates(declaration, apiData, context = {}) {
+        const resolved = resolvePageDataDeclaration(declaration);
+        const request = resolved && resolved.request;
+        if (!request || !request.usable) return [];
+        const source = apiData && typeof apiData === "object" ? apiData : null;
+        if (!source) return [];
+        const pageUrl = String(context.pageUrl || "");
+        const groupKey = pagePathFirst(source, request.groupKeyPaths, 120)
+            || String(context.groupKey || "")
+            || String(context.videoId || "");
+        const title = pagePathFirst(source, request.titlePaths)
+            || cleanAdapterText(context.title).slice(0, METADATA_VALUE_LIMIT);
+        const cover = declaredMediaUrl(pagePathFirst(source, request.coverPaths, DECLARED_URL_LIMIT), pageUrl)
+            || safeThumbnailUrl(context.cover);
+        const declaredDuration = Number(pagePathFirst(source, request.durationPaths, 60));
+        const duration = Number.isFinite(declaredDuration) && declaredDuration > 0
+            ? Math.round(declaredDuration)
+            : (Number.isFinite(Number(context.duration)) && Number(context.duration) > 0 ? Math.round(Number(context.duration)) : 0);
+        const drm = context.drm === true;
+        const requestHeaders = pageDataApiMediaHeaders(request, pageUrl);
+        const candidates = [];
+        const seen = new Set();
+        for (const stream of request.streams) {
+            for (const seed of pageDataStreamSeeds(stream, source, pageUrl, pageUrl)) {
+                const identity = seed.identity;
+                // 匿名只能拿到部分档位（其余档位的 url 为空）：没有地址的档位直接跳过。
+                const dedupeKey = `${stream.role}:${identity}`;
+                if (seen.has(dedupeKey)) continue;
+                seen.add(dedupeKey);
+                const streamId = [groupKey, stream.role, identity].filter(Boolean).join(":");
                 candidates.push({
                     role: stream.role,
-                    url,
-                    extraExt: stream.ext || mediaExtensionFromUrl(url),
-                    label: label || (stream.role === "audio" ? "音频" : ""),
-                    streamId: [groupKey, stream.role, id || String(position + 1)].filter(Boolean).join(":"),
+                    url: seed.url,
+                    extraExt: stream.ext || mediaExtensionFromUrl(seed.url),
+                    label: seed.label || (stream.role === "audio" ? "音频" : ""),
+                    streamId,
                     groupKey,
                     title,
                     thumbnailUrl: cover,
-                    drm
+                    drm,
+                    size: seed.size,
+                    duration,
+                    requestHeaders: { ...requestHeaders },
+                    qualitySource: "page_api",
+                    dedupeKey: `page_api:${streamId}`
                 });
                 if (candidates.length >= PAGE_DATA_STREAM_LIMIT) return candidates;
+            }
+        }
+        return candidates;
+    }
+
+    /**
+     * 一条 `pageData.hooks` 声明整形：响应地址匹配串 + 响应 JSON 的取值路径 +
+     * 流目录。缺匹配串或流目录时整条丢弃（写了也不起作用，按 A-122 降级）。
+     */
+    function normalizePageDataHook(value) {
+        if (!value || typeof value !== "object") return null;
+        const urlPattern = cleanAdapterText(value.urlPattern).slice(0, PAGE_DATA_HOOK_PATTERN_LIMIT);
+        if (!urlPattern) return null;
+        const streams = (Array.isArray(value.streams) ? value.streams : [])
+            .map(normalizePageDataStream)
+            .filter(Boolean);
+        if (!streams.length) return null;
+        const declaredDivisor = Number(value.durationDivisor);
+        // `titleTemplate`（可选）：`{path}` 占位模板，只接受非空字符串，≤200 字符。
+        const declaredTitleTemplate = typeof value.titleTemplate === "string"
+            ? value.titleTemplate.trim().slice(0, PAGE_DATA_HOOK_TITLE_TEMPLATE_LIMIT)
+            : "";
+        return {
+            urlPattern,
+            // `itemsPath`（可选）：响应是一个 feed 容器时，逐元素产出候选。
+            itemsPath: declaredPath(value.itemsPath),
+            titleTemplate: declaredTitleTemplate,
+            titlePaths: declaredPaths(value.titlePaths),
+            coverPaths: declaredPaths(value.coverPaths),
+            groupKeyPaths: declaredPaths(value.groupKeyPaths),
+            durationPaths: declaredPaths(value.durationPaths),
+            // 时长单位换算：声明值是毫秒就写 1000（秒 = 声明值 / divisor）；缺省 1。
+            durationDivisor: Number.isFinite(declaredDivisor) && declaredDivisor > 0 ? declaredDivisor : 1,
+            streams,
+            usable: true
+        };
+    }
+
+    /** `pageData.hooks` 整形（最多 `PAGE_DATA_HOOK_LIMIT` 条，坏声明逐条丢弃）。 */
+    function pageDataHooks(pageData) {
+        const declared = pageData && typeof pageData === "object" && Array.isArray(pageData.hooks)
+            ? pageData.hooks
+            : [];
+        return declared.slice(0, PAGE_DATA_HOOK_LIMIT).map(normalizePageDataHook).filter(Boolean);
+    }
+
+    /**
+     * 页面 hook 配置：告诉 MAIN world 的 `js/page-hook.js` 拦截哪些响应地址。
+     * 没有声明 hooks 的适配器返回 null——此时不注册任何拦截，普通页面零开销。
+     */
+    function pageDataHookConfig(adapter) {
+        const hooks = pageDataHooks(adapter && adapter.pageData);
+        if (!hooks.length) return null;
+        const patterns = [];
+        for (const hook of hooks) {
+            if (!patterns.includes(hook.urlPattern)) patterns.push(hook.urlPattern);
+        }
+        return { patterns };
+    }
+
+    /**
+     * 把页面自己请求的 JSON 响应变成候选（与 `pageDataApiCandidates` 同形状，
+     * 额外带 `requestHeaders.referer` 与 `qualitySource: "page_hook"`）。
+     *
+     * 响应地址必须命中 `urlPattern`：页面可能有同站其他接口，误解析会把错资源
+     * 入列。去重按 `urlPattern + role + 流 id`——同一接口可能被页面重复请求，
+     * 且同一档位每次返回的签名直链都不同，按 URL 去重会把同一档位反复入列。
+     *
+     * 限流分两层：单条 hook 最多 `PAGE_DATA_STREAM_LIMIT` 条（到量只跳过该 hook），
+     * 整次调用最多 `PAGE_DATA_HOOK_TOTAL_LIMIT` 条（到量才整体结束）。这样 feed 顶层
+     * 吃满 40 条后，同一响应里的轮播 / clips hook 仍能执行。
+     *
+     * `itemsPath` 以 `[]` 结尾时元素是父 media 的子元素（轮播）：元素上没有的
+     * groupKey / 标题 / 封面 / 时长回退到父对象取，并带 `mediaIndex` / `mediaCount`
+     * 标明该视频在父 media 的视频元素中的序号与总数（非轮播一律 1 / 1）。
+     */
+    function pageDataHookCandidates(adapter, payload, context = {}) {
+        const hooks = pageDataHooks(adapter && adapter.pageData);
+        if (!hooks.length) return [];
+        const source = payload && typeof payload === "object" ? payload : null;
+        if (!source) return [];
+        const pageUrl = String(context.pageUrl || "");
+        const responseUrl = String(context.url || "").slice(0, PAGE_DATA_HOOK_URL_LIMIT);
+        if (!responseUrl) return [];
+        const candidates = [];
+        const seen = new Set();
+        for (const hook of hooks) {
+            if (responseUrl.indexOf(hook.urlPattern) < 0) continue;
+            // 单条 hook 的额度独立计算：到 40 条只结束这条 hook，继续下一条。
+            let hookCount = 0;
+            hookItems: for (const entry of pageDataItemsWithOwner(source, hook.itemsPath)) {
+                const item = entry.item;
+                // 轮播内层元素（carousel_media[]）通常没有 code / caption / 封面 / 时长，
+                // 这些挂在父 media 上：元素取不到时回退父对象（末尾不是 [] 时 owner 为 null）。
+                const owner = entry.owner;
+                const groupKey = pagePathFirstInherited(item, owner, hook.groupKeyPaths, 120)
+                    || String(context.groupKey || "")
+                    || String(context.videoId || "");
+                const title = pageDataHookTitle(hook, item, owner, context);
+                const cover = declaredMediaUrl(pagePathFirstInherited(item, owner, hook.coverPaths, DECLARED_URL_LIMIT), pageUrl)
+                    || safeThumbnailUrl(context.cover);
+                const declaredDuration = Number(pagePathFirstInherited(item, owner, hook.durationPaths, 60));
+                const duration = Number.isFinite(declaredDuration) && declaredDuration > 0
+                    ? Math.round(declaredDuration / hook.durationDivisor)
+                    : (Number.isFinite(Number(context.duration)) && Number(context.duration) > 0 ? Math.round(Number(context.duration)) : 0);
+                const mediaPosition = pageDataHookMediaPosition(hook, item, owner);
+                // 轮播内层多个视频可能共享父 media 的组键（轮播 hook 的 groupKeyPaths 只声明
+                // `code`，内层 code 为 null 时回退父 media 的 code）：把 1-based 视频序号并入
+                // streamId，否则同一父 media 下两个视频的同档位流会按同一键互相去重。
+                const mediaToken = mediaPosition.mediaCount > 1 ? String(mediaPosition.mediaIndex) : "";
+                for (const stream of hook.streams) {
+                    for (const seed of pageDataStreamSeeds(stream, item, pageUrl, responseUrl)) {
+                        // 去重按 `urlPattern + streamId`（streamId 含元素级 groupKey）：
+                        // 同一接口被页面重复请求、或签名地址变了，都不会重复入列。
+                        const streamId = [groupKey, mediaToken, stream.role, seed.identity].filter(Boolean).join(":");
+                        const dedupeKey = `${hook.urlPattern}:${streamId}`;
+                        if (seen.has(dedupeKey)) continue;
+                        seen.add(dedupeKey);
+                        candidates.push({
+                            role: stream.role,
+                            url: seed.url,
+                            extraExt: stream.ext || mediaExtensionFromUrl(seed.url),
+                            label: seed.label || (stream.role === "audio" ? "音频" : ""),
+                            streamId,
+                            groupKey,
+                            title,
+                            thumbnailUrl: cover,
+                            drm: context.drm === true,
+                            size: seed.size,
+                            duration,
+                            // 同一父 media 下多个视频的区分：1-based 视频序号 / 视频总数。
+                            mediaIndex: mediaPosition.mediaIndex,
+                            mediaCount: mediaPosition.mediaCount,
+                            // 页面 hook 的直链是页面播放器用的地址：下载要带页面 Referer，
+                            // 否则 CDN 会按防盗链拒绝（与 page_api 的媒体头同思路）。
+                            requestHeaders: pageUrl ? { referer: pageUrl } : {},
+                            qualitySource: "page_hook",
+                            dedupeKey: `page_hook:${streamId}`
+                        });
+                        hookCount += 1;
+                        // 只有到整次调用的总上限才结束；单条 hook 到上限只跳过该 hook。
+                        if (candidates.length >= PAGE_DATA_HOOK_TOTAL_LIMIT) return candidates;
+                        if (hookCount >= PAGE_DATA_STREAM_LIMIT) break hookItems;
+                    }
+                }
             }
         }
         return candidates;
@@ -1047,6 +1873,110 @@
         return loose && loose.length ? loose[loose.length - 1] : "";
     }
 
+    /**
+     * 从远程 HTML 里按脚本标记抽内联 JSON（`pageData.request.html` 的响应侧解析）。
+     *
+     * 播放器页常把配置写成 `<script>window.playerConfig = {...}</script>`；页面本身是
+     * SPA、没有可读的页面内联数据，但整页 HTML 里带着那份 JSON。这里只做纯文本解析：
+     * 先按 `<script>` 文本块找标记（有 DOMParser 时），再在整段 HTML 里兜底找（有的
+     * 页面把 JSON 放在属性/转义文本里）；命中后允许空白与引号/`=`/`:` 过渡，取下一个
+     * `{`/`[`，做**字符串与转义感知**的括号配平，最后 `JSON.parse`。不 eval、不执行
+     * 页面脚本；抽不到返回 null（A-122 静默降级）。
+     *
+     * 返回 `{ [markerKey]: parsed }`；键名规则同 `pageDataMarkerKey`（标记里最后一个
+     * 标识符，如 `window.playerConfig` → `playerConfig`），保证声明里的点路径能寻址。
+     */
+    function pageDataHtmlMarkerJson(html, markers) {
+        const text = String(html === undefined || html === null ? "" : html);
+        if (!text || text.length > PAGE_API_HTML_SAMPLE_LIMIT) return null;
+        const wanted = [];
+        for (const marker of Array.isArray(markers) ? markers : []) {
+            const raw = String(marker === undefined || marker === null ? "" : marker).trim();
+            if (!raw || raw.length > PAGE_API_MARKER_LIMIT || wanted.includes(raw)) continue;
+            wanted.push(raw);
+            if (wanted.length >= PAGE_API_MARKER_COUNT_LIMIT) break;
+        }
+        if (!wanted.length) return null;
+        // 取值文本块：优先按 `<script>` 元素切（有 DOMParser 时更准确），再兜底整段 HTML。
+        const sources = [];
+        let scripts = null;
+        try {
+            if (typeof DOMParser === "function") {
+                const doc = new DOMParser().parseFromString(text, "text/html");
+                scripts = doc ? doc.querySelectorAll("script") : null;
+            }
+        } catch (_error) {
+            scripts = null;
+        }
+        if (scripts) {
+            for (const script of scripts) {
+                const body = script && script.textContent ? String(script.textContent) : "";
+                if (body) sources.push(body);
+            }
+        }
+        sources.push(text);
+        // 标记之后允许空白与可选的引号/等号/冒号/反斜杠过渡（兼照顾 JSON 转义形态），
+        // 然后取下一个 `{` 或 `[`；括号配平要跳过字符串内容（URL 里的括号、转义引号
+        // 都不能算结构括号）。
+        const extractAt = (source, at) => {
+            let cursor = at;
+            while (cursor < source.length && /[\s"'=:,\\]/.test(source[cursor])) cursor += 1;
+            const open = source[cursor];
+            if (open !== "{" && open !== "[") return undefined;
+            const close = open === "{" ? "}" : "]";
+            let depth = 0;
+            let quote = "";
+            let escaped = false;
+            for (let index = cursor; index < source.length; index += 1) {
+                const char = source[index];
+                if (quote) {
+                    if (escaped) escaped = false;
+                    else if (char === "\\") escaped = true;
+                    else if (char === quote) quote = "";
+                    continue;
+                }
+                if (char === '"' || char === "'") { quote = char; continue; }
+                if (char === open) depth += 1;
+                else if (char === close) {
+                    depth -= 1;
+                    if (depth === 0) {
+                        try {
+                            return JSON.parse(source.slice(cursor, index + 1));
+                        } catch (_error) {
+                            return undefined;
+                        }
+                    }
+                }
+            }
+            return undefined;
+        };
+        const extract = (source, marker) => {
+            const span = marker.length;
+            let at = source.indexOf(marker);
+            while (at >= 0) {
+                const parsed = extractAt(source, at + span);
+                if (parsed !== undefined) return parsed;
+                at = source.indexOf(marker, at + span);
+            }
+            return undefined;
+        };
+        const data = {};
+        let found = false;
+        for (const marker of wanted) {
+            const key = pageDataMarkerKey(marker) || marker;
+            if (Object.prototype.hasOwnProperty.call(data, key)) continue;
+            let parsed;
+            for (const source of sources) {
+                parsed = extract(source, marker);
+                if (parsed !== undefined) break;
+            }
+            if (parsed === undefined) continue;
+            data[key] = parsed;
+            found = true;
+        }
+        return found ? data : null;
+    }
+
     /** 媒体请求地址归一化：去掉 `bytestart` / `byteend` 这类传输区间参数，并带回资产身份。 */
     function normalizeMediaRequestUrl(value) {
         const ranged = reconstructByteRangeUrl(value);
@@ -1099,6 +2029,15 @@
         declaredMediaUrl,
         mediaExtensionFromUrl,
         pageDataStreamCandidates,
+        pageDataApiRequest,
+        pageDataHtmlMarkerJson,
+        pageDataApiCandidates,
+        pageDataApiMediaHeaders,
+        pageDataHookConfig,
+        pageDataHookCandidates,
+        pageDataHookTitle,
+        PAGE_DATA_STREAM_LIMIT,
+        PAGE_DATA_HOOK_TOTAL_LIMIT,
         decodeAssetMetadata,
         assetIdentityFromQuery,
         normalizeMediaRequestUrl,

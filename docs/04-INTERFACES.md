@@ -29,18 +29,7 @@
 **Wails 绑定与 HTTP handler 必须调用同一个 Service，不得各写一套业务逻辑。**
 
 ```text
-                ┌─ Wails Binding
-                │
-UI / Extension ─┤
-                │
-                └─ HTTP Handler
-                       │
-                       ▼
-                  App Service        ← 唯一业务入口
-                       │
-          ┌────────────┼────────────┐
-          ▼            ▼            ▼
-       Store        Media        Eagle
+UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务入口）→ Store / Media / Eagle
 ```
 
 | 规则 | 说明 |
@@ -77,49 +66,34 @@ UI / Extension ─┤
 ```
 
 - 白名单值默认来自**编译常量**（见 [01 §2.1](01-ARCHITECTURE.md)）；`settings.extension_origin` 仅作为开发调试的**覆盖值**。**安装器不写入任何 Origin。**
-- **无配对码、无令牌、无恢复流程**（B-105、B-212）。
-- 除 `GET /health` 外全部端点都需要 Origin 校验。
-- **`X-Liudi-Client: 1` 这一条例外是实测倒逼出来的**（2026-10-16）：扩展 manifest 声明了 `host_permissions`，Chrome 因此把它的跨源请求当 **CORS-exempt**——既**不带 `Origin`**，也不要求 CORS 响应头。实测现象：扩展确实在跑、请求路径也对，桌面端日志里却全是 `origin_present=false` 的 403。它不放宽攻击面：自定义头会让请求变成非简单请求，预检一定带 `Origin` 并在白名单处被拦下；`<img>` / `<form>` 这类标签也设不了自定义头。两端常量分别落在 `internal/api/constants.go` 的 `ClientHeaderName`/`ClientHeaderValue` 与 `extension/js/eagle-bridge.js` 的 `EAGLE_BRIDGE_CLIENT_HEADER`，改名必须同步两处。
+- **无配对码、无令牌、无恢复流程**（B-105、B-212）。除 `GET /health` 外全部端点都需要 Origin 校验。
+- **`X-Liudi-Client: 1` 这一条例外是实测倒逼出来的**（2026-10-16）：扩展 manifest 声明了 `host_permissions`，Chrome 因此把它的跨源请求当 **CORS-exempt**——既**不带 `Origin`**，也不要求 CORS 响应头；实测现象是扩展在跑、请求路径也对，桌面端日志里却全是 `origin_present=false` 的 403。它不放宽攻击面：自定义头会让请求变成非简单请求，预检一定带 `Origin` 并在白名单处被拦下；`<img>` / `<form>` 这类标签也设不了自定义头。两端常量分别落在 `internal/api/constants.go` 的 `ClientHeaderName`/`ClientHeaderValue` 与 `extension/js/eagle-bridge.js` 的 `EAGLE_BRIDGE_CLIENT_HEADER`，改名必须同步两处。
 
 ### 2.3 端点
 
-**GET**
-
-| 端点 | 用途 | schema 落点 |
-| --- | --- | --- |
-| `/health` | 健康与能力（含 `eagleAvailable`），免 Origin 校验 | **§2.3.2（阶段 2）** |
-| `/api/plans` | 计划列表 | **§2.3.2（阶段 2）** |
-| `/api/plan` | 单个计划详情 | **§2.3.2（阶段 2）** |
-| `/api/jobs` | 导入任务列表 | 阶段 4 回填 |
-| `/api/sites` | 站点规则列表 | **已实现（§2.6）** |
-| `/api/preview` | 任务预览图 | 阶段 6 回填（受 §7 的 `I7` 约束） |
-| `/api/mode` | 读取浏览器下载模式（§2.5） | **已实现（§2.5）** |
-
-**POST**
-
-| 端点 | 用途 | schema 落点 |
-| --- | --- | --- |
-| `/api/plan` | 创建下载计划 | **§2.3.2（阶段 2）** |
-| `/api/plan/retry` | 重试 | **§2.3.2（阶段 2）** |
-| `/api/plan/stop` | 停止 | **§2.3.2（阶段 2）** |
-| `/api/plan/remove` | 删除记录 | **§2.3.2（阶段 2）** |
-| `/api/plan/open` | 打开文件或所在目录 | **§2.3.2（阶段 2）**；HTTP 侧仍 `501`（绑定方法 `PlanOpenOutput` 可用，见 §3.2） |
-| `/api/plan/import` | 补导 Eagle | 阶段 4 回填 |
-| `/api/sites` | 设置站点规则 | **已实现（§2.6）** |
-| `/api/source` | 上报来源事件 | **§2.3.2（阶段 2）** |
-| `/api/mode` | 设置浏览器下载模式（§2.5） | **已实现（§2.5）** |
-| `/api/debug/capture` | 采集一次调试快照（旁路排错，§2.7） | **已实现（§2.7）** |
-
-**PUT / DELETE**
-
 | 方法 | 端点 | 用途 | schema 落点 |
 | --- | --- | --- | --- |
+| GET | `/health` | 健康与能力（含 `eagleAvailable`），免 Origin 校验 | **§2.3.2（阶段 2）** |
+| GET | `/api/plans` | 计划列表 | **§2.3.2** |
+| GET | `/api/plan` | 单个计划详情 | **§2.3.2** |
+| GET | `/api/jobs` · `/api/preview` | 导入任务列表 · 任务预览图 | 阶段 4 / 阶段 6 回填（后者受 §7 的 `I7` 约束） |
+| GET | `/api/sites` | 站点规则列表 | **已实现（§2.6）** |
+| GET | `/api/mode` | 读取浏览器下载模式（§2.5） | **已实现（§2.5）** |
+| POST | `/api/plan` | 创建下载计划 | **§2.3.2** |
+| POST | `/api/plan/retry` | 重试 | **§2.3.2** |
+| POST | `/api/plan/stop` | 停止 | **§2.3.2** |
+| POST | `/api/plan/remove` | 删除记录 | **§2.3.2** |
+| POST | `/api/plan/open` | 打开文件或所在目录 | **§2.3.2**；HTTP 侧仍 `501`（绑定方法 `PlanOpenOutput` 可用，见 §3.2） |
+| POST | `/api/plan/import` | 补导 Eagle | 阶段 4 回填 |
+| POST | `/api/sites` | 设置站点规则 | **已实现（§2.6）** |
+| POST | `/api/source` | 上报来源事件 | **§2.3.2** |
+| POST | `/api/mode` | 设置浏览器下载模式（§2.5） | **已实现（§2.5）** |
+| POST | `/api/debug/capture` | 采集一次调试快照（旁路排错，§2.7） | **已实现（§2.7）** |
 | PUT / POST / DELETE | `/api/upload` | 中转上传的开始与结束（§2.5） | **已实现（§2.5）** |
 
-> **本表是端点清单的唯一出处**：新增端点必须先改本表，并同步 [07 AD-3](07-EXTENSION.md)——不得只改实现。完整 schema 按上表的「schema 落点」在对应阶段回填，阶段 2 的部分见 §2.3.2。
+> **本表是端点清单的唯一出处**：新增端点必须先改本表，并同步 [07 AD-3](07-EXTENSION.md)——不得只改实现。完整 schema 按上表的「schema 落点」在对应阶段回填。
 >
-> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：已实现 = §2.3.2 的端点（**`/api/source` 除外**，见下）+ §2.5 的 `/api/mode` 与 `/api/upload`（三种方法）+ §2.6 的 `/api/sites` + §2.7 的 `/api/debug/capture`；仍返回 `501` 的是 **`/api/source`**、`/api/jobs`、`/api/preview`、`/api/plan/import`（`handleSource` 与 `handlePlanOpen` 一样是 `writeNotImplemented` 占位）。**端点从 `501` 变为已实现时必须同时更新本表与 [13 §5.1](13-ROADMAP.md)**——扩展在 `501` 上的行为是**静默放弃**（见 §2.6 的实测证据），只改实现会让这条差异长期不可见。
-
+> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：已实现 = §2.3.2 的端点（**`/api/source` 除外**）+ §2.5 的 `/api/mode` 与 `/api/upload`（三种方法）+ §2.6 的 `/api/sites` + §2.7 的 `/api/debug/capture`；仍返回 `501` 的是 **`/api/source`**、`/api/jobs`、`/api/preview`、`/api/plan/import`（`handleSource` 与 `handlePlanOpen` 一样是 `writeNotImplemented` 占位）。**端点从 `501` 变为已实现时必须同时更新本表与 [13 §5.1](13-ROADMAP.md)**——扩展在 `501` 上的行为是**静默放弃**（见 §2.6 的实测证据），只改实现会让这条差异长期不可见。
 **两条边界**：
 
 | 项 | 规定 |
@@ -168,8 +142,7 @@ UI / Extension ─┤
 | --- | --- |
 | 业务错误的码归 Service | `plan_not_found`、`invalid_url` 这类**业务**码由 Service 返回（§1.2 的 G5），取值域见 [05 §7](05-DOWNLOAD.md) / [08 §9](08-EAGLE-IDM.md)；本文**不复制**它们的取值 |
 | 业务失败的**码**与**状态码** | 码一律来自 Service；状态码由本层按下表映射。映射只表达"失败的**类别**"，**不改变判断依据**——调用方仍然只按 `error.code` 分支（与 §3.1 的 `Result<T>` 走同一条路径），状态码是给日志、代理与排错看的 |
-| 消息 | `message` 必须可直接展示，**不含路径、堆栈或秘密**（§2.4、[12 §3.3](12-CONVENTIONS.md)） |
-| 同码同义 | 同一含义不得有两个码；借用 [05 §7](05-DOWNLOAD.md) 中语义不同的码是禁止项（[03 §3.4](03-DATA.md)） |
+| 消息 · 同码同义 | `message` 必须可直接展示，**不含路径、堆栈或秘密**（§2.4、[12 §3.3](12-CONVENTIONS.md)）；同一含义不得有两个码，借用 [05 §7](05-DOWNLOAD.md) 中语义不同的码是禁止项（[03 §3.4](03-DATA.md)） |
 | 新增流程 | 新增本层错误码必须先改本节 |
 
 **业务码 → 状态码映射**（`plans` / `jobs` 的码先按 [05 §7](05-DOWNLOAD.md) 与 [08 §9](08-EAGLE-IDM.md) 的语义归类，再落状态）：
@@ -189,9 +162,7 @@ UI / Extension ─┤
 
 #### `GET /health`
 
-免 Origin 校验（§2.2）。**请求**：无参数。
-
-**响应 `data`**：`Health`——下表就是它的**全部**字段（即 [07 AD-4](07-EXTENSION.md) 所说的能力字段全集）。
+免 Origin 校验（§2.2）。**请求**：无参数。**响应 `data`**：`Health`——下表就是它的**全部**字段（即 [07 AD-4](07-EXTENSION.md) 所说的能力字段全集）。
 
 | 字段 | 类型 | 判据 |
 | --- | --- | --- |
@@ -205,10 +176,8 @@ UI / Extension ─┤
 | --- | --- |
 | 始终成功 | **必须**返回 `200` + `ok: true`：某个能力为 `false` 只表示该项当前不可用，**不得**让整个响应失败（B-502、B-503） |
 | 不含路径 | 响应里**不得**出现路径、URL、Cookie 或任何环境细节（B-722、[12 §4.3](12-CONVENTIONS.md)）；工具缺失只报 `false`，不报是哪个路径缺 |
-| single-flight | 探测必须复用同一轮结果（B-307），**不得**让每个请求各自等一次外部连接 |
-| 字段全集 | 上表就是**全部**字段：增删字段都属于不兼容变更（`apiProtocol` 需 `+1`）。两端各锁一遍——桌面端 [`internal/api/middleware_test.go`](../internal/api/middleware_test.go) 的 `TestHealth_PublishesContractFieldSet`，扩展 `tests/js/test_auth_race.js` 的能力快照用例。**扩展的判据是 `service`，不是"端口上有人应答"**：桌面端曾发出一组自造字段而缺 `service`，扩展即判"未连接桌面端"（阶段 3 收尾实测，见 [phase3-report](phase3-report.md) §5） |
-| 扩展侧判据 | `ok === true && data.service === "liudi-desktop"` → 视为已连接；`data.apiProtocol` 与扩展内的期望值不等 → **提示**版本不匹配并禁用依赖新协议的动作，**不得静默** |
-| 不含 P6 | 浏览器下载模式的可用性与取值一律走 `/api/mode`（§2.5）——**不**在健康响应里放同名字段（否则"能力"与"设置值"两义） |
+| single-flight · 字段全集 | 探测必须复用同一轮结果（B-307），**不得**让每个请求各自等一次外部连接；上表就是**全部**字段：增删字段都属于不兼容变更（`apiProtocol` 需 `+1`）。两端各锁一遍——桌面端 [`internal/api/middleware_test.go`](../internal/api/middleware_test.go) 的 `TestHealth_PublishesContractFieldSet`，扩展 `tests/js/test_auth_race.js` 的能力快照用例。**扩展的判据是 `service`，不是"端口上有人应答"**：桌面端曾发出一组自造字段而缺 `service`，扩展即判"未连接桌面端"（阶段 3 收尾实测，查 git 历史中的 `phase3-report.md` §5） |
+| 扩展侧判据 + 不含 P6 | `ok === true && data.service === "liudi-desktop"` → 视为已连接；`data.apiProtocol` 与扩展内期望值不等 → **提示**版本不匹配并禁用依赖新协议的动作，**不得静默**。浏览器下载模式的可用性与取值一律走 `/api/mode`（§2.5），**不**在健康响应里放同名字段（否则"能力"与"设置值"两义） |
 
 #### `GET /api/plans`
 
@@ -220,17 +189,11 @@ UI / Extension ─┤
 | `offset` | 否 | 默认 `0`；非整数或负数 → `400` |
 | `limit` | 否 | 默认 `50`；非正整数或超过 [03 §4.5](03-DATA.md) 的单次返回上限 → `400`——**不静默截断**：少给条数会让调用方以为已经拿全 |
 
-参数校验属 §2.3.1 的「参数校验」，**不是**业务判断（§1.2 的 G5 明确把它留给 Handler/Binding）。
-
-**响应 `data`**：`Paged<PlanView>`（§3.3）。排序**必须**是 `updated_at DESC`——命中 [03 §5](03-DATA.md) 的 `Q2` 所指索引。
-
-**错误**：只有形态错误（§2.3.1）。**列表为空是成功**（`items: []`），不是错误。
+参数校验属 §2.3.1 的「参数校验」，**不是**业务判断（§1.2 的 G5 明确把它留给 Handler/Binding）。**响应 `data`**：`Paged<PlanView>`（§3.3）。排序**必须**是 `updated_at DESC`——命中 [03 §5](03-DATA.md) 的 `Q2` 所指索引。**错误**：只有形态错误（§2.3.1）。**列表为空是成功**（`items: []`），不是错误。
 
 #### `GET /api/plan`
 
-**请求**：`id`（查询参数，必填）。**响应 `data`**：`PlanView`（§3.3）。
-
-**错误**：`plan_not_found`（[05 §7.3](05-DOWNLOAD.md)）——记录已被删除时返回同一个码。
+**请求**：`id`（查询参数，必填）。**响应 `data`**：`PlanView`（§3.3）。**错误**：`plan_not_found`（[05 §7.3](05-DOWNLOAD.md)）——记录已被删除时返回同一个码。
 
 #### `POST /api/plan`（创建）
 
@@ -274,9 +237,7 @@ UI / Extension ─┤
 
 #### `POST /api/plan/remove`（删除记录）
 
-**请求体**：`{ "id": string }`（必填）。
-
-**响应 `data`**：`{ "id": string, "removed": true, "filePreserved": bool }`
+**请求体**：`{ "id": string }`（必填）。**响应 `data`**：`{ "id": string, "removed": true, "filePreserved": bool }`
 
 | 规则 | 说明 |
 | --- | --- |
@@ -290,9 +251,7 @@ UI / Extension ─┤
 
 #### `POST /api/plan/open`
 
-**请求体**：`{ "id": string, "target": "file" | "folder" }`——两项都必填，**不设默认值**："打开文件"与"打开所在目录"必须由调用方明确。
-
-**响应 `data`**：`{ "opened": true, "target": "file" | "folder" }`
+**请求体**：`{ "id": string, "target": "file" | "folder" }`——两项都必填，**不设默认值**："打开文件"与"打开所在目录"必须由调用方明确。**响应 `data`**：`{ "opened": true, "target": "file" | "folder" }`
 
 | 规则 | 说明 |
 | --- | --- |
@@ -375,13 +334,11 @@ UI / Extension ─┤
 | 项 | 规定 |
 | --- | --- |
 | 分片上限 | 单次请求体、总大小上限的**取值只在 [03 §4.6](03-DATA.md) 定义**，本文不重复 |
-| 超时 | 每次分片请求读写超时有界；会话本身不设总时长上限 |
-| 内存 | 桌面端**不得**把单个分片以上的内容驻留内存 |
+| 超时 · 内存 | 每次分片请求读写超时有界；会话本身不设总时长上限；桌面端**不得**把单个分片以上的内容驻留内存 |
 | 降级 | 扩展 `ReadableStream` 请求体不可用时，上限降到 **64 MB**，超限提示改用软件下载 |
 | 落库编码 | `browser_download_mode` 是 **int 键**（[03 §2.4](03-DATA.md)）：写入**必须**落裸数字 `1`/`0`（写入器 `Service.SetSettingInt`），读取走 `Settings` 视图里的 `decodeBoolSetting`（int ↔ bool 的唯一转换点，[03 §2.4](03-DATA.md)）。写成带引号的 `"1"` 会让创建计划热路径上的 `settingInt` 解析失败、模式**静默失效**——实测症状是 `GET /api/mode` 答 `true`、建出来的计划仍是 `direct` |
 
 > `sourceUrl` 仅用于来源展示与站点规则判定，**不落盘为可点击链接以外的形式**，且不得进入日志（B-303）。
-
 **实现状态**（2026-10-17，P6 完成）
 
 | 层 | 落点 | 说明 |
@@ -393,7 +350,7 @@ UI / Extension ─┤
 | 鉴权与限流 | [`internal/api/upload.go`](../internal/api/upload.go) | 走既有 `originGate`；`offset` 不匹配的响应体带 `received`（§2.4 的可选错误字段） |
 
 > 与本文的一处细化：`upload_offset_mismatch` 的**当前偏移**放在错误对象的 `received` 字段（§2.4 的错误响应体允许该可选字段），不另起响应形状。
-
+>
 ### 2.6 `GET/POST /api/sites`（阶段 3 第一段）
 
 **为什么先做它**：扩展在**每一次候选上报之前**都会问一次站点状态——[07 §6.3](07-EXTENSION.md) 的候选链路里 `const state = await eagleBridgeSiteStatus(domain)` 之后紧跟 `if (!state?.enabled) return;`。该调用在 `501` 时抛错、被同一函数的 `try/catch` **静默吞掉** → 候选永不入队 → 界面里一个可下载的媒体都没有。实测证据（2026-10-08，`%LOCALAPPDATA%\LiudiDownloader\logs\liudi.log`）：连续 **214 条** `POST /api/sites status=501 code=not_implemented origin_present=true`。
@@ -427,17 +384,14 @@ UI / Extension ─┤
 | 失败 | 非 JSON / 非对象 / 空体 → `400 invalid_request`；目录不可用 → `500 internal_error`（只记日志，不回显路径） |
 
 > 这是**排错通道**不是产品功能：开关关闭后不再自动采集；"采集当前页"按钮在开关关闭时同样不可用。完整采集是用户显式开启调试模式后的**刻意例外**（[12 §4.3](12-CONVENTIONS.md)）；"仅开关开启时采集""快照不写 `chrome.storage`""Service Worker 休眠丢内存环"这三条边界不变。
-
+>
 ### 2.4 错误响应
 
 ```json
 { "ok": false, "error": { "code": "plan_not_found", "message": "任务不存在" } }
 ```
 
-可选的 `error.received`（int64）**只在** `upload_offset_mismatch` 时出现：表示桌面端已接收的字节数，扩展从该偏移续传（§2.5）。
-
-`message` 必须可直接展示，**不含路径、堆栈或秘密**。
-
+可选的 `error.received`（int64）**只在** `upload_offset_mismatch` 时出现：表示桌面端已接收的字节数，扩展从该偏移续传（§2.5）。`message` 必须可直接展示，**不含路径、堆栈或秘密**。
 **HTTP 状态码与业务结果的关系见 §2.3.1**：由 Service 返回的业务码（`plan_not_found` 这类）其状态码按 §2.3.1 的**映射表**决定；请求本身的问题（参数、Origin、路径、方法、体积、未实现）用该节的**状态码表**。两者都只是"类别标签"——客户端一律按 `error.code` 分支。
 
 ---
@@ -462,86 +416,48 @@ type Result<T> =
 
 ### 3.2 方法清单
 
-**应用**
-
-| 方法 | 返回 |
-| --- | --- |
-| `AppStatus` | `AppStatus` |
-| `AppQuit` | — |
-| `AppOpenFolder` | — |
-| `AppOpenLogFolder` | — |
-
-**计划**
-
-| 方法 | 入参 | 返回 |
-| --- | --- | --- |
-| `PlansList` | `{status[], offset, limit}` | `Paged<PlanView>` |
-| `PlanGet` | `id` | `PlanView` |
-| `PlanCreate` | `CreatePlanRequest` | `PlanView` |
-| `PlanRetry` | `id` | `PlanView` |
-| `PlanStop` | `id` | `PlanView` |
-| `PlanRemove` | `id` | — |
-| `PlanClearTerminal` | — | `{removed:int}` |
-| `PlanOpenOutput` | `id` | — |
-| `PlanImport` | `id` | `PlanView` |
-| `PlanCreateFromCandidate` | `{candidateId, qualityLabel, importToEagle, deleteAfterImport}` | `PlanView` |
+| 域 | 方法 | 入参 | 返回 |
+| --- | --- | --- | --- |
+| 应用 | `AppStatus` | — | `AppStatus` |
+| 应用 | `AppQuit` | — | — |
+| 应用 | `AppOpenFolder` | — | — |
+| 应用 | `AppOpenLogFolder` | — | — |
+| 计划 | `PlansList` | `{status[], offset, limit}` | `Paged<PlanView>` |
+| 计划 | `PlanGet` | `id` | `PlanView` |
+| 计划 | `PlanCreate` | `CreatePlanRequest` | `PlanView` |
+| 计划 | `PlanRetry` | `id` | `PlanView` |
+| 计划 | `PlanStop` | `id` | `PlanView` |
+| 计划 | `PlanRemove` | `id` | — |
+| 计划 | `PlanClearTerminal` | — | `{removed:int}` |
+| 计划 | `PlanOpenOutput` | `id` | — |
+| 计划 | `PlanImport` | `id` | `PlanView` |
+| 计划 | `PlanCreateFromCandidate` | `{candidateId, qualityLabel, importToEagle, deleteAfterImport}` | `PlanView` |
+| 任务 | `JobsList` | `{status[], offset, limit}` | `Paged<JobView>` |
+| 任务 | `JobRetry` | `id` | `JobView` |
+| 任务 | `JobOpenFile` | `id` | — |
+| 任务 | `JobOpenSource` | `id` | — |
+| 任务 | `JobRemove` | `id` | — |
+| 任务 | `JobAttachSource` | `id, url` | `JobView` |
+| 媒体与站点 | `MediaHealth` | — | `MediaHealth`（single-flight） |
+| 媒体与站点 | `PreviewGet` | — | `PreviewResult` |
+| 媒体与站点 | `SitesList` | — | `SiteRuleView[]` |
+| 媒体与站点 | `SiteSet` | `domain, enabled, includeSubdomains` | `SiteRuleView` |
+| 设置与缓存 | `SettingsGet` | — | `SettingsView` |
+| 设置与缓存 | `SettingsUpdate` | `SettingsPatch` | `SettingsView` |
+| 设置与缓存 | `CacheStatus` | — | `CacheStatus` |
+| 设置与缓存 | `CacheClear` | `manual` / `auto` | `CacheClearResult` |
+| 视频号捕获 | `CaptureState` | — | `CaptureState` |
+| 视频号捕获 | `CaptureStart` | — | `CaptureState` |
+| 视频号捕获 | `CaptureStop` | — | `CaptureState` |
+| 视频号捕获 | `CaptureCandidates` | — | `[]CaptureCandidateView`（**不含 URL 与解密信息**） |
+| 视频号捕获 | `CaptureCertStatus` | — | `CertStatus` |
+| 视频号捕获 | `CaptureCertInstall` | — | `CertStatus` |
+| Eagle 与更新 | `EagleStatus` | — | `EagleStatus` |
+| Eagle 与更新 | `UpdateCheck` | — | `UpdateInfo` |
+| Eagle 与更新 | `UpdateApply` | — | — |
+| 诊断 | `DiagnosticsExport` | — | 导出路径（**经秘密过滤**） |
 
 **`PlanCreateFromCandidate` 是视频号的提交入口**：候选列表不返回媒体 URL（避免泄露签名与解密信息），用户选中后只提交 `candidateId`，由后端从**当前内存会话**取出地址、轨道与解密上下文。页内按钮与桌面候选页走**同一条**创建逻辑。
-
-**任务**
-
-| 方法 | 入参 | 返回 |
-| --- | --- | --- |
-| `JobsList` | `{status[], offset, limit}` | `Paged<JobView>` |
-| `JobRetry` | `id` | `JobView` |
-| `JobOpenFile` | `id` | — |
-| `JobOpenSource` | `id` | — |
-| `JobRemove` | `id` | — |
-| `JobAttachSource` | `id, url` | `JobView` |
-
-**媒体与站点**
-
-| 方法 | 返回 |
-| --- | --- |
-| `MediaHealth` | `MediaHealth`（single-flight） |
-| `PreviewGet` | `PreviewResult` |
-| `SitesList` | `SiteRuleView[]` |
-| `SiteSet` | `domain, enabled, includeSubdomains` → `SiteRuleView` |
-
-**设置与缓存**
-
-| 方法 | 返回 |
-| --- | --- |
-| `SettingsGet` | `SettingsView` |
-| `SettingsUpdate` | `SettingsPatch` → `SettingsView` |
-| `CacheStatus` | `CacheStatus` |
-| `CacheClear` | `manual` / `auto` → `CacheClearResult` |
-
-**视频号捕获**
-
-| 方法 | 返回 |
-| --- | --- |
-| `CaptureState` | `CaptureState` |
-| `CaptureStart` | `CaptureState` |
-| `CaptureStop` | `CaptureState` |
-| `CaptureCandidates` | `[]CaptureCandidateView`（**不含 URL 与解密信息**） |
-| `CaptureCertStatus` | `CertStatus` |
-| `CaptureCertInstall` | `CertStatus` |
-
-**Eagle 与更新**
-
-| 方法 | 返回 |
-| --- | --- |
-| `EagleStatus` | `EagleStatus` |
-| `UpdateCheck` | `UpdateInfo` |
-| `UpdateApply` | — |
-
-**诊断**
-
-| 方法 | 返回 |
-| --- | --- |
-| `DiagnosticsExport` | 导出路径（**经秘密过滤**） |
-
 **幂等性**：只对**真正需要**的操作做幂等——`PlanImport` 复用同一 `jobs` 记录（B-505）、inbox 按 `file_path` 去重、`Retry` 按当前状态判断。**不引入通用幂等键**（作用域、保留期、响应缓存）；`PlanCreate` 的重复提交由前端禁止重复点击避免。
 
 ### 3.3 视图与请求类型
@@ -585,13 +501,8 @@ type Result<T> =
 | `previewPath` | string \| null | `preview_path` | 预览文件路径；它怎么被加载见 §7 的 `I7`（阶段 6） |
 | `errorCode` | string \| null | `error_code` | `status = failed` 时**必须非空**（[03 §3.4](03-DATA.md)） |
 | `errorMessage` | string \| null | `error_message` | 可直接展示的中文消息（[05 §7.4](05-DOWNLOAD.md)）；**不得**含路径、URL 或秘密 |
-| `createdAt` | number | `created_at` | 单位与语义见 [03 §1](03-DATA.md) 的 `P3` |
-| `updatedAt` | number | `updated_at` | 同上；每次状态写入都会更新（[05 §2.2](05-DOWNLOAD.md) 第 4 条） |
-| `completedAt` | number \| null | `completed_at` | 完成时间；未完成时为 `null` |
-| `canRetry` | bool | 派生 | `status = failed`（[05 §2.2](05-DOWNLOAD.md) 第 3 条：终态只能手动重试） |
-| `canStop` | bool | 派生 | `status` 为**非终态**（终态集合见 [03 §3.1](03-DATA.md)） |
-| `canOpen` | bool | 派生 | `status = completed`（等价于 `finalPath` 非空，B-309）。文件被外部删除时它**仍为 `true`**——界面只投影数据库真实状态（B-313），打开失败由 `/api/plan/open` 返回 `plan_file_missing` |
-| `canImport` | bool | 派生 | `status = completed`（[08 §4.2](08-EAGLE-IDM.md)：任何 `completed` 的计划都可补导）。**Eagle 是否可用不在本视图里**：按钮启用与否由 `/health` 的 `eagleAvailable` 决定（B-211、B-504） |
+| `createdAt` · `updatedAt` · `completedAt` | number / number / number \| null | `created_at` / `updated_at` / `completed_at` | 单位与语义见 [03 §1](03-DATA.md) 的 `P3`；`updatedAt` 每次状态写入都会更新（[05 §2.2](05-DOWNLOAD.md) 第 4 条）；`completedAt` 未完成时为 `null` |
+| `canRetry` · `canStop` · `canOpen` · `canImport` | bool | 派生 | `canRetry` = `status = failed`（[05 §2.2](05-DOWNLOAD.md) 第 3 条：终态只能手动重试）；`canStop` = **非终态**（终态集合见 [03 §3.1](03-DATA.md)）；`canOpen` = `completed`（等价于 `finalPath` 非空，B-309），文件被外部删除时**仍为 `true`**——界面只投影数据库真实状态（B-313），打开失败由 `/api/plan/open` 返回 `plan_file_missing`；`canImport` = `completed`（[08 §4.2](08-EAGLE-IDM.md)：任何 `completed` 的计划都可补导）。**Eagle 是否可用不在本视图里**：按钮启用与否由 `/health` 的 `eagleAvailable` 决定（B-211、B-504） |
 
 #### 3.3.3 `CreatePlanRequest`
 
@@ -610,13 +521,7 @@ type Result<T> =
 | `importToEagle` | bool | 否 | → `plans.import_to_eagle`；缺省 `false`（[05 §3.1](05-DOWNLOAD.md) 的默认 0） |
 | `deleteAfterImport` | bool | 否 | → `plans.delete_after_import`；缺省 `false`。`importToEagle = false` 或 Eagle 不可用时**必须**落库为 0（[05 §3.1](05-DOWNLOAD.md)、B-504） |
 
-**扩展实际发送的字段**（[07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan`）：`pageUrl` / `pageTitle` / `thumbnailUrl` / `outputName` / `outputContainer` / `mergeMode` / `route` / `importToEagle` / `deleteAfterImport` / `tabId` / `browserDownloadMode` / `streams[]` / `runtimeHeaders[]`。要点：
-
-- **来源地址有两套字段名**：扩展发 `pageUrl`，桌面端形态发 `sourceUrl`，两者同义（优先 `sourceUrl`）；标题同理（`sourceTitle` 优先于 `pageTitle`）；
-- `thumbnailUrl` / `route` / `tabId` / `browserDownloadMode` **不属于**本类型：封面不进 `plans`（[03 §2.1](03-DATA.md) 没有这一列）；`route` 与 `browserDownloadMode` 的判定归 §2.5 的模式逻辑（路线最终由 Service 按 `mediaKind = browser` 定）；`tabId` 是浏览器侧的一次性句柄，只用于把日志对上"哪一次点击"；
-- `runtimeHeaders[]` 是"每条流一组会话头"的数组形态，合并成每个计划一组（[05 §4.2](05-DOWNLOAD.md)）；
-- 请求体解析**容忍未知字段**，因此"扩展先行、文档随后跟进"不会互相阻塞（§2.3.2）。
-
+**扩展实际发送的字段**（[07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan`）：`pageUrl` / `pageTitle` / `thumbnailUrl` / `outputName` / `outputContainer` / `mergeMode` / `route` / `importToEagle` / `deleteAfterImport` / `tabId` / `browserDownloadMode` / `streams[]` / `runtimeHeaders[]`。要点：**来源地址有两套字段名**（扩展发 `pageUrl`，桌面端形态发 `sourceUrl`，两者同义、优先 `sourceUrl`；标题同理，`sourceTitle` 优先于 `pageTitle`）；`thumbnailUrl` / `route` / `tabId` / `browserDownloadMode` **不属于**本类型：封面不进 `plans`（[03 §2.1](03-DATA.md) 没有这一列）；`route` 与 `browserDownloadMode` 的判定归 §2.5 的模式逻辑（路线最终由 Service 按 `mediaKind = browser` 定）；`tabId` 是浏览器侧的一次性句柄，只用于把日志对上"哪一次点击"；`runtimeHeaders[]` 是"每条流一组会话头"的数组形态，合并成每个计划一组（[05 §4.2](05-DOWNLOAD.md)）；请求体解析**容忍未知字段**，因此"扩展先行、文档随后跟进"不会互相阻塞（§2.3.2）。
 **`streams` 元素**
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -651,12 +556,8 @@ type Result<T> =
 | `nextAttemptAt` | number \| null | `next_attempt_at` | 下次尝试时间；`null` = 不等待 |
 | `errorCode` | string \| null | `error_code` | `status = failed` 时**必须非空**（[03 §3.4](03-DATA.md)）；`status = skipped` 时表示跳过原因（[03 §3.2](03-DATA.md)）；取值域见 [08 §9](08-EAGLE-IDM.md) |
 | `errorMessage` | string \| null | `error_message` | 可直接展示的中文消息；**不得**含路径、URL 或秘密 |
-| `createdAt` | number | `created_at` | 单位与语义见 [03 §1](03-DATA.md) 的 `P3` |
-| `updatedAt` | number | `updated_at` | 同上 |
-| `completedAt` | number \| null | `completed_at` | 完成时间；未完成时为 `null` |
-| `canRetry` | bool | 派生 | `status = failed`（[08 §8.5](08-EAGLE-IDM.md)：达上限转 `failed`） |
-| `canOpenFile` | bool | 派生 | `filePath` 非空 |
-| `canAttachSource` | bool | 派生 | `sourceUrl` 为空 **且** `status` 为非终态——只有这两种情况才需要附加来源（[08 §8.4](08-EAGLE-IDM.md)）。**Eagle 是否可用不在本视图里**：由 `/health` 的 `eagleAvailable` 决定（B-504） |
+| `createdAt` · `updatedAt` · `completedAt` | number / number / number \| null | `created_at` / `updated_at` / `completed_at` | 单位与语义见 [03 §1](03-DATA.md) 的 `P3`；`completedAt` 未完成时为 `null` |
+| `canRetry` · `canOpenFile` · `canAttachSource` | bool | 派生 | `canRetry` = `status = failed`（[08 §8.5](08-EAGLE-IDM.md)：达上限转 `failed`）；`canOpenFile` = `filePath` 非空；`canAttachSource` = `sourceUrl` 为空**且** `status` 为非终态——只有这两种情况才需要附加来源（[08 §8.4](08-EAGLE-IDM.md)）。**Eagle 是否可用不在本视图里**：由 `/health` 的 `eagleAvailable` 决定（B-504） |
 
 #### 3.3.5 `SettingsView` / `SettingsPatch`
 
@@ -668,14 +569,11 @@ type Result<T> =
 | `proxyMode` | string | `proxy_mode` | 网络代理组 |
 | `proxyUrl` | string | `proxy_url` | 网络代理组 |
 | `cacheRetentionDays` | int | `cache_retention_days` | 文件管理组 |
-| `downloadConcurrency` | int | `download_concurrency` | **不在桌面设置页呈现**（[09 §3.4](09-UI.md) 未列该项）；实测取值见 [13 §7.4](13-ROADMAP.md) 的 `05 N4` |
-| `retryMax` | int | `retry_max` | **不在桌面设置页呈现**；它同时是 §3.3.2 的 `PlanView.retryMax` 的来源 |
-| `progressThrottleMs` | int | `progress_throttle_ms` | **不在桌面设置页呈现**；实测取值见 [13 §7.4](13-ROADMAP.md) 的 `05 N3` |
-| `uploadSessionLimit` | int | `upload_session_limit` | **不在桌面设置页呈现**（P6 相关，阶段 2.5） |
-| `outputDir` | string | `output_dir` | **不在桌面设置页呈现**；空表示默认目录（[01 §8](01-ARCHITECTURE.md)） |
 | `browserDownloadMode` | bool | `browser_download_mode` | **只在扩展弹窗的「设置」标签页呈现**（B-220）：桌面端设置页**不得**出现该开关（[09 §3.4](09-UI.md)、T-UI-08） |
-| `extensionOrigin` | string | `extension_origin` | **不呈现**：它只是开发调试用的白名单覆盖值（§2.2） |
 | `lastUpdateCheck` | number | `last_update_check` | 更新组（可显示上次检查时间） |
+| `downloadConcurrency` · `progressThrottleMs` · `uploadSessionLimit` | int | `download_concurrency` / `progress_throttle_ms` / `upload_session_limit` | **不在桌面设置页呈现**（[09 §3.4](09-UI.md) 未列该项）：实测取值见 [13 §7.4](13-ROADMAP.md) 的 `05 N4` / `05 N3`；上传会话数为 P6 相关（阶段 2.5） |
+| `retryMax` | int | `retry_max` | **不在桌面设置页呈现**；它同时是 §3.3.2 的 `PlanView.retryMax` 的来源 |
+| `outputDir` · `extensionOrigin` | string | `output_dir` / `extension_origin` | **不在桌面设置页呈现**：`outputDir` 空表示默认目录（[01 §8](01-ARCHITECTURE.md)）；`extensionOrigin` 只是开发调试用的白名单覆盖值（§2.2） |
 
 | 规则 | 说明 |
 | --- | --- |
@@ -695,16 +593,13 @@ type Result<T> =
 **Go 是唯一权威状态，事件只负责通知「东西变了」。**
 
 ```text
-状态变化
-  → 发事件 planChanged(id)
-  → 前端重新 PlanGet(id)
+状态变化 → 发事件 planChanged(id) → 前端重新 PlanGet(id)
 ```
 
 | 事件 | 载荷 | 前端动作 |
 | --- | --- | --- |
 | `planChanged` | `{id}` | 重新 `PlanGet(id)` |
-| `plansChanged` | `{}` | 重新 `PlansList()`（批量变化时用） |
-| `jobChanged` | `{id}` | 重新拉取任务列表 |
+| `plansChanged` · `jobChanged` | `{}` / `{id}` | 重新 `PlansList()`（批量变化时用）/ 重新拉取任务列表 |
 | `captureState` | `CaptureState` | 直接覆盖 |
 | `captureCandidate` | `CaptureCandidateView` | 追加到候选列表 |
 | `eagleStatus` | `EagleStatus` | 直接覆盖 |
@@ -725,27 +620,21 @@ type Result<T> =
 
 ### 4.3 乱序防护
 
-「通知 + 重查」唯一的风险是**同一个 id 的两次 `PlanGet` 并发返回乱序**。
-
-防护放在前端本地，不涉及后端：
+「通知 + 重查」唯一的风险是**同一个 id 的两次 `PlanGet` 并发返回乱序**。防护放在前端本地，不涉及后端：
 
 ```text
-为每个 id 维护本地请求序号
-发起 PlanGet 时 seq++
-返回时若 seq < 最新序号 → 丢弃
+为每个 id 维护本地请求序号 → 发起 PlanGet 时 seq++ → 返回时若 seq < 最新序号则丢弃
 ```
 
 这比后端维护实体版本号简单得多，完全够用。
 
 ### 4.4 启动与重连
 
-前端启动、窗口重新聚焦或断线重连时，直接调用 `PlansList()` 对齐。
-
-**明确不做**：实体版本号、`plans:sync` 事件、后端版本比较、终态强制二次回查、事件重放与可靠性协议。
-
+前端启动、窗口重新聚焦或断线重连时，直接调用 `PlansList()` 对齐。**明确不做**：实体版本号、`plans:sync` 事件、后端版本比较、终态强制二次回查、事件重放与可靠性协议。
 > **理由**：事件不是数据库。它只负责告诉 UI「东西变了」——权威状态永远在 Go 侧。
 
 ---
+
 ## 5. IF-4 捕获进程协议
 
 ### 5.1 启动
@@ -754,8 +643,7 @@ type Result<T> =
 | --- | --- |
 | 启动者 | 主进程，仅在用户明确开始捕获时 |
 | 参数 | `--capture-port`、`--cert-dir`、`--parent-pid` |
-| 通信 | **stdin/stdout 行分隔 JSON**；stderr 仅日志 |
-| 就绪 | 子进程输出 `{"event":"ready"}` 后父进程才开始改代理 |
+| 通信 · 就绪 | **stdin/stdout 行分隔 JSON**，stderr 仅日志；子进程输出 `{"event":"ready"}` 后父进程才开始改代理 |
 | 失败 | 超时未就绪 → 父进程终止子进程并中止，**不改代理** |
 
 ### 5.2 方法（父 → 子）
@@ -764,8 +652,7 @@ type Result<T> =
 | --- | --- |
 | `start` | 装载证书、监听端口，就绪后输出 `ready`。**不改写系统代理**——代理由父进程在收到 `ready` 后设置 |
 | `stop` | 停止捕获并恢复代理 |
-| `state` | 查询状态 |
-| `shutdown` | 优雅退出 |
+| `state` · `shutdown` | 查询状态；优雅退出 |
 
 ### 5.3 事件（子 → 父）
 
@@ -775,15 +662,14 @@ type Result<T> =
 | `state` | 状态变化 |
 | `candidate` | 候选上报（**允许携带内存中的媒体信息**，父进程不得落盘） |
 | `feed` | 当前绑定上报 |
-| `diagnostic` | 计数与错误（**无秘密**） |
-| `fatal` | 不可恢复错误 |
+| `diagnostic` · `fatal` | 计数与错误（**无秘密**）；不可恢复错误 |
 
 ### 5.4 生命周期
 
 ```text
-父进程退出      → 子进程 stdin EOF → 自行退出并恢复代理
-子进程崩溃      → 父进程 read 失败 → 父进程恢复代理
-子进程挂死      → 父进程超时后强杀 → 父进程恢复代理
+父进程退出 → 子进程 stdin EOF → 自行退出并恢复代理
+子进程崩溃 → 父进程 read 失败 → 父进程恢复代理
+子进程挂死 → 父进程超时后强杀 → 父进程恢复代理
 ```
 
 **代理设置与恢复的唯一协调者是主进程。**
@@ -828,9 +714,6 @@ IdmEagleHook.exe <文件路径...>
 
 | # | 项 | 何时确认 |
 | --- | --- | --- |
-| ~~I1~~ | ~~每端点的请求/响应 schema~~ **已定**：阶段 2 端点的完整 schema 见 **§2.3.2**；其余端点按 §2.3 的「schema 落点」列在对应阶段回填；通用约定（响应外壳、时间、状态码）见 **§2.3.1**。**已回填的还有 §2.5（`/api/mode`）与 §2.6（`/api/sites`）**；`POST /api/plan` 的两套字段名（扩展形态 / 文档形态）见 §2.3.2 与 §3.3.3 | 已解决（阶段 2 开工前） |
-| ~~I2~~ | ~~`PlanView` / `JobView` / `SettingsView` 字段~~ **已定**：三者与 `Paged<T>`、`CreatePlanRequest` 见 **§3.3** | 已解决（阶段 2 开工前） |
-| ~~I3~~ | ~~端口发现与备用端口的具体机制~~ **已定**：主端口 `47652`；被占用时回退临时端口；实际端口写入 `%LOCALAPPDATA%\LiudiDownloader\api-port.json`（内容含 `port` 与 `pid`，扩展按 `pid` 校验进程仍在再用）——权威定义见 [01 §2.1.1](01-ARCHITECTURE.md) 的 `S4`，本文不复制 | 已解决（阶段 1 提前） |
-| ~~I4~~ | ~~`/api/source` 的事件类型全集~~ **已定**：取值、含义与抑制语义见 **§2.3.2** 的 `/api/source` | 已解决（阶段 2 开工前） |
-| ~~I5~~ | ~~健康接口的能力字段全集~~ **已定**：`service` / `version` / `apiProtocol` / `eagleAvailable` / `mediaToolsReady` 的判据见 **§2.3.2** 的 `GET /health` | 已解决（阶段 2 开工前） |
+| ~~I1~~ · ~~I2~~ | ~~每端点的请求/响应 schema~~ **已定**：阶段 2 端点的完整 schema 见 **§2.3.2**；其余端点按 §2.3 的「schema 落点」列在对应阶段回填；通用约定（响应外壳、时间、状态码）见 **§2.3.1**。**已回填的还有 §2.5（`/api/mode`）与 §2.6（`/api/sites`）**；`POST /api/plan` 的两套字段名见 §2.3.2 与 §3.3.3。~~`PlanView` / `JobView` / `SettingsView` 字段~~ **已定**：三者与 `Paged<T>`、`CreatePlanRequest` 见 **§3.3** | 已解决（阶段 2 开工前） |
+| ~~I3~~ · ~~I4~~ · ~~I5~~ | ~~端口发现与备用端口的具体机制~~ **已定**：主端口 `47652`；被占用时回退临时端口；实际端口写入 `%LOCALAPPDATA%\LiudiDownloader\api-port.json`（内容含 `port` 与 `pid`，扩展按 `pid` 校验进程仍在再用）——权威定义见 [01 §2.1.1](01-ARCHITECTURE.md) 的 `S4`，本文不复制。~~`/api/source` 的事件类型全集~~ **已定**：取值、含义与抑制语义见 **§2.3.2** 的 `/api/source`。~~健康接口的能力字段全集~~ **已定**：`service` / `version` / `apiProtocol` / `eagleAvailable` / `mediaToolsReady` 的判据见 **§2.3.2** 的 `GET /health` | 已解决（阶段 1 提前 / 阶段 2 开工前） |
 | I7 | 预览资源的加载方式（路径还是流） | 阶段 6 |

@@ -1,0 +1,54 @@
+{
+  "note": "身份规则夹具（2026-12-05）。Adobe CCV 播放器 iframe 的地址形如 https://www-ccv.adobe.io/v1/player/ccv/<CCV_ID>/embed?api_key=behance1&bgcolor=%23191919；ID 只取 pathname 里的 <CCV_ID>（兼容字母、数字、- 与 _），查询参数不参与身份。负例的 id 为空串，canonicalPageUrlFromAdapter 会原样回退到输入 URL。夹具 ID 是示例值，不代表真实作品。",
+  "canonical": "https://www-ccv.adobe.io/v1/player/ccv/{id}/embed",
+  "cases": [
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed?api_key=behance1&bgcolor=%23191919",
+      "id": "VW5KyGUwVmM",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed",
+      "why": "Behance 作品页里真实出现的 CCV 播放器 iframe 形态（带 api_key/bgcolor 查询参数）"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed",
+      "id": "VW5KyGUwVmM",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed",
+      "why": "不带查询参数的 iframe 地址"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed/",
+      "id": "VW5KyGUwVmM",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/embed",
+      "why": "尾斜杠形态（path 规则不锚定结尾）"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/abc_DEF-123/embed?ref=behance",
+      "id": "abc_DEF-123",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv/abc_DEF-123/embed",
+      "why": "ID 允许字母、数字、下划线与连字符"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/",
+      "id": "",
+      "canonical": "https://www-ccv.adobe.io/",
+      "why": "负例：站点首页不是播放器 iframe"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/other",
+      "id": "",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv/VW5KyGUwVmM/other",
+      "why": "负例：只有 /embed 结尾的路径才是播放器"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv//embed",
+      "id": "",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv//embed",
+      "why": "负例：ID 为空"
+    },
+    {
+      "url": "https://www-ccv.adobe.io/v1/player/ccv/VW5Ky.GUwVmM/embed",
+      "id": "",
+      "canonical": "https://www-ccv.adobe.io/v1/player/ccv/VW5Ky.GUwVmM/embed",
+      "why": "负例：ID 含点不在 CCV ID 字符集内"
+    }
+  ]
+}

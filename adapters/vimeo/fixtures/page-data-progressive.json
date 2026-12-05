@@ -1,5 +1,5 @@
 {
-  "note": "**未核对**夹具：`request.files.progressive[]` 的元素形态。2026-10-08 抓的真实播放器页（/video/76979871）`progressive` 是空数组，换成 /video/1084537（401 未授权）与 /video/148751763（404 未找到）也没能拿到非空样本，所以本文件的字段名（`quality`/`width`/`height`/`fps`/`url`）来自旧的 Vimeo 播放器配置惯例 + 同一份 `request.files.dash.streams[]` 里画质字段确实叫 `quality`（实测 `{\"profile\":\"116\",\"id\":\"3e8cd9c0-…\",\"fps\":24,\"quality\":\"240p\"}`），**不声称已在真实页面复验**。`hls.cdns` 故意留空对象，用来单独覆盖 progressive 那条声明路径＋ `idPath: \"quality\"` 的画质标签。地址全部 example.invalid、无签名参数。",
+  "note": "**仍未核对**夹具：`request.files.progressive[]` 的元素形态。2026-12-04 重核：真实播放器页的 `request.files` 只有 `hls`/`dash` 两个键，**连 `progressive` 键都没有**（不是空数组），因此这条声明目前只是历史兜底路径，真实页面不会产出它的候选；本文件的字段名（`quality`/`width`/`height`/`fps`/`url`）来自旧版 Vimeo 播放器配置惯例 + 同页 `request.files.dash.streams[]` 里画质字段确实叫 `quality`（2026-12-04 实测元素形如 `{\"profile\":\"116\",\"id\":\"…\",\"fps\":24,\"quality\":\"240p\"}`，`dash.streams` 没有 `url`），**不声称已在真实页面复验**。`hls.cdns` 故意留空对象，用来单独覆盖 progressive 那条声明路径＋ `idPath: \"quality\"` 的画质标签。地址全部 example.invalid、无签名参数。",
   "pageUrl": "https://player.vimeo.com/video/76979871",
   "declaredNames": ["playerConfig"],
   "root": {

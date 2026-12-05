@@ -1,9 +1,7 @@
 # 03 · 数据规格
 
 本文定义持久化结构、取值域与输入校验。
-
 **核心决定**：全新库，结构版本 `2`，**不做任何历史数据迁移**——旧实现（v6）的数据不再读取（[ADR-004](adr/ADR-004-no-migration.md)）。
-
 **结构版本与迁移**（`P6` 的落点）：结构版本记在 SQLite 内置的 `PRAGMA user_version`（不占业务表）。**本程序自身的结构变更只允许通过一次性迁移步骤完成**：每个版本号对应一组有序 DDL，例如 v2 为 `plans` 增加 `resolved_kind`（§2.1）。打开库时的处置：
 
 | `user_version` | 处置 |
@@ -13,7 +11,7 @@
 | `= 当前` | 不做任何事 |
 | `> 当前` | **拒绝打开**并提示程序版本过旧（[01 §5.1](01-ARCHITECTURE.md)） |
 
-迁移步骤**只做结构变更**（加列、加表、加索引），**不得**用启动时的大范围 `UPDATE` 改写业务语义（`P6`）。**这与 ADR-004 不冲突**：ADR-004 否决的是「沿用旧实现的 v1→v6 迁移链」，本程序自身的一次性结构迁移是 `P6` 的要求。代价是**回滚到更早的程序版本会被拒绝打开**（因为库版本更高）——这是刻意选择的「宁可拒绝，也不读错结构」。
+迁移步骤**只做结构变更**（加列、加表、加索引），**不得**用启动时的大范围 `UPDATE` 改写业务语义（`P6`）。**这与 ADR-004 不冲突**：ADR-004 否决的是「沿用旧实现的 v1→v6 迁移链」，本程序自身的一次性结构迁移是 `P6` 的要求。代价是**回滚到更早的程序版本会被拒绝打开**（库版本更高）——刻意选择「宁可拒绝，也不读错结构」。
 
 ---
 
@@ -35,13 +33,11 @@
 ## 2. 表结构
 
 共 **5 张表**。
-
 **表间关系**：`jobs.plan_id → plans.id`（可空、唯一）。
 
 | 关系 | 含义 |
 | --- | --- |
-| `plan_id` 非空 | 该导入任务来自某个下载计划（Eagle 补导） |
-| `plan_id` 为空 | 来自 IDM hook 的独立导入 |
+| `plan_id` 非空 | 该导入任务来自某个下载计划（Eagle 补导）；为空则来自 IDM hook 的独立导入 |
 
 **方向是刻意的**：`plans` 只管下载，**完全不知道 `jobs` 的存在**；`jobs` 单向引用 `plans`。这使删除计划、删除任务、IDM 导入与补导的逻辑都更自然。
 
@@ -49,73 +45,51 @@
 
 ```sql
 CREATE TABLE IF NOT EXISTS plans (
-    id                  TEXT PRIMARY KEY,
-    source_url          TEXT NOT NULL DEFAULT '',
-    source_title        TEXT NOT NULL DEFAULT '',
-    media_kind          TEXT NOT NULL
-                        CHECK (media_kind IN ('direct','hls','dash','page','wechat','browser')),
-    resolved_kind       TEXT
-                        CHECK (resolved_kind IS NULL OR resolved_kind IN
-                               ('direct','hls','dash','page','wechat','browser')),
-    output_name         TEXT NOT NULL,
-    output_container    TEXT NOT NULL
-                        CHECK (output_container IN ('mp4','mkv','webm','m4a','mp3','ts')),
-    merge_mode          TEXT NOT NULL
-                        CHECK (merge_mode IN ('single','av','subtitles')),
-    quality_label       TEXT NOT NULL DEFAULT '',
-    stream_plan         TEXT NOT NULL DEFAULT '[]',
-    import_to_eagle     INTEGER NOT NULL DEFAULT 0 CHECK (import_to_eagle IN (0,1)),
+    id TEXT PRIMARY KEY,  source_url TEXT NOT NULL DEFAULT '',
+    source_title TEXT NOT NULL DEFAULT '',
+    media_kind TEXT NOT NULL CHECK (media_kind IN ('direct','hls','dash','page','wechat','browser')),
+    resolved_kind TEXT CHECK (resolved_kind IS NULL OR resolved_kind IN ('direct','hls','dash','page','wechat','browser')),
+    output_name TEXT NOT NULL,  output_container TEXT NOT NULL CHECK (output_container IN ('mp4','mkv','webm','m4a','mp3','ts')),
+    merge_mode TEXT NOT NULL CHECK (merge_mode IN ('single','av','subtitles')),
+    quality_label TEXT NOT NULL DEFAULT '',  stream_plan TEXT NOT NULL DEFAULT '[]',
+    import_to_eagle INTEGER NOT NULL DEFAULT 0 CHECK (import_to_eagle IN (0,1)),
     delete_after_import INTEGER NOT NULL DEFAULT 0 CHECK (delete_after_import IN (0,1)),
-    status              TEXT NOT NULL CHECK (status IN (
-                            'queued','running','completed','failed','canceled')),
-    phase               TEXT NOT NULL DEFAULT ''
-                        CHECK (phase IN ('','downloading','merging','validating')),
-    progress            REAL NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100),
-    downloaded_bytes    INTEGER NOT NULL DEFAULT 0,
-    total_bytes         INTEGER,
-    phase_detail        TEXT NOT NULL DEFAULT '',
-    final_path          TEXT,
-    preview_path        TEXT,
-    attempt_count       INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at     REAL,
-    error_code          TEXT,
-    error_message       TEXT,
-    created_at          REAL NOT NULL,
-    updated_at          REAL NOT NULL,
-    completed_at        REAL
+    status TEXT NOT NULL CHECK (status IN ('queued','running','completed','failed','canceled')),
+    phase TEXT NOT NULL DEFAULT '' CHECK (phase IN ('','downloading','merging','validating')),
+    progress REAL NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100),
+    downloaded_bytes INTEGER NOT NULL DEFAULT 0,  total_bytes INTEGER,
+    phase_detail TEXT NOT NULL DEFAULT '',  final_path TEXT,  preview_path TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,  next_attempt_at REAL,
+    error_code TEXT,  error_message TEXT,
+    created_at REAL NOT NULL,  updated_at REAL NOT NULL,  completed_at REAL
 );
 
-CREATE INDEX IF NOT EXISTS idx_plans_status   ON plans(status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_plans_updated  ON plans(updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_plans_created  ON plans(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_plans_due      ON plans(next_attempt_at)
-    WHERE status = 'queued';
+CREATE INDEX IF NOT EXISTS idx_plans_status  ON plans(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_plans_updated ON plans(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_plans_created ON plans(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_plans_due ON plans(next_attempt_at) WHERE status = 'queued';
 ```
 
 **说明**：
 
-- `source_url` 为归一化后的页面地址（规则见 §4.1），**不含追踪参数**。
-- `stream_plan` 为 JSON 数组，描述所选轨道与质量档位，**不得包含签名 URL 或解密键**；精确结构见 §2.1.1。
-- `media_kind` 是**调用方的路径提示**，`resolved_kind` 是**实际执行的路径**（规则见 [05 §4.0](05-DOWNLOAD.md)）。`resolved_kind` 为 `NULL` 表示尚未确定（计划还没开始执行），它在执行开始时与 `status = 'running'` **同事务**写入。两者不同即说明发生了降级——界面据此显示实际路径（B-316）。
-- **本表没有媒体地址列，也不得新增**：媒体 URL 与签名参数禁止进入数据库（B-722、§6）。创建计划时请求体里的地址只由 Service 持在**内存**，仅用于本次执行；落库的只有归一化后的**页面**地址（`source_url`，规则见 §4.1）与标题。
-- **重启后的处置**（[05 §9](05-DOWNLOAD.md)）：阶段 2 的地址来自扩展发现的直链，**可能是带一次性签名参数的 CDN 链接**，无法保证重启后仍然有效。因此启动时**未完成的计划**——`running`，以及 `queued` 与等待重试的计划——一律按「上下文不可恢复」处理：置为 `failed`，错误码 `context_expired`，提示「请重新创建任务」。这就是 [05 §9](05-DOWNLOAD.md) 的「无法判断 → 保守置为 `failed`，**不得**让任务空转重试」在阶段 2 的落点。**它与该节第一行（"直链可重建 → 继续调度"）不冲突**：那一行要求上下文**能被证明**可重建，而阶段 2 的直链在重启后既没有地址、也无从判断签名是否过期，拿不到这个证明。阶段 3 起，某条路径若**能自行证明**可重建（可重新解析的页面、清单地址），才按该节第一行继续调度——**默认仍是 `context_expired`**。
-- `attempt_count` / `next_attempt_at` 支撑 B-315（重试计数持久化）。
-- `final_path` / `preview_path` 是程序自身产物路径，允许持久化。
-- **`total_bytes` 为 `NULL` 表示"长度未知"**（服务端未给 `Content-Length`），**不得用 `0` 表示未知**——`0` 是"长度为零"，两者语义不同。
-- **`status = 'completed'` 时 `final_path` 必须非空**（界面据此显示路径与入口，B-309）。写入与校验必须同事务完成，不允许出现"已完成但没有路径"的记录。
-- `phase_detail` 只允许存放**可直接展示的短文案**（如「正在合并音视频」），**不得包含路径、URL 或秘密**。
-- `error_code` 的取值域见 §3.4；`status = 'failed'` 时该字段必须非空。
+| 列 / 规则 | 约定 |
+| --- | --- |
+| `source_url` | 归一化后的页面地址（规则见 §4.1），**不含追踪参数** |
+| `stream_plan` | JSON 数组，描述所选轨道与质量档位，**不得包含签名 URL 或解密键**；精确结构见 §2.1.1 |
+| `media_kind` / `resolved_kind` | 前者是**调用方的路径提示**，后者是**实际执行的路径**（规则见 [05 §4.0](05-DOWNLOAD.md)）。`resolved_kind` 为 `NULL` 表示尚未确定，在执行开始时与 `status = 'running'` **同事务**写入；两者不同即说明发生了降级——界面据此显示实际路径（B-316） |
+| 媒体地址禁止落库 | **本表没有媒体地址列，也不得新增**：媒体 URL 与签名参数禁止进入数据库（B-722、§6）。创建计划时请求体里的地址只由 Service 持在**内存**，仅用于本次执行；落库的只有归一化后的**页面**地址（`source_url`，规则见 §4.1）与标题 |
+| 重启后的处置 | 阶段 2 的地址来自扩展发现的直链，**可能是带一次性签名参数的 CDN 链接**，无法保证重启后仍有效。因此启动时**未完成的计划**（`running`，以及 `queued` 与等待重试的计划）一律按「上下文不可恢复」处理：置为 `failed`，错误码 `context_expired`，提示「请重新创建任务」。**它与 [05 §9](05-DOWNLOAD.md) 第一行（"直链可重建 → 继续调度"）不冲突**：那一行要求上下文**能被证明**可重建，而阶段 2 的直链重启后既无地址、也无从判断签名是否过期。阶段 3 起，某条路径若**能自行证明**可重建（可重新解析的页面、清单地址），才按该节第一行继续调度——**默认仍是 `context_expired`** |
+| 重试与产物路径 | `attempt_count` / `next_attempt_at` 支撑 B-315（重试计数持久化）；`final_path` / `preview_path` 是程序自身产物路径，允许持久化 |
+| 完态约束 | **`status = 'completed'` 时 `final_path` 必须非空**（界面据此显示路径与入口，B-309）；写入与校验必须同事务完成，不允许出现"已完成但没有路径"的记录 |
+| `total_bytes` | 为 `NULL` 表示"长度未知"（服务端未给 `Content-Length`），**不得用 `0` 表示未知**——`0` 是"长度为零"，两者语义不同 |
+| `phase_detail` / `error_code` | `phase_detail` 只允许存放**可直接展示的短文案**（如「正在合并音视频」），**不得包含路径、URL 或秘密**；`error_code` 取值域见 §3.4，`status = 'failed'` 时该字段必须非空 |
 
 ### 2.1.1 `stream_plan` 的 JSON 结构
 
-`stream_plan` 是 `TEXT` 列，内容为 UTF-8 JSON **数组**，描述**所选轨道与质量档位**——它是计划创建入参（[05 §3.1](05-DOWNLOAD.md) 的「轨道选择」）在库内的投影。
-
-**阶段 2 的最小可用结构**（单轨直链）：
+`stream_plan` 是 `TEXT` 列，内容为 UTF-8 JSON **数组**，描述**所选轨道与质量档位**——它是计划创建入参（[05 §3.1](05-DOWNLOAD.md) 的「轨道选择」）在库内的投影。**阶段 2 的最小可用结构**（单轨直链）：
 
 ```json
-[
-  { "track": "main", "kind": "video", "quality": "1080p", "container": "mp4" }
-]
+[{ "track": "main", "kind": "video", "quality": "1080p", "container": "mp4" }]
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -131,7 +105,7 @@ CREATE INDEX IF NOT EXISTS idx_plans_due      ON plans(next_attempt_at)
 | 元素个数 | 按路径取值（阶段 3 起）：`direct` — 一条 `main`；`hls` / `dash` — 一条 `main`，或 `[]`（等清单解析），或 **`video` + `audio` 各一条**（P3，[05 §4.6](05-DOWNLOAD.md)）；`page` / `wechat` — `[]`（轨道要等解析才知道）。**不得**出现两条以上视频轨或两条以上音频轨——多档位只通过 `quality` 标签表达，不通过多元素 |
 | 不单定上限 | 它的规模随请求体上限受约束（§4.5 的本地 API 请求体上限），**不另设常量** |
 | 写入时机 | 只在创建计划时由 [05 §3](05-DOWNLOAD.md) 的入参写入，**不得**在下载过程中改写——它记录的是**用户的选择** |
-| 读方约束 | 读方**不得**试图从它重建媒体地址：地址根本不在库里（见 §2.1 的「本表没有媒体地址列」） |
+| 读方约束 | 读方**不得**试图从它重建媒体地址：地址根本不在库里（见 §2.1 的「媒体地址禁止落库」） |
 
 **阶段 3 补齐**：HLS / DASH / 分离音视频 / 页面解析所需的其余字段（流索引、编码、语言、时长等）在阶段 3 加入。补齐必须**向后兼容**：新增字段一律可缺省，读方必须容忍未知字段与缺省字段——阶段 2 写出的 `stream_plan` 在阶段 3 仍必须可读。
 
@@ -139,24 +113,13 @@ CREATE INDEX IF NOT EXISTS idx_plans_due      ON plans(next_attempt_at)
 
 ```sql
 CREATE TABLE IF NOT EXISTS jobs (
-    id              TEXT PRIMARY KEY,
-    plan_id         TEXT UNIQUE,
-    file_path       TEXT NOT NULL,
-    file_name       TEXT NOT NULL,
-    extension       TEXT NOT NULL,
-    status          TEXT NOT NULL CHECK (status IN (
-                        'queued','waiting','running','imported','failed','skipped')),
-    source_url      TEXT,
-    source_title    TEXT,
-    fingerprint     TEXT,
-    eagle_item_id   TEXT,
-    attempt_count   INTEGER NOT NULL DEFAULT 0,
-    next_attempt_at REAL,
-    error_code      TEXT,
-    error_message   TEXT,
-    created_at      REAL NOT NULL,
-    updated_at      REAL NOT NULL,
-    completed_at    REAL,
+    id TEXT PRIMARY KEY,  plan_id TEXT UNIQUE,
+    file_path TEXT NOT NULL,  file_name TEXT NOT NULL,  extension TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued','waiting','running','imported','failed','skipped')),
+    source_url TEXT,  source_title TEXT,  fingerprint TEXT,  eagle_item_id TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,  next_attempt_at REAL,
+    error_code TEXT,  error_message TEXT,
+    created_at REAL NOT NULL,  updated_at REAL NOT NULL,  completed_at REAL,
     FOREIGN KEY(plan_id) REFERENCES plans(id)
 );
 
@@ -169,10 +132,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_file    ON jobs(file_path, status);
 
 ```sql
 CREATE TABLE IF NOT EXISTS fingerprints (
-    fingerprint TEXT PRIMARY KEY,
-    job_id      TEXT NOT NULL,
-    file_size   INTEGER NOT NULL,
-    created_at  REAL NOT NULL
+    fingerprint TEXT PRIMARY KEY,  job_id TEXT NOT NULL,
+    file_size INTEGER NOT NULL,  created_at REAL NOT NULL
 );
 ```
 
@@ -180,9 +141,7 @@ CREATE TABLE IF NOT EXISTS fingerprints (
 
 ```sql
 CREATE TABLE IF NOT EXISTS settings (
-    key        TEXT PRIMARY KEY,
-    value      TEXT NOT NULL,
-    updated_at REAL NOT NULL
+    key TEXT PRIMARY KEY,  value TEXT NOT NULL,  updated_at REAL NOT NULL
 );
 ```
 
@@ -211,10 +170,9 @@ CREATE TABLE IF NOT EXISTS settings (
 
 ```sql
 CREATE TABLE IF NOT EXISTS site_rules (
-    domain             TEXT PRIMARY KEY,
-    enabled            INTEGER NOT NULL CHECK (enabled IN (0,1)),
+    domain TEXT PRIMARY KEY,  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
     include_subdomains INTEGER NOT NULL DEFAULT 1 CHECK (include_subdomains IN (0,1)),
-    updated_at         REAL NOT NULL
+    updated_at REAL NOT NULL
 );
 ```
 
@@ -239,12 +197,9 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | 场景 | 表达 |
 | --- | --- |
 | 刚创建 | `queued`, `attempt_count = 0` |
-| 等待重试 | `queued`, `attempt_count = 2`, `next_attempt_at` 为未来时间 |
-| 执行中 | `running`, `phase` = `downloading` / `merging` / `validating` |
+| 等待重试 / 执行中 | 等待重试 = `queued`, `attempt_count = 2`, `next_attempt_at` 为未来时间；执行中 = `running`, `phase` = `downloading` / `merging` / `validating` |
 
-界面据此显示「等待重试 · 第 2/5 次」这类文案。
-
-**这修正了一个真实矛盾**：旧设计把 `completed_local` 定义为终态，却规定它补导后转为 `ready_to_import`——终态变成了非终态。拆开后 `Plan` 完成后永远是 `completed`，导入状态记在 `jobs`。
+界面据此显示「等待重试 · 第 2/5 次」这类文案。**这修正了一个真实矛盾**：旧设计把 `completed_local` 定义为终态，却规定它补导后转为 `ready_to_import`——终态变成了非终态。拆开后 `Plan` 完成后永远是 `completed`，导入状态记在 `jobs`。
 
 ### 3.2 `jobs.status`（只有 6 个）
 
@@ -287,8 +242,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | --- | --- |
 | 非空条件 | `plans.status = 'failed'` 与 `jobs.status = 'failed'` 时 `error_code` **必须非空** |
 | `skipped` | `jobs.status = 'skipped'` 时 `error_code` 表示跳过原因（`duplicate` / `non_video` / `by_user`），见 [03 §3.2](03-DATA.md) |
-| 唯一性 | 同一个码在两张表里含义必须相同；**不得**为同一含义新增第二个码 |
-| 新增流程 | 新增错误码时必须同时登记到对应主文档的表中（常驻规则，见 [13 §7](13-ROADMAP.md) `05 N6`） |
+| 唯一性与新增 | 同一个码在两张表里含义必须相同；**不得**为同一含义新增第二个码。新增错误码时必须同时登记到对应主文档的表中（常驻规则，见 [13 §7](13-ROADMAP.md) `05 N6`） |
 
 ---
 
@@ -298,27 +252,11 @@ CREATE TABLE IF NOT EXISTS site_rules (
 
 ### 4.1 页面 URL
 
-必须实现：
-
-1. scheme 必须为 `http` 或 `https`，否则拒绝。
-2. 必须有 hostname。
-3. 禁止包含 username 或 password。
-4. 主机名转小写、去除末尾 `.`；IDNA 编码为 ASCII。
-5. 默认端口（http:80 / https:443）必须省略。
-6. 丢弃全部 `utm_*` 参数，以及 `fbclid` `gclid` `dclid` `msclkid` `mc_cid` `mc_eid` `igshid` `yclid` `_ga` `_gl`。
-7. **丢弃 fragment**。
-8. path 为空时取 `/`。
+必须实现：①scheme 必须为 `http` 或 `https`，否则拒绝；②必须有 hostname；③禁止包含 username 或 password；④主机名转小写、去除末尾 `.`，IDNA 编码为 ASCII；⑤默认端口（http:80 / https:443）必须省略；⑥丢弃全部 `utm_*` 参数，以及 `fbclid` `gclid` `dclid` `msclkid` `mc_cid` `mc_eid` `igshid` `yclid` `_ga` `_gl`；⑦**丢弃 fragment**；⑧path 为空时取 `/`。
 
 ### 4.2 域名归一化
 
-1. 去空白、转小写、去末尾 `.`。
-2. 含 `://` 或 `/` 时取 hostname。
-3. 形如 `host:port` 且不以 `[` 开头时取 `:` 前部分。
-4. 空值拒绝。
-5. 合法 IP 字面量原样返回。
-6. 否则按 IDNA 编码；失败拒绝。
-7. 任一 label 为空或长度 > 63 拒绝。
-8. 任一 label 以 `-` 开头或结尾拒绝。
+①去空白、转小写、去末尾 `.`；②含 `://` 或 `/` 时取 hostname；③形如 `host:port` 且不以 `[` 开头时取 `:` 前部分；④空值拒绝；⑤合法 IP 字面量原样返回；⑥否则按 IDNA 编码，失败拒绝；⑦任一 label 为空或长度 > 63 拒绝；⑧任一 label 以 `-` 开头或结尾拒绝。
 
 ### 4.3 下载目标安全检查
 
@@ -329,9 +267,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | 主机为 `localhost` / `localhost.localdomain` | 防误将本机服务当作媒体源 |
 | 主机不是全局单播地址 | 防误将本机服务当作媒体源 |
 
-**"不是全局单播"必须按具体集合判定，不能直接照抄 Go 的 `IsGlobalUnicast()`**——它对 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 返回 `true`，照字面实现会**漏掉整个内网**。
-
-必须拒绝的集合：
+**"不是全局单播"必须按具体集合判定，不能直接照抄 Go 的 `IsGlobalUnicast()`**——它对 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 返回 `true`，照字面实现会**漏掉整个内网**。必须拒绝的集合：
 
 | 类别 | 范围 |
 | --- | --- |
@@ -345,20 +281,16 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | 情况 | 处置 |
 | --- | --- |
 | 主机名字面量命中上表 | 拒绝，`blocked_local_target` |
-| DNS 解析失败或超时 | **拒绝**（不重试、不放行），`invalid_url` |
-| 解析出多个地址 | **任一**命中上表即拒绝 |
+| 解析出多个地址 | **任一**命中上表即拒绝，`blocked_local_target` |
+| DNS 解析失败或超时 | **拒绝**（不重试、不放行），`invalid_url`；**例外**：系统代理启用且解析出了代理地址时**放行**，并记 `event=dns_lookup_failed_proxy_allowed`——实际出站由代理完成，本机解析失败不代表目标不可达 |
+
+代理启用只放宽**解析失败**这一种情况：主机名字面量、以及解析成功但命中上表拒绝集合的地址仍然拒绝（SSRF 边界不因代理放宽）。
 
 **只检查提交的那一条 URL 的主机**。这是防"程序被页面误导去访问本机服务"的 bug，不是完整的 SSRF 防护体系。
 
 ### 4.4 输出文件名
 
-`output_name` 必须：
-
-1. 去除 `\ / : * ? " < > |` 与控制字符。
-2. 去除首尾空白与点号。
-3. 拒绝 Windows 保留名（`CON` `PRN` `AUX` `NUL` `COM1-9` `LPT1-9`，不分大小写）。
-4. 长度上限 **150** 字符（为路径与后缀预留空间）。
-5. 清洗后为空则回退到内容 ID 或时间戳。
+`output_name` 必须：①去除 `\ / : * ? " < > |` 与控制字符；②去除首尾空白与点号；③拒绝 Windows 保留名（`CON` `PRN` `AUX` `NUL` `COM1-9` `LPT1-9`，不分大小写）；④长度上限 **150** 字符（为路径与后缀预留空间）；⑤清洗后为空则回退到内容 ID 或时间戳。
 
 ### 4.5 长度与数量上限
 
@@ -376,6 +308,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 ### 4.6 浏览器中转的上限（P6，见 [05 §4.4](05-DOWNLOAD.md)）
 
 **这组常量只有一处定义**，扩展端预检与桌面端复核都必须引用它们，不得各写一份（[05 §4.5](05-DOWNLOAD.md) 与 [04 §2.5](04-INTERFACES.md) 只做引用，不重复定义）。
+
 | 项 | 上限 | 说明 |
 | --- | --- | --- |
 | 单次分片请求体 | **1 MB** | 唯一不受「本地 API 请求体 256 KB」约束的请求体 |
@@ -394,7 +327,6 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | 文件个数 | **12** | 目录内最多 12 个 `capture-*.jsonl` |
 
 采集内容是**完整快照**（不是结构摘要）：完整 URL（含签名 query）、请求头 / 响应头值、请求体摘要、`document.cookie`、Web Storage、页面 HTML 与 video 全字段（[12 §4.3](12-CONVENTIONS.md) 的唯一显式例外）。**落盘文件是敏感文件**：只允许本地排障，不要分享或提交；排障后建议清空 `debug/` 目录（按 8 MB/文件、1 MB/条估算，约 8 条就会轮转一次文件）。
-
 **缓存归属（2026-10-17 起）**：`debug\capture-*.jsonl` 算进程序缓存的统计与清理——`CacheStatus` 报 `debugBytes`/`debugFiles`，手动「清理缓存」全删、按保留期清理只删超过 `cache_retention_days`（默认 3 天）的文件。两个保留期同时存在：`debug` 包自身按 **7 天/12 个**轮转，缓存清理按**用户设置**（通常更早）清理，取更早生效。非本包命名的文件（如手写的 `notes.txt`）不统计、不删除（归属证明）。
 
 ---
@@ -425,10 +357,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | TLS 会话密钥 |
 
 **允许落盘**：程序自己的产物路径（`final_path`、`preview_path`、`jobs.file_path`）、归一化后的页面地址、可读质量标签。
-
-**开发者调试采集（`debug/`）是唯一显式例外**：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录**完整值**——Cookie / `Authorization` / 完整签名 URL（含 query）/ 请求头值 / `document.cookie` / Web Storage / 页面 HTML 等（完整清单与上限见 [04 §2.7](04-INTERFACES.md)、[12 §4.3](12-CONVENTIONS.md)）。原因是半脱敏快照无法定位签名、Cookie 或请求头相关问题。**业务表、索引、迁移日志、普通日志与其它诊断导出仍严格遵守上面的禁止记录规则**。落盘文件是**敏感文件**：只允许本地排障，不要分享、不要提交仓库、不要贴到 issue/聊天；排障后建议清空 `debug/` 目录。
-
-**有条件允许**：为把凭据传给外部工具而创建的临时文件。必须满足：位于程序自己的临时目录、权限收紧、用后立即删除、不放入命令行。这是功能需要，不是绝对禁令的例外。
+**开发者调试采集（`debug/`）是唯一显式例外**：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录**完整值**——Cookie / `Authorization` / 完整签名 URL（含 query）/ 请求头值 / `document.cookie` / Web Storage / 页面 HTML 等（完整清单与上限见 [04 §2.7](04-INTERFACES.md)、[12 §4.3](12-CONVENTIONS.md)）。原因是半脱敏快照无法定位签名、Cookie 或请求头相关问题。**业务表、索引、迁移日志、普通日志与其它诊断导出仍严格遵守上面的禁止记录规则**。落盘文件是**敏感文件**：只允许本地排障，不要分享、不要提交仓库、不要贴到 issue/聊天；排障后建议清空 `debug/` 目录。**有条件允许**：为把凭据传给外部工具而创建的临时文件。必须满足：位于程序自己的临时目录、权限收紧、用后立即删除、不放入命令行。这是功能需要，不是绝对禁令的例外。
 
 > 说明：简化前曾把"用户绝对路径"也列入禁止范围，这与必须持久化文件路径相冲突。现在明确区分：**路径可以落盘，也可以出现在本地日志中便于排错，但不得进入诊断导出与用户可见错误消息**。
 
@@ -451,8 +380,6 @@ CREATE TABLE IF NOT EXISTS site_rules (
 
 | # | 项 | 何时确认 |
 | --- | --- | --- |
-| ~~D1~~ | ~~扩展的固定 Origin 值~~ **已定**：值、`manifest.key` 与生成方式见 [07 §1.1](07-EXTENSION.md)（不在本文复制） | 已解决 |
-| ~~D2~~ | ~~`stream_plan` 的精确 JSON 结构~~ **已定（阶段 2 提前，完整字段阶段 3 补齐）**：阶段 2 的最小可用结构、字段表与禁止内容见 **§2.1.1** | 已解决 |
+| ~~D1~~ · ~~D2~~ | ~~扩展的固定 Origin 值~~ **已定**：值、`manifest.key` 与生成方式见 [07 §1.1](07-EXTENSION.md)（不在本文复制）；~~`stream_plan` 的精确 JSON 结构~~ **已定（阶段 2 提前，完整字段阶段 3 补齐）**：阶段 2 的最小可用结构、字段表与禁止内容见 **§2.1.1** | 已解决 |
 | ~~D3~~ | ~~默认输出目录的最终路径~~ **已定**：**系统 Downloads 目录**（Windows 已知文件夹 `FOLDERID_Downloads`，可能被重定向到任意盘）下的 `留底下载器\`，含 `临时\<plan_id>\`、`预览\`、`已完成\` 三个子目录；取不到已知文件夹时回退 `%USERPROFILE%\Downloads\留底下载器\`——权威定义见 [01 §8](01-ARCHITECTURE.md)。**不得**用 `os.UserHomeDir()+Downloads` 硬拼（实测本机 Downloads 被重定向到 `E:\Users\MSI\Downloads`） | 已解决 |
-| ~~D4~~ | ~~缓存保留期默认值（当前设 30 天）~~ **已定**：默认 **3** 天（2026-10-17 由 30 改 3，因为缓存统计与清理现在含开发者调试采集），范围 `0–365`；`0` 表示关闭自动清理而**手动清理照常可用**。判据是 `临时`/`预览`/`debug\capture-*.jsonl` 下条目的**修改时间**早于 `现在 − 保留期`；作用域是这三个位置（不含 `logs\`，日志保留量见 [12 §4.5](12-CONVENTIONS.md)）；自动清理每小时一轮、改设置无需重启。契约见 B-407，验收见 T-FS-07 | 已解决 |
-| ~~D5~~ | ~~是否需要"清空历史记录"的批量删除语义~~ **已定：不做**。阶段 3 的清理只覆盖缓存目录（`临时`/`预览`/`debug\capture-*.jsonl`），计划记录仍逐条删除（`/api/plan/remove`）：批量删历史没有逐条归属证据（B-402/B-405 要求"记录与文件匹配"才可删），而 README 的 14 条用户需求里也没有这一项。若将来要做，必须先在本文与 [02](02-BEHAVIOR.md) 补归属判据 | 已解决 |
+| ~~D4~~ · ~~D5~~ | ~~缓存保留期默认值（当前设 30 天）~~ **已定**：默认 **3** 天（2026-10-17 由 30 改 3，因为缓存统计与清理现在含开发者调试采集），范围 `0–365`；`0` 表示关闭自动清理而**手动清理照常可用**。判据是 `临时`/`预览`/`debug\capture-*.jsonl` 下条目的**修改时间**早于 `现在 − 保留期`；作用域是这三个位置（不含 `logs\`，日志保留量见 [12 §4.5](12-CONVENTIONS.md)）；自动清理每小时一轮、改设置无需重启。契约见 B-407，验收见 T-FS-07。~~是否需要"清空历史记录"的批量删除语义~~ **已定：不做**。阶段 3 的清理只覆盖缓存目录（`临时`/`预览`/`debug\capture-*.jsonl`），计划记录仍逐条删除（`/api/plan/remove`）：批量删历史没有逐条归属证据（B-402/B-405 要求"记录与文件匹配"才可删），而 README 的 14 条用户需求里也没有这一项。若将来要做，必须先在本文与 [02](02-BEHAVIOR.md) 补归属判据 | 已解决 |

@@ -53,7 +53,7 @@ func Acquire() (*Instance, bool, error) {
 		return nil, false, fmt.Errorf("创建单实例互斥体失败: %w", callErr)
 	}
 	if errors.Is(callErr, errAlreadyExists) {
-		procCloseHandle.Call(h)
+		_, _, _ = procCloseHandle.Call(h)
 		if wakeErr := Wake(); wakeErr != nil {
 			return nil, false, wakeErr
 		}
@@ -62,12 +62,12 @@ func Acquire() (*Instance, bool, error) {
 
 	wakePtr, err := syscall.UTF16PtrFromString(wakeEventName)
 	if err != nil {
-		procCloseHandle.Call(h)
+		_, _, _ = procCloseHandle.Call(h)
 		return nil, false, fmt.Errorf("创建唤醒事件失败: %w", err)
 	}
 	ev, _, callErr := procCreateEventW.Call(0, 0, 0, uintptr(unsafe.Pointer(wakePtr)))
 	if ev == 0 {
-		procCloseHandle.Call(h)
+		_, _, _ = procCloseHandle.Call(h)
 		return nil, false, fmt.Errorf("创建唤醒事件失败: %w", callErr)
 	}
 
@@ -85,7 +85,7 @@ func Wake() error {
 	if h == 0 {
 		return fmt.Errorf("发送唤醒事件失败: %w", callErr)
 	}
-	defer procCloseHandle.Call(h)
+	defer func() { _, _, _ = procCloseHandle.Call(h) }()
 	if r, _, callErr := procSetEvent.Call(h); r == 0 {
 		return fmt.Errorf("发送唤醒事件失败: %w", callErr)
 	}
@@ -114,11 +114,11 @@ func (i *Instance) Wait(ctx context.Context, onWake func()) {
 // Close 释放句柄；释放互斥体即允许下一个实例取得所有权。
 func (i *Instance) Close() {
 	if i.wake != 0 {
-		procCloseHandle.Call(uintptr(i.wake))
+		_, _, _ = procCloseHandle.Call(uintptr(i.wake))
 		i.wake = 0
 	}
 	if i.mutex != 0 {
-		procCloseHandle.Call(uintptr(i.mutex))
+		_, _, _ = procCloseHandle.Call(uintptr(i.mutex))
 		i.mutex = 0
 	}
 }

@@ -541,6 +541,13 @@ async function eagleBridgeCreatePlan(items, options = {}) {
         throw new Error("检测到 DRM 保护，本程序不会下载或尝试绕过");
     }
     const first = items[0];
+    // 清单模式选定的清晰度档位（`1080p`）：桌面端 `selectManifestVariant` 按高度
+    // 精确选 HLS/DASH 变体，匹配不到报 `manifest_no_matching_stream` 且不降级。
+    // 其它模式没有档位语义，这里归一为空串，避免把 tracks 模式的 quality 标签
+    // （可能是任意显示文本）误当清单高度发过去。
+    const qualityLabel = /^\d{2,5}p$/i.test(String(options.qualityLabel || ""))
+        ? String(options.qualityLabel).toLowerCase()
+        : "";
     const payload = {
         pageUrl: String(first.resolver === "page" ? first.url : (first.webUrl || first.initiator || "")),
         pageTitle: String(first._title || first.title || ""),
@@ -553,6 +560,7 @@ async function eagleBridgeCreatePlan(items, options = {}) {
         deleteAfterImport: options.deleteAfterImport === true,
         tabId: Number.isInteger(first.tabId) ? first.tabId : null,
         browserDownloadMode: options.browserDownloadMode === true,
+        qualityLabel,
         streams: items.map(eagleBridgePublicStream),
         runtimeHeaders: items.map(item => {
             const headers = eagleBridgePlanHeaders(item);

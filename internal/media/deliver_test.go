@@ -340,7 +340,11 @@ func TestRun_CancelCleansOnlyItsOwnPlanDir(t *testing.T) {
 	<-handlerStarted
 	cancel()
 	close(release)
-	<-errCh
+	// 这里只为等 Run 返回（取消路径的产物清理在下面断言）。取消导致的错误属预期，
+	// 记下来便于失败时定位，但不作为断言条件。
+	if err := <-errCh; err != nil {
+		t.Logf("取消后 Run 返回: %v", err)
+	}
 
 	if _, err := os.Stat(otherFile); err != nil {
 		t.Errorf("不得清理别的计划的产物（%v）", err)

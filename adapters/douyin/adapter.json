@@ -26,7 +26,12 @@
     ],
     "primarySelection": "current-player",
     "allowDirectStream": true,
-    "requireBlobSource": false
+    "requireBlobSource": false,
+    "allowUnboundStream": true,
+    "unboundStreamRoles": [
+      { "match": "media-audio", "role": "audio" },
+      { "match": "media-video", "role": "video" }
+    ]
   },
   "title": {
     "template": "{nickname} - {description}",
@@ -41,6 +46,37 @@
       "selectors": ["[data-e2e=\"video-desc\"]"],
       "attribute": "text"
     }
+  },
+  "pageData": {
+    "hooks": [
+      {
+        "urlPattern": "aweme/v1/web/aweme/detail",
+        "titlePaths": ["aweme_detail.desc"],
+        "coverPaths": ["aweme_detail.video.cover.url_list[0]"],
+        "groupKeyPaths": ["aweme_detail.aweme_id"],
+        "durationPaths": ["aweme_detail.video.duration"],
+        "durationDivisor": 1000,
+        "streams": [
+          {
+            "role": "video",
+            "path": "aweme_detail.video",
+            "urlPaths": ["play_addr.url_list[0]"],
+            "idPath": "play_addr.height",
+            "sizePath": "play_addr.data_size",
+            "qualityMap": { "1080": "1080P", "720": "720P", "540": "540P" },
+            "ext": "mp4"
+          },
+          {
+            "role": "audio",
+            "path": "aweme_detail.video.bit_rate_audio[]",
+            "urlPaths": ["audio_meta.url_list.main_url", "audio_meta.url_list.backup_url"],
+            "idPath": "audio_meta.bitrate",
+            "sizePath": "audio_meta.size",
+            "ext": "m4a"
+          }
+        ]
+      }
+    ]
   },
   "resolve": {
     "engine": "yt-dlp",

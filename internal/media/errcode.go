@@ -59,6 +59,12 @@ const (
 	CodeDownloadFailed Code = "download_failed"
 	// CodeDiskFull：磁盘满。清理本次临时产物后转 `failed`，**不自动重试**（[05 §4.1]）。
 	CodeDiskFull Code = "disk_full"
+	// CodeRedirectCrossOrigin：取字节过程中的 HTTP 重定向因**跨源**（scheme、host、
+	// port 任一不同）被 [sameHostRedirectOnly] 拒绝而中止（[05 §4.1]、[17 §4.2.1]）。
+	//
+	// 不可重试（[05 §7.2]）：这是安全策略的主动拒绝，重试只会再被拒绝一次；
+	// 把它与普通网络失败分开，用户才看得到"地址跳向了别处"而不是"网络不好"。
+	CodeRedirectCrossOrigin Code = "download_redirect_cross_origin"
 )
 
 // [05 §7.1] 可重试：页面解析类（[05 §4.2]）。
@@ -122,6 +128,8 @@ var codeMessages = map[Code]string{
 	CodeHeadersTooLarge:          "登录信息过大，无法用于这次下载",
 	CodeSubtitleDownloadFailed:   "字幕没有下载完成，请稍后重试",
 	CodeSubtitleTooLarge:         "字幕文件超过 50 MB，无法下载",
+	// 与 internal/service 的同名消息**必须逐字一致**（[05 §7.4]）。
+	CodeRedirectCrossOrigin: "下载地址跳转到了不同来源，已中止以保护请求凭据",
 }
 
 // Message 返回错误码的可安全展示消息（[05 §7.4]）。
@@ -231,13 +239,64 @@ func RetryableError(err error) bool {
 	return Retryable(code)
 }
 
-// logFailure 记一条失败事件（[12 §4.1] 的固定字段）。
+// 下载失败日志的可观测性枚举（[17 §4.3]）。
+//
+// 字段名与取值域以 [17 §4.3] 为准；两个值都**刻意是稳定枚举**：日志按它们
+// 聚合与告警，自由文本会让聚合失效。两者都不得是空串或 unknown。
+const (
+	// RedirectPolicySameOrigin 是当前唯一的重定向策略名——只允许同源跟随
+	// （[05 §4.1]、B-304）。新增策略必须先改 05 的策略描述再改这里。
+	RedirectPolicySameOrigin = "same_origin_only"
+	// ProxyModeSystem 表示本次取字节经过 Windows 系统代理（B-314）。
+	ProxyModeSystem = "system"
+	// ProxyModeDirect 表示本次取字节直连：系统代理未启用、读取失败退化为直连，
+	// 或装配层没有注入（[17 §4.3] 的 R3）。
+	ProxyModeDirect = "direct"
+)
+
+// FailureObservability 是 event=download_failed 日志里除码之外的固定观测字段
+// （[17 §4.3]）。
+//
+// 它只有两个**稳定枚举**值，刻意不含 URL、重定向目标、代理地址与请求头
+// （B-722 / [12 §3.3]）：跨源重定向的排错只需要知道"策略是同源、走了哪条
+// 代理路径"，不需要知道具体主机——后者正是日志里不该出现的东西。
+type FailureObservability struct {
+	// RedirectPolicy 是本次取字节生效的重定向策略，取值见 [RedirectPolicySameOrigin]。
+	RedirectPolicy string
+	// ProxyMode 是本次取字节的代理路径，取值见 [ProxyModeSystem] / [ProxyModeDirect]。
+	ProxyMode string
+}
+
+// normalized 把零值或非法值收敛到合法枚举（[17 §4.3] 的 R1）。
+//
+// R1 要求每条 event=download_failed 都带这两个字段且不允许空串/unknown：
+// 构造期（[New]）与记录期（[logFailure]）都走这一处，调用方漏传也漏不掉。
+// 未知重定向策略只有同源一种（新增策略要先改 [05 §4.1]）；
+// 未知代理模式按直连处理——没有注入就等于没有"经系统代理"这条路径。
+func (o FailureObservability) normalized() FailureObservability {
+	if o.RedirectPolicy != RedirectPolicySameOrigin {
+		o.RedirectPolicy = RedirectPolicySameOrigin
+	}
+	if o.ProxyMode != ProxyModeSystem {
+		o.ProxyMode = ProxyModeDirect
+	}
+	return o
+}
+
+// logFailure 记一条失败事件（[12 §4.1] 的固定字段 + [17 §4.3] 的两个观测字段）。
 //
 // **刻意只记 plan_id 与码，不记 URL、路径、请求头**（B-303 / B-722）。
+// `obs` 的两个值都是稳定枚举，不含重定向目标与代理地址（[17 §4.3] 的禁止项）；
+// 零值在这里被 [FailureObservability.normalized] 收敛成合法枚举，不会输出空串。
 // cause 可能来自 net/http，本包调用方需保证它不带秘密——本包自己构造的 cause
 // 只用状态码与本地错误，不含 URL。
-func logFailure(code Code, planID string, cause error) {
-	attrs := []any{"component", "download", "event", "download_failed", "code", string(code)}
+func logFailure(code Code, planID string, obs FailureObservability, cause error) {
+	obs = obs.normalized()
+	attrs := []any{
+		"component", "download", "event", "download_failed", "code", string(code),
+		"redirect_policy", obs.RedirectPolicy,
+		"proxy_mode", obs.ProxyMode,
+	}
 	if planID != "" {
 		attrs = append(attrs, "plan_id", planID)
 	}

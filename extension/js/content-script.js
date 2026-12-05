@@ -738,21 +738,50 @@
     // `pageData` 已经上报过的地址（[14 §5.5]）：同一地址只报一次，避免播放器每次
     // DOM 变动都重复入列。
     const _pageDataSent = new Set();
+    // `pageData.request`（页面 API 二次请求）的两级去重：
+    // - `_pageApiSent` 记**画质标识**（`dedupeKey`）而不是签名地址 —— 签名每次刷新
+    //   都不一样，按地址去重会让同一档位反复入列；
+    // - `_pageApiAttempts` 限制同一请求最多发 2 次（CDN/接口偶发失败可重试一次），
+    //   成功后把地址记进 `_pageApiDone`，同一个调度周期里不再重复请求。
+    const _pageApiSent = new Set();
+    const _pageApiAttempts = new Map();
+    const _pageApiDone = new Set();
+    const _pageApiAttemptCap = 2;
 
     /**
      * 页面内联数据通道（`pageData`，[14 §5.5] / A-121）。
      *
-     * 内容脚本只把"读哪些全局量 / 哪种内联脚本标记"交给背景侧，由它在页面主世界只读地
-     * 取一次；拿到 JSON 后按声明的 `streams` 产出候选。**没有声明、取不到、解析失败、
-     * 为空、超限**都静默降级（A-122），既不影响上面那条通用发现路径，也不产出任何候选。
+     * 内容脚本只把"读哪些全局量 / 哪种内联脚本标记 / 哪个带 id 的 JSON 脚本"交给背景侧，
+     * 由它在页面主世界只读地取一次；拿到 JSON 后按声明的 `streams` 产出候选。**没有声明、
+     * 取不到、解析失败、为空、超限**都静默降级（A-122），既不影响上面那条通用发现路径，
+     * 也不产出任何候选。
      */
-    function reportDeclaredPageData(logic, adapter, declaredMetadata) {
+    function reportDeclaredPageData(logic, adapter, declaredMetadata, onResult) {
         const declaration = logic?.pageDataDeclaration?.(adapter);
-        if (!declaration || !declaration.usable) return;
+        if (!declaration || !declaration.usable) {
+            if (onResult) onResult(false);
+            return;
+        }
         const pageCover = metadataArtwork()[0] || "";
         const pageTitle = metadataTitle() || String(document.title || "");
+        // 内联数据取不到时，二次请求通道可能仍然成立：`request` 只依赖内建页面变量
+        // （URL 模板里只有 `{videoId}` / `{pageUrl}` 之类，params 为空）时，这次请求本身
+        // 不读页面数据。观看页正是这种情形——没有内联播放器配置，只能改成"由背景侧取
+        // 播放器页 HTML，再按脚本标记抽 JSON"；这条通道不该等内联数据。
+        // 需要页面参数的站点保持原重试行为（页面数据晚到时还要再试），不在这里放弃。
+        const requestWithoutPageData = () => {
+            const request = declaration.request;
+            if (!request || !request.usable) return false;
+            if (Object.keys(request.params || {}).length > 0) return false;
+            postDeclaredPageApi(logic, adapter, declaration, null, pageTitle, pageCover);
+            if (onResult) onResult(true);
+            return true;
+        };
         const settle = (pageData) => {
-            if (!pageData) return;
+            if (!pageData) {
+                if (!requestWithoutPageData() && onResult) onResult(false);
+                return;
+            }
             let candidates = [];
             try {
                 candidates = logic.pageDataStreamCandidates?.(adapter, pageData, { pageUrl: location.href }) || [];
@@ -792,17 +821,265 @@
                     }
                 }, () => { void chrome.runtime.lastError; });
             }
+            // 页面数据里只有参数、真身在接口里的站点：接着走二次请求（声明写了才走）。
+            postDeclaredPageApi(logic, adapter, declaration, pageData, pageTitle, pageCover);
+            // 帧内入口（`startFramePageDataReporting`）靠这个回调判断"这次是否真的
+            // 上报了"：读到数据但零候选、也没有二次请求通道，说明内联数据可能还没
+            // 写全，交给下一次重试。顶层调用不传回调，行为不变。
+            if (onResult) {
+                onResult(candidates.length > 0 || Boolean(declaration.request && declaration.request.usable));
+            }
         };
         try {
             chrome.runtime.sendMessage({
                 Message: "collectPageData",
                 globals: declaration.globals,
-                scriptMarkers: declaration.scriptMarkers
+                scriptMarkers: declaration.scriptMarkers,
+                jsonScripts: declaration.jsonScripts
+            }, function (response) {
+                if (chrome.runtime.lastError) {
+                    if (onResult) onResult(false);
+                    return;
+                }
+                if (response && response.ok) settle(response.data);
+                else if (!requestWithoutPageData() && onResult) onResult(false);
+            });
+        } catch (_error) {
+            if (onResult) onResult(false);
+            /* 通道不可用即当没有这段声明（A-122）。 */
+        }
+    }
+
+    /**
+     * 页面 API 二次请求通道（`pageData.request`）。
+     *
+     * 声明决定"请求哪个接口、参数从页面数据哪条路径来、响应哪个数组是档位"；内容脚本
+     * 只负责渲染出一次只读 GET 交给背景侧发送（扩展上下文不受页面 CORS 限制），再把
+     * 响应按声明变成候选。**没有声明、参数缺失、请求失败/超时、响应不是 JSON、没有
+     * 可用档位**一律静默放弃（A-122）。
+     */
+    function postDeclaredPageApi(logic, adapter, declaration, pageData, pageTitle, pageCover) {
+        if (!declaration.request || !declaration.request.usable) return;
+        let request = null;
+        try {
+            // `videoId` 是内建模板变量：由适配器身份规则从当前页面地址解析（观看页
+            // `/<id>` 就是 id 来源），请求地址不必先有内联数据才能渲染。
+            const videoId = logic.videoIdFromAdapterSignals?.(adapter, { pageUrl: location.href }) || "";
+            request = logic.pageDataApiRequest?.(declaration, pageData, { pageUrl: location.href, videoId });
+        } catch (_error) {
+            request = null;
+        }
+        if (!request || !request.url) return;
+        if (_pageApiDone.has(request.url)) return;
+        if ((_pageApiAttempts.get(request.url) || 0) >= _pageApiAttemptCap) return;
+        _pageApiAttempts.set(request.url, (_pageApiAttempts.get(request.url) || 0) + 1);
+        try {
+            chrome.runtime.sendMessage({
+                Message: "collectPageApiData",
+                request: {
+                    url: request.url,
+                    headers: request.headers,
+                    // HTML 模式（整页 HTML 响应）与凭据口径都来自声明，缺省值保持旧行为。
+                    html: request.html === true,
+                    credentials: request.credentials === "include" ? "include" : "omit"
+                }
             }, function (response) {
                 if (chrome.runtime.lastError) { return; }
-                if (response && response.ok) settle(response.data);
+                if (!response || response.ok !== true) return;
+                _pageApiDone.add(request.url);
+                let apiData = response.data;
+                if (typeof response.html === "string") {
+                    // HTML 模式：响应是整页 HTML，内联 JSON 要按声明里的脚本标记抽取；
+                    // 抽不到（反爬页 / 非播放器页 / 页面改版）就静默放弃（A-122）。
+                    try {
+                        apiData = logic.pageDataHtmlMarkerJson?.(response.html, declaration.request.scriptMarkers);
+                    } catch (_error) {
+                        apiData = null;
+                    }
+                    if (!apiData) return;
+                }
+                let candidates = [];
+                try {
+                    candidates = logic.pageDataApiCandidates?.(declaration, apiData, {
+                        pageUrl: location.href,
+                        title: pageTitle,
+                        cover: pageCover
+                    }) || [];
+                } catch (_error) {
+                    candidates = [];
+                }
+                for (const candidate of candidates) {
+                    if (!candidate || !candidate.url) continue;
+                    // 去重键是稳定画质标识，不是签名地址（[14 §5.5]）。
+                    const dedupeKey = candidate.dedupeKey || `page_api:${candidate.streamId || candidate.url}`;
+                    if (_pageApiSent.has(dedupeKey)) continue;
+                    _pageApiSent.add(dedupeKey);
+                    // 媒体下载头：页面上下文打底，声明里的 `mediaHeaders`（如跨域 CDN 的
+                    // 主页 Referer）覆盖同名项；只传背景侧/下载器认得的白名单头。
+                    const requestHeaders = {
+                        referer: location.href,
+                        origin: location.origin,
+                        "user-agent": navigator.userAgent
+                    };
+                    const declaredHeaders = candidate.requestHeaders && typeof candidate.requestHeaders === "object"
+                        ? candidate.requestHeaders
+                        : {};
+                    for (const name of ["referer", "origin", "authorization", "cookie", "user-agent"]) {
+                        const value = declaredHeaders[name];
+                        if (typeof value === "string" && value) requestHeaders[name] = value;
+                    }
+                    // 只带后端认识的 mediaMeta 字段：**不设 `resolver`**（`page` 是页面解析
+                    // 占位，UI 只接受 pathname 以数字 id 结尾的地址）；声明给了 role 才带，
+                    // 否则让 UI 按 MIME 当作独立视频、默认整段直下。
+                    const mediaMeta = {
+                        streamId: candidate.streamId || "",
+                        title: candidate.title || pageTitle,
+                        label: candidate.label || "",
+                        thumbnailUrl: candidate.thumbnailUrl || pageCover,
+                        groupKey: candidate.groupKey || candidate.streamId || "",
+                        qualitySource: "page_api",
+                        drm: Boolean(candidate.drm)
+                    };
+                    if (candidate.role) mediaMeta.role = candidate.role;
+                    if (Number.isFinite(candidate.duration) && candidate.duration > 0) mediaMeta.duration = candidate.duration;
+                    if (Number.isFinite(candidate.size) && candidate.size > 0) mediaMeta.estimatedSize = candidate.size;
+                    chrome.runtime.sendMessage({
+                        Message: "addMedia",
+                        url: candidate.url,
+                        href: location.href,
+                        extraExt: candidate.extraExt || "",
+                        mime: candidate.role === "audio" ? "audio/mp4" : "video/mp4",
+                        requestId: `page-api-${candidate.streamId || _pageApiSent.size}`,
+                        requestHeaders,
+                        mediaMeta
+                    }, () => { void chrome.runtime.lastError; });
+                }
             });
         } catch (_error) { /* 通道不可用即当没有这段声明（A-122）。 */ }
+    }
+
+    // ——— 页面 hook 通道（`pageData.hooks`，[14 §5.5] 的扩展）———
+    //
+    // 页面自己发出的签名接口响应只有页面能拿到（扩展无法复现签名，纯 HTTP 请求会被
+    // 拒绝）。MAIN world 的 `js/page-hook.js` 拦截页面 XHR/fetch 的 JSON 响应后
+    // postMessage 回来，这里按声明把它变成候选。拦截哪些地址、怎么从响应里取值全部
+    // 来自 adapter.json；本文件不含站点名（07 §2 / A-105）。
+    const PAGE_HOOK_CONFIG_MESSAGE = "liudi-page-hook-config";
+    const PAGE_HOOK_DATA_MESSAGE = "liudi-page-hook-data";
+    const PAGE_HOOK_READY_MESSAGE = "liudi-page-hook-ready";
+    // 已上报过的画质标识（`dedupeKey`）：同一页面会重复请求详情接口，签名直链每次
+    // 都不同，按地址去重会让同一档位反复入列。
+    const _pageHookSent = new Set();
+    // 已下发的配置（`patterns` 拼接）。页面 hook 就绪（READY）时清空以强制重发。
+    var _pageHookConfigKey = "";
+
+    /**
+     * 把 `pageData.hooks` 的 URL 匹配串下发给 MAIN world 的页面 hook；配置没变化
+     * 时不重复 postMessage。没有声明 hooks 的页面什么都不做（普通页面零开销）。
+     */
+    function configurePageHook(logic) {
+        if (!logic?.pageDataHookConfig) return;
+        requestSiteAdapters(function () {
+            let config = null;
+            try {
+                config = logic.pageDataHookConfig(adapterForCurrentPage(logic));
+            } catch (_error) {
+                config = null;
+            }
+            const patterns = Array.isArray(config?.patterns)
+                ? config.patterns.filter(pattern => typeof pattern === "string" && pattern)
+                : [];
+            if (!patterns.length) return;
+            const key = patterns.join("\n");
+            if (key === _pageHookConfigKey) return;
+            _pageHookConfigKey = key;
+            try {
+                window.postMessage({ type: PAGE_HOOK_CONFIG_MESSAGE, patterns }, "*");
+            } catch (_error) { /* 页面 hook 不可用即当没有这段声明（A-122）。 */ }
+        });
+    }
+
+    /**
+     * 页面 hook 收到的响应 → 候选 → `addMedia`。
+     *
+     * 形状与 `postDeclaredPageApi` 一致：**不设 `resolver`**（声明直链是独立媒体，
+     * 交给桌面端按 MIME/扩展名处理），`requestHeaders` 以页面上下文打底、声明里的头
+     * 覆盖同名项（签名直链常按 Referer 防盗链）。
+     */
+    function reportPageHookCandidates(logic, message) {
+        let candidates = [];
+        try {
+            candidates = logic.pageDataHookCandidates?.(adapterForCurrentPage(logic), message.payload, {
+                url: message.url,
+                pageUrl: location.href
+            }) || [];
+        } catch (_error) {
+            candidates = [];
+        }
+        if (!candidates.length) return;
+        const pageTitle = metadataTitle() || String(document.title || "");
+        for (const candidate of candidates) {
+            if (!candidate || !candidate.url) continue;
+            const dedupeKey = candidate.dedupeKey || `page_hook:${candidate.streamId || candidate.url}`;
+            if (_pageHookSent.has(dedupeKey)) continue;
+            _pageHookSent.add(dedupeKey);
+            const requestHeaders = {
+                referer: location.href,
+                origin: location.origin,
+                "user-agent": navigator.userAgent
+            };
+            const declaredHeaders = candidate.requestHeaders && typeof candidate.requestHeaders === "object"
+                ? candidate.requestHeaders
+                : {};
+            for (const name of ["referer", "origin", "authorization", "cookie", "user-agent"]) {
+                const value = declaredHeaders[name];
+                if (typeof value === "string" && value) requestHeaders[name] = value;
+            }
+            const mediaMeta = {
+                streamId: candidate.streamId || "",
+                title: candidate.title || pageTitle,
+                label: candidate.label || "",
+                thumbnailUrl: candidate.thumbnailUrl || "",
+                groupKey: candidate.groupKey || candidate.streamId || "",
+                qualitySource: "page_hook",
+                drm: Boolean(candidate.drm)
+            };
+            if (candidate.role) mediaMeta.role = candidate.role;
+            if (Number.isFinite(candidate.duration) && candidate.duration > 0) mediaMeta.duration = candidate.duration;
+            if (Number.isFinite(candidate.size) && candidate.size > 0) mediaMeta.estimatedSize = candidate.size;
+            // 轮播帖（同一父帖里的多个视频）：候选带 1-based 视频序号与帖内视频总数，
+            // 必须原样交给弹窗按「视频 N/M」拆分；缺失时不写这两个字段（旧候选由展示层
+            // 退化成 1/1，保持旧行为）。
+            if (Number.isFinite(candidate.mediaIndex) && candidate.mediaIndex > 0) {
+                mediaMeta.mediaIndex = candidate.mediaIndex;
+            }
+            if (Number.isFinite(candidate.mediaCount) && candidate.mediaCount > 0) {
+                mediaMeta.mediaCount = candidate.mediaCount;
+            }
+            chrome.runtime.sendMessage({
+                Message: "addMedia",
+                url: candidate.url,
+                href: location.href,
+                extraExt: candidate.extraExt || "",
+                mime: candidate.role === "audio" ? "audio/mp4" : "video/mp4",
+                requestId: `page-hook-${candidate.streamId || _pageHookSent.size}`,
+                requestHeaders,
+                mediaMeta
+            }, () => { void chrome.runtime.lastError; });
+        }
+    }
+
+    /** 页面 hook 消息：READY 时重发配置，DATA 时上报候选；其余消息不处理。 */
+    function handlePageHookMessage(event) {
+        if (event.source !== window || !event.data || typeof event.data !== "object") return;
+        const type = event.data.type;
+        if (type === PAGE_HOOK_READY_MESSAGE) {
+            _pageHookConfigKey = "";
+            configurePageHook(globalThis.EagleBridgeCandidateLogic);
+            return;
+        }
+        if (type !== PAGE_HOOK_DATA_MESSAGE) return;
+        reportPageHookCandidates(globalThis.EagleBridgeCandidateLogic, event.data);
     }
 
     function schedulePageResolverDiscovery() {
@@ -833,6 +1110,68 @@
         document.addEventListener("loadedmetadata", schedulePageResolverDiscovery, true);
         const observer = new MutationObserver(schedulePageResolverDiscovery);
         observer.observe(document.documentElement || document, { childList: true, subtree: true });
+    }
+
+    // ——— 帧内 pageData 入口（所有帧，不受顶层门禁限制）———
+    //
+    // 页面内联数据可能只写在子帧里（播放器帧自己挂 `playerConfig` 这类全局量），而且
+    // 晚于 document_start 才写入；顶层帧的 DOM 扫描看不到子帧内容。所以 `pageData`
+    // 上报通道**不放进顶层门禁**：每个帧各自向背景侧要一次本帧命中的声明（背景侧按
+    // `sender.frameId` 只采当前帧的主世界），读到数据（产出候选，或声明了二次请求通道）
+    // 就算上报成功并停止重试。DOM video 扫描 / 结构化页面解析 / 位置跟踪仍只在顶层
+    // （见 `discoverPageResolvers` / `startPageResolverDiscovery`）。
+    var _framePageDataStarted = false;
+    var _framePageDataDone = false;
+    var _framePageDataInFlight = false;
+    var _framePageDataTimers = [];
+
+    function stopFramePageDataRetries() {
+        _framePageDataDone = true;
+        for (const timer of _framePageDataTimers.splice(0, _framePageDataTimers.length)) {
+            try { clearTimeout(timer); } catch (_error) { /* 已触发 */ }
+        }
+    }
+
+    /**
+     * 在当前帧尝试上报一次 `pageData`。没有命中适配器、声明不可用、通道失败都静默
+     * 等下一次重试（A-122）；成功一次后不再重试。
+     */
+    function reportFrameDeclaredPageData() {
+        if (_framePageDataDone || _framePageDataInFlight) return false;
+        const logic = globalThis.EagleBridgeCandidateLogic;
+        if (typeof logic?.pageDataDeclaration !== "function" || typeof logic?.matchAdapter !== "function") return false;
+        if (!_siteAdapters) {
+            // 每个帧各自要一次声明（顶层帧拿到的不会共享到子帧）。
+            requestSiteAdapters(() => reportFrameDeclaredPageData());
+            return false;
+        }
+        const adapter = adapterForCurrentPage(logic);
+        if (!adapter) return false;
+        const declaration = logic.pageDataDeclaration(adapter);
+        if (!declaration || !declaration.usable) return false;
+        _framePageDataInFlight = true;
+        reportDeclaredPageData(logic, adapter, null, (reported) => {
+            _framePageDataInFlight = false;
+            if (reported) stopFramePageDataRetries();
+        });
+        return true;
+    }
+
+    /**
+     * 所有帧启动帧内 `pageData` 上报：脚本启动立即一次、`DOMContentLoaded` 一次（两者
+     * 按"已成功上报"去重），再按 250 / 900 / 1800ms 各重试一次——子帧里的内联数据可能
+     * 晚于 document_start 才就绪，一次读不到不能直接放弃。
+     */
+    function startFramePageDataReporting() {
+        if (_framePageDataStarted) return;
+        _framePageDataStarted = true;
+        reportFrameDeclaredPageData();
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", () => reportFrameDeclaredPageData(), { once: true });
+        }
+        [250, 900, 1800].forEach(delay => {
+            _framePageDataTimers.push(setTimeout(() => reportFrameDeclaredPageData(), delay));
+        });
     }
 
     /**
@@ -884,6 +1223,9 @@
             _pageLocationTracker(location.href, { notifyBackground: true });
         }, 750);
     }
+
+    // 帧内 pageData 入口在所有帧启动（顶层门禁只约束 DOM 扫描 / 位置跟踪）。
+    startFramePageDataReporting();
 
     if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", () => {
@@ -955,4 +1297,9 @@
         }
 
     }, { capture: true });
+
+    // 页面 hook：配置在**所有帧**下发（iframe 里的页面也可能自己发接口）；页面主世界
+    // 转来响应后按声明上报候选。该帧没有命中声明时 page-hook.js 不拦截任何响应。
+    window.addEventListener("message", handlePageHookMessage);
+    configurePageHook(globalThis.EagleBridgeCandidateLogic);
 })();

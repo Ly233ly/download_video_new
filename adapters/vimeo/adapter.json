@@ -1,17 +1,17 @@
 {
   "id": "vimeo",
   "name": "Vimeo",
-  "version": 1,
-  "updatedFor": "2026-10",
+  "version": 2,
+  "updatedFor": "2026-12",
   "match": {
     "hosts": ["vimeo.com", "*.vimeo.com"],
     "priority": 100
   },
   "identity": {
     "urlRules": [
-      { "path": "^/(?:video/)?([0-9]{6,12})/?$", "id": "$1" },
-      { "path": "^/(?:video/)?([0-9]{6,12})/[0-9A-Za-z]+/?$", "id": "$1" },
-      { "pattern": "vimeo\\.com/(?:video/)?([0-9]{6,12})", "id": "$1" }
+      { "pattern": "(?:https?:)?//(?:www\\.)?vimeo\\.com/(?:video/)?([0-9]{6,12})/([0-9A-Za-z]+)(?:[/?#]|$)", "id": "$1/$2" },
+      { "pattern": "(?:https?:)?//player\\.vimeo\\.com/video/([0-9]{6,12})\\?(?:[^#\\s]*&)?h=([0-9A-Za-z]+)", "id": "$1/$2" },
+      { "pattern": "(?:https?:)?//(?:www\\.|player\\.)?vimeo\\.com/(?:video/)?([0-9]{6,12})(?:[/?#]|$)", "id": "$1" }
     ],
     "canonical": "https://vimeo.com/{id}",
     "requireId": false
@@ -41,6 +41,45 @@
     "titlePaths": ["playerConfig.video.title"],
     "coverPaths": ["playerConfig.video.thumbnail_url"],
     "groupKeyPaths": ["playerConfig.video.id"],
+    "request": {
+      "url": "https://player.vimeo.com/video/{videoId}",
+      "html": true,
+      "credentials": "include",
+      "scriptMarkers": ["playerConfig"],
+      "titlePaths": ["playerConfig.video.title"],
+      "coverPaths": ["playerConfig.video.thumbnail_url"],
+      "groupKeyPaths": ["playerConfig.video.id"],
+      "durationPaths": ["playerConfig.video.duration"],
+      "streams": [
+        {
+          "role": "video",
+          "path": "playerConfig.request.files.hls.cdns.*",
+          "urlPaths": ["avc_url", "url"],
+          "ext": "m3u8"
+        },
+        {
+          "role": "video",
+          "path": "playerConfig.request.files.dash.cdns.*",
+          "urlPaths": ["avc_url", "url"],
+          "ext": "mpd"
+        },
+        {
+          "role": "video",
+          "path": "playerConfig.request.files.progressive[]",
+          "urlPaths": ["url"],
+          "idPath": "quality",
+          "qualityMap": {
+            "240p": "240P",
+            "360p": "360P",
+            "480p": "480P",
+            "540p": "540P",
+            "720p": "720P",
+            "1080p": "1080P"
+          },
+          "ext": "mp4"
+        }
+      ]
+    },
     "streams": [
       {
         "role": "video",

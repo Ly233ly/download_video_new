@@ -248,7 +248,12 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 		// 端口文件是扩展发现本 API 的**唯一**途径（S4）。写不进去就没人找得到它，
 		// 于是一边监听一边不可用——保留一个没人能连的服务没有意义，直接回收。
 		_ = httpServer.Close()
-		<-serve
+		// Serve 的返回值在失败路径上无关紧要（原因已由 writePortFile 给出），
+		// 但它仍是一条可排查的事实，落到日志而不是被静默丢弃。
+		if serveErr := <-serve; serveErr != nil {
+			s.logger.Debug("本地 API 服务循环已结束",
+				"component", "api", "event", "serve_ended", "err", serveErr)
+		}
 		s.mu.Lock()
 		s.started = false
 		s.listener, s.http, s.serve = nil, nil, nil
@@ -311,7 +316,11 @@ func (s *Server) Stop(ctx context.Context) error {
 				_ = httpServer.Close()
 			}
 			if serve != nil {
-				<-serve // 等 Serve 返回，确保没有残留的连接处理 goroutine
+				// 等 Serve 返回，确保没有残留的连接处理 goroutine。
+				if serveErr := <-serve; serveErr != nil {
+					s.logger.Debug("本地 API 服务循环退出",
+						"component", "api", "event", "serve_ended", "err", serveErr)
+				}
 			}
 		}
 

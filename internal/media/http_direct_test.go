@@ -351,7 +351,7 @@ func TestStreamTo_ToleratesEmptyReads(t *testing.T) {
 	if sink.Len() != len(payload) {
 		t.Errorf("落盘长度 = %d，期望 %d", sink.Len(), len(payload))
 	}
-	if string(sink.Bytes()) != string(payload) {
+	if sink.String() != string(payload) {
 		t.Error("落盘内容与源不一致")
 	}
 	if lastFrame.Downloaded != int64(len(payload)) || lastFrame.Phase != PhaseDownloading {

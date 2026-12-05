@@ -28,6 +28,7 @@ chrome://extensions → 打开「开发者模式」→「加载已解压的扩�
 | `content.js` | 页面内下载动作的点击来源记录 |
 | `js/background.js` | Service Worker：导航边界、代次、发现、保活 |
 | `js/content-script.js` | 页面内发现与上报（站点无关：只按下发到的声明数据决定行为） |
+| `js/page-hook.js` | **页面 hook 通道**（MAIN world、`document_start`）：按声明 `pageData.hooks[].urlPattern` 只读拦截页面自身 XHR/fetch 响应，postMessage 交给 content-script |
 | `site-adapters.json` | **构建生成**的站点适配器声明（事实源在 [`../adapters/`](../adapters/)，禁止手工编辑）。由 `js/background.js` 读入下发、`js/content-script.js` 执行，见 [`../docs/14-SITE-ADAPTERS.md`](../docs/14-SITE-ADAPTERS.md) §5 |
 | `js/init.js` | 运行时配置与捕获选项（取代旧 `init.js` + `polyfill.js`） |
 | `js/function.js` | 存储区域与正则工具 |
@@ -103,7 +104,7 @@ Referer、Range…）、`document.cookie`、Web Storage、页面 HTML（≤256 K
 回归门禁在 [`../tests/js/`](../tests/js/)：
 
 ```powershell
-# 全部（11 个真实门禁 + 3 个等待资产、目标缺失时自动 SKIP 的门禁）
+# 全部 17 个文件（CommonJS、无框架、不需装依赖；部分门禁依赖可选资产，缺失时自动 SKIP）
 Get-ChildItem tests/js/*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE  $($_.Name)" }
 
 # 只跑可直接判定的（`test_candidate_snapshot_channel` 用假 `chrome.*` 起真身 SW）
@@ -117,7 +118,10 @@ node tests/js/test_adapter_douyin.js
 node tests/js/test_adapter_runtime.js
 node tests/js/test_adapter_page_data.js
 node tests/js/test_adapter_bilibili.js
+node tests/js/test_adapter_xinpianchang.js
+node tests/js/test_page_hook.js
 node tests/js/test_candidate_thumbnails.js
+node tests/js/test_debug_capture.js
 ```
 
 `test_adapter_douyin.js` 守"事实源与生成物一致 + 公共代码里没有站点名"，
@@ -128,6 +132,9 @@ node tests/js/test_candidate_thumbnails.js
 封面优先级、只读边界源码扫描，并遍历 `adapters/*/adapter.json` 与生成物逐字比对），
 `test_adapter_bilibili.js` 是 `test_bilibili.js` 的归位目标（身份夹具、DASH 流目录 → 候选、
 `durl` 兜底、DRM、og 封面兜底），
+`test_adapter_xinpianchang.js` 守新片场的 `jsonScripts` + `request` 声明（真实 `__NEXT_DATA__`/mod-api 夹具、720P/360P 候选、`dedupeKey` 稳定），
+`test_page_hook.js` 守 `pageData.hooks` 页面 hook 通道（真实 `aweme_detail` 夹具 → 1 视频 + 2 音频候选、声明路径展开与去重、MAIN world 只读边界），
+`test_debug_capture.js` 守调试采集逻辑（快照裁剪与上限），
 `test_candidate_thumbnails.js` 守封面与占位图的三条规则（列表行只认 http 封面 P-107、
 详情面板可退到 SW 帧缓存、无封面用占位块）。
 `test_candidate_snapshot_channel.js` 守弹窗 ↔ Service Worker 的候选快照通道：

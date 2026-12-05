@@ -2,11 +2,7 @@
 
 本文定义「特定抓取方法」的组织方式、命名规范、目录位置与文档要求。
 
-**这是旧实现中最混乱的部分**：同一站点的定制逻辑散落在 3 个文件里，没有命名规范，没有文档，加入新站点只能靠改公共代码。
-
-**已证实的完整先例**：抖音。§10 把它逐字段还原为规范中的第一个适配器。
-
----
+**这是旧实现中最混乱的部分**：同一站点的定制逻辑散落在 3 个文件里，没有命名规范，没有文档，加入新站点只能靠改公共代码。**已证实的完整先例**：抖音——§10 把它逐字段还原为规范中的第一个适配器。
 
 ## 1. 为什么需要适配器
 
@@ -34,21 +30,7 @@
 | 多播放器需选主 | 页面同时存在多个 `<video>`，只有当前播放器是目标（`content-script.js:372`） |
 | 错误需翻译 | yt-dlp 的 `Unsupported URL` / `Fresh cookies` 对用户无意义（`media.py:1936-1946`） |
 
-**注意这四条全都不是"解析"**——它们都是"在页面上判断"。这正印证了 §1.1 的边界。
-
-**旧实现的代价**（实测）：
-
-| 位置 | 抖音相关命中 |
-| --- | --- |
-| `chrome-extension/js/content-script.js` | 44 |
-| `chrome-extension/js/eagle-bridge-candidate-logic.js` | 15 |
-| `src/idm_eagle_bridge/media.py` | 7 |
-| 跨端共享的语义 | 视频 ID 与规范化地址在两端**各写一遍** |
-| 文档 | **0** |
-
-有测试覆盖（`test_candidate_presentation.js` 25 处、`test_popup_logic.js` 36 处、`test_extension.py` 8 处、`test_media.py` 21 处），但这些测试**没有清单**说明它们保护的是哪个站点的哪条规则。
-
----
+**注意这四条全都不是"解析"**——它们都是"在页面上判断"。这正印证了 §1.1 的边界。**旧实现的代价**（实测）：抖音相关逻辑散在 `chrome-extension/js/content-script.js`（44 处命中）、`chrome-extension/js/eagle-bridge-candidate-logic.js`（15 处）、`src/idm_eagle_bridge/media.py`（7 处）；视频 ID 与规范化地址在两端**各写一遍**；文档 **0**。有测试覆盖（`test_candidate_presentation.js` 25 处、`test_popup_logic.js` 36 处、`test_extension.py` 8 处、`test_media.py` 21 处），但**没有清单**说明它们保护的是哪个站点的哪条规则。
 
 ## 2. 三层模型
 
@@ -62,24 +44,20 @@
 
 **契约 A-102**：L2 的代码**只允许**放在该站点的适配器目录内。禁止在 `content-script.js`、`media.py` 等公共文件里写站点名判断。
 
----
-
 ## 3. 目录与命名
 
 **唯一源目录**：仓库根的 `adapters/`。
 
-```
+```text
 adapters/
-  README.md                    适配器索引（必须，见 §7）
+  README.md            适配器索引（必须，见 §7）
   generic/
-    adapter.json               通用兜底，无匹配时生效
+    adapter.json       通用兜底，无匹配时生效
   douyin/
-    adapter.json               声明（唯一事实源）
-    README.md                  站点文档（必须）
-    extension.js               扩展侧代码（仅 L2，可选）
-    fixtures/                  离线测试夹具
-      feed-item.html
-      signals-modal-id.json
+    adapter.json       声明（唯一事实源）
+    README.md          站点文档（必须）
+    extension.js       扩展侧代码（仅 L2，可选）
+    fixtures/          离线测试夹具（如 feed-item.html、signals-modal-id.json）
 ```
 
 ### 3.1 命名规范
@@ -98,12 +76,9 @@ adapters/
 
 ### 3.2 大小写与分隔
 
-- 目录、文件名**全小写**。
-- 多词用连字符，不用下划线：`wechat-channels`，不是 `wechat_channels`。
+- 目录、文件名**全小写**；多词用连字符，不用下划线：`wechat-channels`，不是 `wechat_channels`。
 
 **为什么不与 [12 §2](12-CONVENTIONS.md) 冲突**：12 的"小写下划线"针对的是 **Go 源文件**。适配器目录名是**站点标识**，会被写进 `match.hosts` 与构建产物，连字符更贴近域名习惯。两者是针对不同对象的规则。
-
----
 
 ## 4. 单一源头与构建期分发
 
@@ -137,81 +112,48 @@ adapters/
 | 打包 / 分发扩展之前 | 生成 | 扩展包内必须带最新副本——桌面端未安装时扩展也要能发现候选（A-104） |
 | 提交门禁第 6 项（[12 §6.2](12-CONVENTIONS.md)） | 校验（`-Check`，**不写盘**） | 产物与 `adapters/` 不一致即失败。门禁**不得**靠静默重写来"通过"——那会把手工改动掩盖掉（T-ADP-03 的另一半"下次构建覆盖"仍由生成模式保证） |
 
-**为什么不并入既有脚本、也不挂到 `wails build`**：
+**为什么不并入既有脚本、也不挂到 `wails build`**：[12 §1.1](12-CONVENTIONS.md) 已把 `build/` 定义为**构建脚本**目录；`tools/` 现存的是只读检查脚本（如 `tools/Check-ContractCoverage.ps1`），不产出文件。`build/check-go.ps1` 的职责被 [12 §10](12-CONVENTIONS.md) 的 `Z1` 限定为「门禁第 1 项：Go 格式化与静态检查」，塞进适配器抽取会让一个脚本承担两项门禁、退出码语义（0/1/2）被两类失败共用。`wails.json` 的钩子只有 `frontend:*` 那几条前端 npm 命令（**实读**：`frontend:install` / `frontend:build` / `frontend:dev:*`），没有"构建后"钩子；挂上去会让**扩展**的产物依赖**桌面端**的前端构建。
 
-- [12 §1.1](12-CONVENTIONS.md) 已把 `build/` 定义为**构建脚本**目录；`tools/` 现存的是只读检查脚本（`tools/Check-ContractCoverage.ps1`），不产出文件。
-- `build/check-go.ps1` 的职责被 [12 §10](12-CONVENTIONS.md) 的 `Z1` 限定为「**门禁第 1 项**：Go 格式化与静态检查」，它的范围靠 `git ls-files '*.go'` 反推；塞进适配器抽取会让一个脚本承担两项门禁、退出码语义（0/1/2）也被两类失败共用。
-- `wails.json` 的钩子只有 `frontend:*` 那几条前端 npm 命令（**实读**：`frontend:install` / `frontend:build` / `frontend:dev:*`），没有任何"构建后"钩子；把适配器抽取挂上去，会让**扩展**的产物依赖**桌面端**的前端构建。
-
-**阶段 2 不需要这一步**：消费这份产物的适配器加载与匹配（§5.3）在阶段 3 才落地——[13 §6](13-ROADMAP.md) 把「`extension/site-adapters.json` 构建生成」明确列在阶段 3，其判据 `T-ADP-03` 也归在阶段 3（[11 §6](11-ACCEPTANCE.md) 的阶段表把「全部 `T-ADP-*`」列在阶段 3）；阶段 2 的扩展只做通用发现与列表重写（[13 §5](13-ROADMAP.md) 的 `D2`），不读适配器数据。因此脚本与扩展侧的适配器加载一起在**阶段 3 第一次改动 `adapters/` 的那次提交**里落地，**不得**提前产出一个空或过期的生成物。
-
-> 这一步**不违反** [12 §9](12-CONVENTIONS.md) 的 `C9`（禁止引入构建步骤到浏览器扩展）：它只往 `extension/` 写一个数据文件，不参与扩展 JS 的转换或打包——扩展仍是"源码即产物，无打包器"（[07 §1](07-EXTENSION.md)、[07 §2](07-EXTENSION.md)）。
+**阶段 2 不需要这一步**：消费这份产物的适配器加载与匹配（§5.3）在阶段 3 才落地——[13 §6](13-ROADMAP.md) 把「`extension/site-adapters.json` 构建生成」明确列在阶段 3，其判据 `T-ADP-03` 也归在阶段 3（[11 §6](11-ACCEPTANCE.md) 的阶段表把「全部 `T-ADP-*`」列在阶段 3）；阶段 2 的扩展只做通用发现与列表重写（[13 §5](13-ROADMAP.md) 的 `D2`），不读适配器数据。因此脚本与扩展侧的适配器加载一起在**阶段 3 第一次改动 `adapters/` 的那次提交**里落地，**不得**提前产出一个空或过期的生成物。这一步**不违反** [12 §9](12-CONVENTIONS.md) 的 `C9`（禁止引入构建步骤到浏览器扩展）：它只往 `extension/` 写一个数据文件，不参与扩展 JS 的转换或打包——扩展仍是"源码即产物，无打包器"（[07 §1](07-EXTENSION.md)、[07 §2](07-EXTENSION.md)）。
 
 **这样做的好处**：加站点只改一个目录；扩展侧不再有与桌面端重复的 ID 解析逻辑（旧实现正是两端各写一遍）。
 
----
-
 ## 5. `adapter.json` 字段
 
-**下面的示例只示字段形状与注释，不构成任何站点的声明。** 站点声明的唯一事实源是 `adapters/<id>/adapter.json`（契约 A-104）：抖音的实际取值见 [`adapters/douyin/adapter.json`](../adapters/douyin/adapter.json)，其字段与旧实现的对应关系见 §10。
+**下面的示例只示字段形状，不构成任何站点的声明。** 站点声明的唯一事实源是 `adapters/<id>/adapter.json`（契约 A-104）：抖音的实际取值见 [`adapters/douyin/adapter.json`](../adapters/douyin/adapter.json)，其字段与旧实现的对应关系见 §10。
 
 ```jsonc
 {
-  "id": "example",                         // 必须与目录名一致
-  "name": "示例站点",                      // 界面展示名
-  "version": 1,                            // 本适配器版本，改动即递增
-  "updatedFor": null,                      // 最后按真实页面核对的时间（YYYY-MM）；从未核对填 null
-  "match": {
-    "hosts": ["example.com", "*.example.com"],
-    "priority": 100                        // 越大越优先；generic 为 0
-  },
+  "id": "example", "name": "示例站点", "version": 1, "updatedFor": null,
+  "match": { "hosts": ["example.com", "*.example.com"], "priority": 100 },
   "identity": {
     "urlRules": [
-      { "path": "^/video/(\\d+)/?$", "id": "$1" },          // 路径规则：捕获组即 ID
-      { "query": "vid", "pattern": "^\\d+$", "id": "$0" }   // 查询参数规则：整串即 ID
+      { "path": "^/video/(\\d+)/?$", "id": "$1" },
+      { "query": "vid", "pattern": "^\\d+$", "id": "$0" }
     ],
     "domSignals": ["[data-video-id]"],
-    "canonical": "https://example.com/video/{id}",
-    "requireId": true                      // 取不到 ID 时不上报候选
+    "canonical": "https://example.com/video/{id}", "requireId": true
   },
   "capture": {
-    "containers": ["video"],                // 候选所在的容器选择器，按站点实际填写
-    "primarySelection": "current-player",   // current-player | first | all
-    "allowDirectStream": true,              // 通用为 false
-    "requireBlobSource": false,             // 通用为 true
-    "allowUnboundStream": false             // 缺省 false；true 表示本站的媒体地址只出现在网络请求里（§5.6）
+    "containers": ["video"], "primarySelection": "current-player",
+    "allowDirectStream": true, "requireBlobSource": false, "allowUnboundStream": false
   },
-  "title": {
-    "template": "{nickname} - {description}",
-    "fallback": "{站点名}视频 {id}"
-  },
-  "metadata": {                            // 页面元数据：标题/封面从页面上哪里取（§5.5）
-    "nickname":    { "selectors": ["[data-owner-name]"] },
+  "title": { "template": "{nickname} - {description}", "fallback": "{站点名}视频 {id}" },
+  "metadata": {
+    "nickname": { "selectors": ["[data-owner-name]"] },
     "description": { "selectors": ["[data-media-title]"] },
-    "cover":       { "selectors": ["[data-cover] img"], "attribute": "src" }
+    "cover": { "selectors": ["[data-cover] img"], "attribute": "src" }
   },
-  "pageData": {                            // 页面内 JSON 里的流目录（§5.5）
-    "globals": ["__PLAYER_STATE__"],       // 允许只读读取的页面全局名
-    "scriptMarkers": ["window.__PLAYER_STATE__="],  // 内联脚本里的赋值标记（兜底）
-    "titlePaths": ["video.title"],
-    "coverPaths": ["video.cover"],
-    "groupKeyPaths": ["video.id", "clip.id"],
-    "drmPaths": ["drm", "protection"],
-    "streams": [
-      { "role": "video", "path": "streams.video[]", "urlPaths": ["url", "backupUrl[0]"],
-        "idPath": "quality", "qualityMap": { "0": "示例画质" }, "ext": "mp4" }
-    ]
+  "pageData": {
+    "globals": ["__PLAYER_STATE__"], "scriptMarkers": ["window.__PLAYER_STATE__="],
+    "titlePaths": ["video.title"], "coverPaths": ["video.cover"],
+    "groupKeyPaths": ["video.id", "clip.id"], "drmPaths": ["drm", "protection"],
+    "streams": [{ "role": "video", "path": "streams.video[]", "urlPaths": ["url", "backupUrl[0]"],
+      "idPath": "quality", "qualityMap": { "0": "示例画质" }, "ext": "mp4" }]
   },
-  "resolve": {
-    "engine": "yt-dlp",
-    "requiresFreshCookies": true,
-    "canonicalizePageUrl": true
-  },
-  "errors": [
-    { "match": "<上游错误片段>", "code": "<稳定机器码>",
-      "message": "<面向用户的可读提示>" }
-  ],
-  "codeReason": null                       // L1 留 null；L2 必填
+  "resolve": { "engine": "yt-dlp", "requiresFreshCookies": true, "canonicalizePageUrl": true },
+  "errors": [{ "match": "<上游错误片段>", "code": "<稳定机器码>", "message": "<面向用户的可读提示>" }],
+  "codeReason": null
 }
 ```
 
@@ -236,8 +178,11 @@ adapters/
 | `metadata.*.attribute` | — | 取值属性，缺省 `text`（`textContent`）；`cover` 另支持 `src` / `href` / `content` / `data-src`，取到后按页面地址绝对化 |
 | `pageData.globals` | — | 允许只读读取的页面全局名（点路径，如 `a.b`）。扩展侧在 MAIN world 里**只读取值**（A-121） |
 | `pageData.scriptMarkers` | — | 内联脚本里的赋值标记；全局取不到时按括号配平从脚本文本抽出 JSON（A-121） |
-| `pageData.titlePaths` / `coverPaths` / `groupKeyPaths` / `drmPaths` | — | 对取到的页面 JSON 求值的点路径（`a.b`、`a[]`、`a[N]`、`a.*`），第一个非空结果生效。`a.*` 遍历对象的每个值（Vimeo 的 `…files.hls.cdns.*` 用来取每个 CDN），可与后续段继续串联（`a.*.b`） |
-| `pageData.streams[]` | — | 流目录：`role`（`video` / `audio`）、`path`（数组路径，方言同上）、`urlPaths`（按序取第一个非空地址）、`idPath` + `qualityMap`（画质标签；`idPath` **只接受单值点路径**，带 `[]`/`[N]` 会被扩展侧丢弃、被桌面端拒收）、`ext`（缺省按地址推断） |
+| `pageData.jsonScripts` | — | 页面内联 JSON 脚本的 id（如 `__NEXT_DATA__`），扩展侧读取并解析（§5.5 页面 API 通道）。产品端 page 解析不消费 |
+| `pageData.titlePaths` / `coverPaths` / `groupKeyPaths` / `drmPaths` / `durationPaths` | — | 对取到的页面 JSON 求值的点路径（`a.b`、`a[]`、`a[N]`、`a.*`），第一个非空结果生效。`a.*` 遍历对象的每个值（Vimeo 的 `…files.hls.cdns.*` 用来取每个 CDN），可与后续段继续串联（`a.*.b`） |
+| `pageData.streams[]` | — | 流目录：`role`（`video` / `audio`）、`path`（数组路径，方言同上）、`urlPaths`（按序取第一个非空地址）、`idPath` + `qualityMap`（画质标签；`idPath` **只接受单值点路径**，带 `[]`/`[N]` 会被扩展侧丢弃、被桌面端拒收）、`sizePath`（取文件大小的单值路径，扩展侧用它填候选大小）、`ext`（缺省按地址推断） |
+| `pageData.request` | — | 扩展侧「页面 API 二次请求」声明（§5.5）：`url`（http(s) 模板，主机必须落在 `match.hosts` 内）、`params`（模板占位符 → 页面 JSON 取值路径）、`headers` / `mediaHeaders`（后者附到候选上作为下载头）、响应侧 `titlePaths` / `coverPaths` / `groupKeyPaths` / `durationPaths`、`streams[]`（字段同 `pageData.streams[]`）；2026-12-05 增补 `html` / `scriptMarkers`（HTML 响应模式）与 `credentials`（跨域 GET 的凭据口径，见 §5.5）。产品端只做结构校验、**不执行请求** |
+| `pageData.hooks[]` | — | 扩展侧「页面 hook 通道」声明（§5.5）：`urlPattern`（页面接口响应地址的匹配子串）、响应侧 `titlePaths` / `coverPaths` / `groupKeyPaths` / `durationPaths` / `durationDivisor`（毫秒→秒，缺省 1）、`titleTemplate`（可选标题模板，2026-12-05 增补，语义见 §5.5：≤200 字符，`{path}` 占位 ≤4 个且按路径方言校验；元素取不到值时回退父 media（轮播内层），按 `·` 分段、空段丢弃，单值 60 字符 / 标题 120 字符截断，如 `"@{user.username} · {caption.text}"`）、`streams[]`（字段同 `pageData.streams[]`；**可声明多条**——DASH 分轨站点必须把视频轨与音频轨都声明）。产品端只做结构校验、**不执行 hook** |
 | `resolve.engine` | — | 目前只允许 `yt-dlp` 与 `builtin` |
 | `resolve.builtin` | — | `engine` 为 `builtin` 时必填，指向 §6.2 的内置处理器名 |
 | `resolve.requiresFreshCookies` | — | 声明该站点依赖浏览器新鲜会话（用户侧提示用；**不是**自动改用浏览器下载模式，见 A-117） |
@@ -265,9 +210,7 @@ adapters/
 
 ### 5.3 加载与优先级
 
-启动时扫描 `adapters/` 下的**一级子目录**，读取各自的 `adapter.json`。
-
-**匹配顺序**（自上而下，先命中者胜）：
+启动时扫描 `adapters/` 下的**一级子目录**，读取各自的 `adapter.json`。**匹配顺序**（自上而下，先命中者胜）：
 
 | 顺序 | 规则 |
 | --- | --- |
@@ -295,8 +238,6 @@ adapters/
 
 **扩展端的加载时机**：内容脚本不读包内文件（`manifest.json` 没有 `web_accessible_resources`，也不该为这个数据文件加上），声明由背景侧读取后经既有消息通道下发；下发失败时退化为"没有适配器"的通用行为并 `console.warn` 一次，**不得**让候选发现整体失效。
 
----
-
 ### 5.4 `identity.urlRules` 的三种形态
 
 `urlRules` 按声明顺序尝试，**先命中者胜**；三种形态共用同一个 `id` 取值表达式（`$0` 整串、`$1` 捕获组）：
@@ -315,11 +256,9 @@ DOM 信号的**收集范围**是「候选容器之内，取不到再退到整篇
 
 扩展侧的通用引擎（`extension/js/eagle-bridge-candidate-logic.js` 的 `matchAdapter` / `videoIdFromAdapterSignals` / `canonicalPageUrlFromAdapter` / `adapterCandidateTitle` / `selectPrimaryVideoIndex` / `adapterAllowsCapture`）是这些声明的**唯一执行者**；它不含任何站点名，站点判定只存在于 `adapter.json`（契约 A-102、`T-ADP-01`）。
 
----
-
 ### 5.5 `metadata` 与 `pageData`（阶段 3 增补）
 
-这两段是**真机首测后补的**（背景见 [phase3-report §8.6](phase3-report.md)）：只靠后缀/类型/响应头，弹窗里会出现两类空白——① 标题落到播放器自己的占位文本（如视频元素的 `img[alt]`）、封面整列为占位图；② 把画质清单放在**页面内 JSON** 里的站点（音视频分离的 DASH 清单）只有裸分片可看，`m4s` / `ts` 这类后缀还被当成"技术资源"隐藏。
+这两段是**真机首测后补的**（背景见 git 历史中的 `phase3-report.md` §8.6）：只靠后缀/类型/响应头，弹窗里会出现两类空白——① 标题落到播放器自己的占位文本（如视频元素的 `img[alt]`）、封面整列为占位图；② 把画质清单放在**页面内 JSON** 里的站点（音视频分离的 DASH 清单）只有裸分片可看，`m4s` / `ts` 这类后缀还被当成"技术资源"隐藏。
 
 **`metadata` 的语义**：只解决"标题/封面从页面上哪里取"。
 
@@ -331,6 +270,36 @@ DOM 信号的**收集范围**是「候选容器之内，取不到再退到整篇
 
 **`pageData` 的语义**：把"页面自己已经拿到的播放清单"变成候选流目录。取值来源有两个，按顺序：① `pageData.globals` 声明的页面全局（扩展侧在 MAIN world 只读读取后结构化克隆回隔离世界）；② `pageData.scriptMarkers` 命中的内联脚本文本（括号配平抽 JSON，覆盖"清单只写在页面 HTML 里"的形态）。两处都取不到即视为没有这段声明。
 
+**扩展侧页面 API 二次请求（2026-11-30 增补）**：有些站点的页面是 CSR 空壳——媒体直链不在页面 JSON 里，而是页面自己再请求一个站点 API 才拿到（新片场：`__NEXT_DATA__` 里只有 `vid`/`appKey`，直链在 `mod-api.xinpianchang.com/mod/api/v2/media/{vid}?...` 的响应里）。这类站点用 `pageData.jsonScripts` + `pageData.request` 声明：① 扩展侧读 `jsonScripts` 声明的内联 JSON 脚本（如 `__NEXT_DATA__`），按 `request.params` 的路径取模板参数；② 按 `request.url` 渲染地址，带 `request.headers` 发**只读 GET**（`credentials` 缺省为 `omit`、8 秒超时、响应 ≤1 MiB、默认按 JSON 解析）；③ 按 `request` 的 `titlePaths` / `coverPaths` / `groupKeyPaths` / `durationPaths` 与 `streams[]` 解析响应，产出候选；`request.mediaHeaders` 附到候选上作为下载头（如 `referer: {pageOrigin}/`）。
+
+约束：`request.url` 只允许 http(s) 模板，**主机必须落在本适配器的 `match.hosts` 之内**（与 `identity.canonical` 同一安全口径，桌面端加载期校验），模板里不得出现换行；`params` 的值只允许页面 JSON 路径，禁止执行页面字符串或调用页面函数（A-121 的"只读取值"边界不变）；请求失败、响应非 JSON、超限、参数缺失一律**降级为没有这段声明**（A-122），不得让发现流程报错。产品端只容忍并校验这段声明的结构、**不执行请求**——产品端 page 解析消费的仍是 `globals` / `scriptMarkers` 通道。**A-107 的例外**：`pageData.request.url` 允许出现完整 URL 模板——它是**站点公开的 API 地址**，不含会话凭据与签名参数（签名由响应给出、不进声明）；除此之外 A-107 不变。
+
+**HTML 响应模式与凭据口径（2026-12-05 增补）**：有些站点的媒体清单不在观看页的 JSON 里，只写在另一个**播放器页 HTML 的内联赋值**里（Vimeo：观看页没有 `playerConfig`，`https://player.vimeo.com/video/<id>` 的 HTML 里有 `window.playerConfig = {...}`）。为此 `pageData.request` 新增三个可选字段：
+
+| 字段 | 默认值 | 语义 |
+| --- | --- | --- |
+| `html` | `false` | 为真表示响应是 **HTML 文档**：扩展端不按 JSON 解析，而是按 `scriptMarkers` 在 HTML 文本里按括号配平抽取内联 JSON（如 `window.playerConfig = {...}`）。响应不是 HTML、标记没命中、抽出的不是合法 JSON，一律降级为没有这段声明（A-122）。 |
+| `scriptMarkers` | 空 | HTML 里的赋值标记（如 `playerConfig`），最多 8 条、每条不超过 120 字符，且与 `pageData.scriptMarkers` 同一套公开文本校验（A-107：不得夹带完整 URL 与 Cookie）。`html: true` 时至少一条，否则这段声明永远取不到数据（A-119）；`html: false` 时允许声明（留给"JSON 内容里再找标记"的形态），当前只有 HTML 模式消费它们。 |
+| `credentials` | `""`（等价 `omit`） | 这次跨域 GET 的凭据口径，只允许 `""` / `"omit"` / `"include"`。`include` 让浏览器在**这一次**请求上带上它在该站点的会话 Cookie——Vimeo 部分视频匿名访问播放器页返回 401，带 Cookie 才 200。 |
+
+`credentials: "include"` 的安全边界：它只是让浏览器使用**用户自己已有的会话**，适配器声明本身仍不含任何 Cookie、签名参数或会话值（`url` / `params` / `headers` 里写了同样会被 A-107 拒绝）——A-107 的"禁 Cookie/签名参数"约束的是**声明内容**，与这里不冲突；响应只用于发现（A-120：地址仍走同一套下载校验），且所有失败一律降级（A-122），不得让发现流程报错。
+
+扩展端 URL 模板除 `params` 声明的占位外，还内建 `{videoId}`（取自 `identity` 规则提取的视频 ID，如 Vimeo 的 `player.vimeo.com/video/{videoId}`）。产品端**不校验占位符集合**（`validateRequestURLTemplate` 只校验协议 / 主机 / 换行 / 长度），两端以同一份声明为准（A-105）；因此 `{videoId}` 不需要在 `params` 里声明，也不要为它编造页面路径。
+
+**扩展侧页面 hook 通道（2026-12-02 增补）**：有些站点的媒体接口由页面自己请求、且带浏览器生成的签名参数（抖音：`aweme/v1/web/aweme/detail` 带 `a_bogus` 等，纯 HTTP 复现 403）——声明式「主动请求」拿不到，只能拦截页面自己的响应。`pageData.hooks[]` 声明扩展要 hook 的接口：① `urlPattern`：页面接口响应地址里必须出现的子串（如 `aweme/v1/web/aweme/detail`）；② 扩展在 MAIN world、`document_start` 注入 hook（`extension/js/page-hook.js`），按 patterns 拦截页面自身的 XHR/fetch JSON 响应，把 `{url, payload}` 通过 postMessage 交给内容脚本；③ 内容脚本用 `hooks[]` 的响应侧路径（`titlePaths`/`coverPaths`/`groupKeyPaths`/`durationPaths`/`durationDivisor` 与 `streams[]`）解析出候选；`streams[]` **可声明多条**——DASH 分轨站点必须把视频轨与音频轨都声明（抖音的 `play_addr` 只有视频轨、声音在 `bit_rate_audio[]`，只声明视频轨会让产物无声，见 [17 §3.8 K10](17-VERIFICATION.md)）。
+
+约束：hook 只读**已经发生**的响应（不重发请求、不执行页面代码；A-121 边界不变）、响应体上限 1 MiB、命中后按 `dedupeKey` 去重；`hooks` 最多 8 条，`streams[].idPath` 仍只接受单值点路径。产品端只容忍并校验结构、**不执行 hook**（页面自己发请求，扩展只读拦截）。
+
+**流式 feed 的逐条成组（`itemsPath`，2026-12-04 增补）**：`pageData` 与 `pageData.hooks[]` 可选 `itemsPath`（路径方言同 §5，如 `a.b.edges[].node.media`）。声明后先按它取出**元素数组**，再对每个元素**相对解析** `titlePaths` / `coverPaths` / `groupKeyPaths` / `durationPaths` 与 `streams[].path`；每个元素按自己的 `groupKeyPaths` 产出 `groupKey`（而不是整段响应共用一个），一次响应里的多条媒体因此拆成独立候选组，同一媒体在重复响应里仍按既有 `streamId = groupKey:role:identity` 幂等去重。**不写 `itemsPath` 时行为与旧声明完全一致**。
+
+**DASH 清单字符串的双轨解析（`dashPath`，2026-12-04 增补）**：`streams[]`（含 `request.streams[]` / `hooks[].streams[]` 内）可选 `dashPath`，指向响应里的 DASH MPD **字符串**（如 Instagram 的 `video_dash_manifest`）。解析时按 `mimeType`（取不到再看 `contentType`）分派：`video/*` 的 Representation 只进 `role: "video"` 的流，`audio/*` 只进 `role: "audio"` 的流；每个 Representation 产出一条候选，`url` 取该 Representation 的第一个 `<BaseURL>`（相对地址按页面地址解析、XML 实体如 `&amp;` 反转义），`label` 取 `FBQualityLabel`，缺省用 `${height}p`。同一条流可同时声明 `path`（兜底）与 `dashPath`（优先）：`dashPath` 取不到、解析失败或按 `role` 过滤后零候选时回退到 `path`；只声明 `dashPath` 的流（如音频轨）不需要 `urlPaths`。桌面端加载期要求 `path` 与 `dashPath` 至少有一个，两条路径都按同一套路径方言校验。
+
+**hook 级标题模板（`titleTemplate`，2026-12-05 增补）**：流式 feed 的元素不一定自带可读标题——Instagram 的轮播内层元素 `code`/`caption`/`user` 全是 `null`，身份与文案都在父 media 上（2026-12-05 登录态实测，见 `adapters/instagram/README.md`）；只靠 `titlePaths`（`caption.text`）取不到值，标题会落到页面标题「Instagram」。`pageData.hooks[]` 因此可选 `titleTemplate`（字符串）：渲染时把每个 `{path}` 占位按路径方言对**当前元素**求值，取不到值再回退**父 media**（`itemsPath` 末尾是 `[]` 时的 owner，见上一条），值折叠空白并截断 60 字符；模板按 `·` 分段，渲染为空的段丢弃（占位取不到值留下的孤立 `@` 随段丢弃），再用 ` · ` 连接，结果截断 120 字符；整条结果为空时回退到 `titlePaths`，因此**没写 `titleTemplate` 的适配器行为不变**。桌面端加载期校验：非空、≤200 字符、`{…}` 占位 ≤4 个、每个占位是合法页面路径（含 `[]`/`[N]` 方言）、禁止空占位 / 含空白 / 嵌套花括号（A-119）。Instagram 的用法是 `"titleTemplate": "@{user.username} · {caption.text}"`：顶层 media 直接渲染；轮播内层两项都取不到，自动继承父 media 的 `user.username` 与 `caption.text`，标题因此是 `@作者 · 文案` 而不是页面标题。
+
+**hook 候选的条数上限（2026-12-05 增补）**：每条 hook 的 `streams[]` 展开后最多产出 **40** 条候选（扩展 `PAGE_DATA_STREAM_LIMIT`），**按 hook 独立计数**；同一次 `pageData` 调用（一份响应依次跑多条 hook）另有 **200** 条总上限（`PAGE_DATA_HOOK_TOTAL_LIMIT`）。两个上限只在真被触及时生效，未触及的声明行为不变。区分这两种计数是必须的：旧实现把 40 当「整次调用累积」，Instagram 首页的同一条响应里 feed 顶层 hook 先吃掉 40 条（8 帖 × 5 流），排在后面的轮播 hook 一条也执行不到（真机复现与判据见 [17 §3.8 K15](17-VERIFICATION.md)）。声明方要覆盖长列表，应让 `itemsPath` 指向更细的元素粒度，而不是靠调高上限。
+
+**分轨合并的默认选择（2026-12-02 增补）**：同一 `groupKey` 下同时存在 video 与 audio 时，扩展的默认选择必须走「合并下载」（`tracks` 模式），不得把单条视频轨当完整文件——否则产物无声且不报错（文件合法、只是没音轨）。视频轨排序在同分辨率下优先 `avc1`/H.264（`avc1 > av01 > hevc/hvc1`），避免默认给用户 HEVC。这条规则在 `extension/js/eagle-bridge-ui-logic.js`（`createDefaultSelection`/`qualityScore`），站点差异仍不进公共代码。
+
 采集结果的**键就是声明里的名字**：`globals` 的名字原样作键；标记命中的结果按标记里**最后一个标识符**归一后放进同一个键（`window.__playinfo__=` → `__playinfo__`），同名时 `globals` 的值优先、标记只补空缺。这样一条路径（如 `__playinfo__.data.dash.video[]`）对两个来源都成立，声明不必为"全局"和"内联"各写一套。（标记串本身含 `.` 与 `=`，`parsePagePath` 的段语法寻址不到它，所以才要先归一。）
 
 `streams[]` 的每一项按 `path` 迭代数组，对每个元素用 `urlPaths` 取地址、`idPath` + `qualityMap` 取画质标签，产出与 `addMedia` 同形状的候选：`role` 必填，因此这些候选**不是**传输分片（[07 §P-107 之后的分区规则]：`explicitRole` 的 `m4s` 不隐藏）；`separateAv` 由"同一 `groupKey` 下同时存在 video 与 audio 流"决定。地址一律按页面地址绝对化，且**必须**继续走桌面端的输入校验（固定字节区间、`blob:`、DRM 的拒收规则不变，[05 §4.2](05-DOWNLOAD.md)）。
@@ -341,11 +310,9 @@ DOM 信号的**收集范围**是「候选容器之内，取不到再退到整篇
 
 **契约 A-122**：这两段声明解析失败、为空或取不到值时，**必须**降级为"没有这段声明"——标题回 `title.fallback`（再回通用启发式）、封面回通用封面链、`streams` 为空即不产出候选；**不得**让候选发现整体失效（与 §5.3 的下发失败降级同一口径）。
 
----
-
 ### 5.6 `capture.allowUnboundStream`：裸请求的归属（2026-10-16 增补）
 
-**`§5.5` 解决的是"页面内 JSON 里的清单"，这一节解决"内联数据与 DOM 都拿不到、媒体地址只出现在网络请求里"的站点。**
+**§5.5 解决的是"页面内 JSON 里的清单"，这一节解决"内联数据与 DOM 都拿不到、媒体地址只出现在网络请求里"的站点。**
 
 **语义**：声明"本站的媒体地址只出现在网络请求里"。网络层判为「无法归属到页面播放器的裸媒体请求」（`info.unboundPageMedia`，[02](02-BEHAVIOR.md) 的 **B-205**）的那些请求，命中声明时不再按技术资源分区隐藏，而是补上**最小可用的轨道身份**后作为候选提交：
 
@@ -370,7 +337,7 @@ DOM 信号的**收集范围**是「候选容器之内，取不到再退到整篇
 ]
 ```
 
-q 码来自流文件名（`<avid>_<stream>-<qn>.m4s`）：`302xx` 是音频档（64K / 132K / 192K / 杜比全景声 / Hi-Res），`300xx` 与 `1xxxxx` 是视频档。**两端落点**：Go 侧 `internal/adapter/adapter.go` 的 `Capture.UnboundStreamRoles`（加载期校验 `validateUnboundStreamRoles`）；扩展侧 `eagle-bridge-candidate-logic.js` 的 `unboundStreamRoleOf(adapter, mediaUrl)` 与 `background.js` 的 `siteUnboundStreamRole(pageUrl, mediaUrl)`（`findMedia` 的裸流判定与 `role` 赋值都先问它）。
+q 码来自流文件名（`<avid>_<stream>-<qn>.m4s`）：`302xx` 是音频档（64K / 132K / 192K / 杜比全景声 / Hi-Res），`300xx` 与 `1xxxxx` 是视频档。
 
 **未声明的站点行为一字不变**：默认仍是 `false`，裸请求照旧走 B-205 的隐藏与"已隐藏 N 个技术资源"计数。**这是唯一的例外入口**，不是通用发现路径的默认放宽。
 
@@ -378,19 +345,15 @@ q 码来自流文件名（`<avid>_<stream>-<qn>.m4s`）：`302xx` 是音频档�
 
 | 端 | 落点 | 要点 |
 | --- | --- | --- |
-| 桌面端（Go） | `internal/adapter/adapter.go` 的 `Capture`：`AllowUnboundStream bool \`json:"allowUnboundStream"\`` | 可选，**缺省 `false`**。加载器对适配器 JSON 用 `DisallowUnknownFields`，所以这个键**必须先在 Go 结构体里声明**才能出现在 `adapters/<id>/adapter.json` 里；未声明即按 `false` |
+| 桌面端（Go） | `internal/adapter/adapter.go` 的 `Capture` 新增 `AllowUnboundStream bool`，JSON 标签 `json:"allowUnboundStream"` | 可选，**缺省 `false`**。加载器对适配器 JSON 用 `DisallowUnknownFields`，所以这个键**必须先在 Go 结构体里声明**才能出现在 `adapters/<id>/adapter.json` 里；未声明即按 `false` |
 | 生成链路 | `build/gen-site-adapters.ps1` | `capture` 段是**整体透传**（不是白名单），新增这个键**不需要改生成器**——只有 `metadata` / `pageData` 两段是白名单透传。生成后扩展侧读到的是 `extension/site-adapters.json` 里对应适配器的 `capture.allowUnboundStream` |
 | 扩展端（背景侧） | `extension/js/background.js` 的 `findMedia` | 新增判定入口 `siteAdaptersCache`（`site-adapters.json` 解析完成后的**同步**快照——`findMedia` 是同步路径，不能 `await`）、`siteHostOf(pageUrl)`、`siteAllowsUnboundStream(pageUrl)`。**适配器还没读好时保守返回 `false`**，即维持 B-205 的原行为；读好后按声明放行 |
 
-**当前唯一声明者**：`adapters/bilibili/adapter.json` 的 `capture.allowUnboundStream: true` 与两条 `capture.unboundStreamRoles`（音频在前、视频在后）。`internal/adapter/adapter_test.go` 现在断言 `bilibili.Capture.AllowUnboundStream` **必须为真**，且两条规则能把实测文件名（`-30216.m4s` / `-30016.m4s` / `-100110.m4s`）分到正确角色；扩展侧同一组用例在 `tests/js/test_adapter_runtime.js` 的 K 段。
+**当前唯一声明者**：`adapters/bilibili/adapter.json` 的 `capture.allowUnboundStream: true` 与两条 `capture.unboundStreamRoles`（音频在前、视频在后）。`internal/adapter/adapter_test.go` 现在断言 `bilibili.Capture.AllowUnboundStream` **必须为真**，且两条规则能把实测文件名（`-30216.m4s` / `-30016.m4s` / `-100110.m4s`）分到正确角色；扩展侧同一组用例在 `tests/js/test_adapter_runtime.js` 的 K 段。Go 侧校验函数 `validateUnboundStreamRoles`、扩展侧 `unboundStreamRoleOf(adapter, mediaUrl)` 与 `background.js` 的 `siteUnboundStreamRole(pageUrl, mediaUrl)`（`findMedia` 的裸流判定与 `role` 赋值都先问它）。
 
 **依据（2026-10-16 实测）**：B 站播放页 `https://www.bilibili.com/video/BV1n6Hr6kEU4/` 的页面 HTML 共 **149,396 字符**，其中 `__playinfo__` 只出现 **2 次且都是引用**——`if (window.__playinfo__) {` 与 `playUrl: window.__playinfo__`，**没有任何 JSON 赋值**：该全局变量已改由播放器 JS 在运行时填充，首屏不再内联。而 `adapters/bilibili/adapter.json` 的 `pageData.streams` 三条**全部**指向 `__playinfo__.data.dash.*` 与 `durl[]`（§10.1 的核对记的是 2026-10-08 的页面形态），于是页面内联数据通道永远产出 0 候选；网络层确实抓到了 `.m4s`，却又因 `unboundPageMedia` 被归入技术资源隐藏——界面上只显示「已捕获 0 个内容 · 已隐藏 1 个技术资源」。用户实测该改动后 B 站**已能抓到内容**。
 
-**不要往"放宽直链"的方向解决**：本轮曾试过把 generic 的 `capture.allowDirectStream` / `requireBlobSource` 翻成放宽直链，**已回滚**。两条测试钉住了现状：`tests/js/test_adapter_douyin.js` 第 **178** 行断言"通用路径必须没有直连源"，`tests/js/test_adapter_runtime.js` 第 **41** 行断言"生成物里应有一份 `requireId` 不为真、只认 blob 源的兜底声明"。generic 现在是 `allowDirectStream: false` + `requireBlobSource: true`；bilibili 是 `allowDirectStream: false` + `requireBlobSource: false` + `allowUnboundStream: true`——三个字段各管一件事，裸请求的归属只由 `allowUnboundStream` 决定。
-
-**验证**：把真实播放页存成 `fixtures/`，按 §8 写离线测试——B 站侧见 `tests/js/test_adapter_bilibili.js`（DASH 流目录 → 候选的逐条断言、`durl` 兜底走同一声明）。
-
----
+**不要往"放宽直链"的方向解决**：本轮曾试过把 generic 的 `capture.allowDirectStream` / `requireBlobSource` 翻成放宽直链，**已回滚**。两条测试钉住了现状：`tests/js/test_adapter_douyin.js` 第 **178** 行断言"通用路径必须没有直连源"，`tests/js/test_adapter_runtime.js` 第 **41** 行断言"生成物里应有一份 `requireId` 不为真、只认 blob 源的兜底声明"。generic 现在是 `allowDirectStream: false` + `requireBlobSource: true`；bilibili 是 `allowDirectStream: false` + `requireBlobSource: false` + `allowUnboundStream: true`——三个字段各管一件事。**验证**：把真实播放页存成 `fixtures/`，按 §8 写离线测试——B 站侧见 `tests/js/test_adapter_bilibili.js`（DASH 流目录 → 候选的逐条断言、`durl` 兜底走同一声明）。
 
 ## 6. 代码适配器（L2）
 
@@ -413,9 +376,7 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 
 ### 6.2 桌面侧
 
-**不引入 Go 插件机制**（Windows 上 `plugin` 包限制多且需要 CGO，与 [ADR-002](adr/ADR-002-go-wails.md) 的纯 Go 约束冲突）。
-
-桌面端只有两种形态：
+**不引入 Go 插件机制**（Windows 上 `plugin` 包限制多且需要 CGO，与 [ADR-002](adr/ADR-002-go-wails.md) 的纯 Go 约束冲突）。桌面端只有两种形态：
 
 | 形态 | 适用 |
 | --- | --- |
@@ -423,8 +384,6 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 | `resolve.engine = "builtin"` + `builtin: "<name>"` | 确需 Go 代码时（如视频号），代码放 `internal/adapter/<name>.go` |
 
 **契约 A-109**：`internal/adapter/` 下的每个内置处理器，都必须在 `adapters/<site>/README.md` 与 `adapter.json` 中登记。**不允许**存在没有对应适配器目录的内置处理器。
-
----
 
 ## 7. 文档要求
 
@@ -457,8 +416,6 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 
 **契约 A-111**：站点文档里**禁止**写入真实 Cookie、签名 URL、账号信息或抓包原文。需要举例时用占位符。
 
----
-
 ## 8. 测试要求
 
 **契约 A-112**：每个适配器**必须**有 `fixtures/`，且测试**离线可跑**——不访问真实站点。
@@ -485,8 +442,6 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 
 **阶段 3 的补充（同类归位）**：`tests/js/test_bilibili.js` 原本断言 `extension/catch-script/bilibili.js` 的通道形状，而 `catch-script/` 已按 [07 §2](07-EXTENSION.md) 取消，该文件长期以 SKIP 结束。bilibili 适配器落地后，原断言按本节口径迁到 **`tests/js/test_adapter_bilibili.js`** 并恢复为真实门禁：身份夹具逐例、DASH 流目录 → 候选（角色/画质/分组/标题/封面）、`durl` 兜底、DRM 判定、og 封面兜底。**无法等值迁移的三项**已在迁移文件头部写明原因：通道形状（`source` / `channel`，随 `catch-script/` 取消而消失）、`width`、`estimatedSize`（后两者由页面解析层与网络层提供，声明式候选不带）。原文件保留为历史占位，SKIP 文案指向迁移目标。
 
----
-
 ## 9. 与 `site_rules` 的区别
 
 两者名字接近，语义完全不同，**不得混用**：
@@ -500,8 +455,6 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 | 作用域 | 发现与解析 | 是否在该站点工作 |
 
 **优先级**：`site_rules` 判定为禁用时，**先于**适配器匹配生效——压根不进入发现流程。
-
----
 
 ## 10. 首个适配器：抖音
 
@@ -527,28 +480,24 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 
 **层次：L1，且不得加 `codeReason`。** 早先这里写的是「L2 理由：`selectPrimaryIndex` 需要读取实时播放状态（`content-script.js:372`），无法用声明表达」——那是从旧实现照搬过来的判断，与 §5.1 直接冲突：`primarySelection` 的 `current-player` 取值就是「在多个 `<video>` 中选当前播放的那个」的**声明式**表达，§5.1 还把抖音点名为该取值的用例。
 
-按 **契约 A-101**（能用 L1 表达的**禁止**写 L2）与 `T-ADP-01`（判据即「无越层声明（能用 L1 却写 L2）」），抖音所需的一切——`match.hosts`、`identity.urlRules`、`domSignals`、`canonical`、`requireId`、`capture.containers`、`primarySelection`、`allowDirectStream`/`requireBlobSource`、`title.template`/`fallback`——**都已在 `adapter.json` 中声明完毕，没有一项需要代码**。
+按 **契约 A-101**（能用 L1 表达的**禁止**写 L2）与 `T-ADP-01`（判据即「无越层声明（能用 L1 却写 L2）」），抖音所需的一切——`match.hosts`、`identity.urlRules`、`domSignals`、`canonical`、`requireId`、`capture.containers`、`primarySelection`、`allowDirectStream`/`requireBlobSource`、`title.template`/`fallback`——**都已在 `adapter.json` 中声明完毕，没有一项需要代码**。「谁在播、谁可见、谁已就绪」这类判断属于**通用发现代码**，由 `primarySelection` 的取值驱动，与站点无关；旧实现之所以写死 `videoIndex === douyinPrimaryIndex`，是因为旧版把站点判断放进了公共脚本，而新架构下这类分支按 **A-102** 只能待在适配器目录里——它已被声明覆盖，代码形态不再需要。
 
-「谁在播、谁可见、谁已就绪」这类判断属于**通用发现代码**，由 `primarySelection` 的取值驱动，与站点无关；旧实现之所以写死 `videoIndex === douyinPrimaryIndex`，是因为旧版把站点判断放进了公共脚本，而新架构下这类分支按 **A-102** 只能待在适配器目录里——它已被声明覆盖，代码形态不再需要。
-
-**迁移状态**：**待移植**。旧项目的抖音实现从未按新架构核对，`M` 系列手工验收中也没有抖音专项。移植时必须执行 [11 §5](11-ACCEPTANCE.md) 的 **M12**（已登记）。
+**迁移状态：已移植并真机验证（2026-12-01/02）。** 旧实现已按新架构核对：候选发现走声明（`identity`/`capture`/`primarySelection`），页面解析走 `pageData.hooks`（2026-12-01 落地）与 yt-dlp（`requiresFreshCookies`），分轨默认合并 2026-12-02 修复并真机 PASS（证据见 [17 §3.7/§3.8 K10](17-VERIFICATION.md)）。M12 已执行通过（[11 §5](11-ACCEPTANCE.md)）。
 
 ### 10.1 阶段 3 后续落地的适配器（2026-10-08 起）
 
-真机首测暴露出「弹窗有候选但没有标题/封面」「DASH 站点只有裸分片」两类空白后，按 §11 的流程又落了三个站点，**全部 L1（无 `extension.js`，A-101）**：
+真机首测暴露出「弹窗有候选但没有标题/封面」「DASH 站点只有裸分片」两类空白后，按 §11 的流程又陆续落了多个站点，**全部 L1（无 `extension.js`，A-101）**：
 
 | 站点 | 声明 | 层次 | 核对情况 | 离线测试 |
 | --- | --- | --- | --- | --- |
 | 哔哩哔哩 | [`adapters/bilibili/adapter.json`](../adapters/bilibili/adapter.json) | L1 | 2026-10-08 按真实播放页核对（`__INITIAL_STATE__` 的标题/封面/bvid、`__playinfo__` 的 DASH 清单、`.up-name`、`h1.video-title`、`#bilibili-player`）；`durl` 兜底与 DRM 路径**未核对** | `tests/js/test_adapter_bilibili.js` |
-| Vimeo | [`adapters/vimeo/adapter.json`](../adapters/vimeo/adapter.json) | L1 | 2026-10-08 按 `player.vimeo.com/video/<id>` 核对（`playerConfig` 的 `hls.cdns.*` / `dash.cdns.*`、`video.title` / `thumbnail_url`）；观看页没有 `playerConfig`（JS 外壳），`progressive[]` 本机取样为空 | `tests/js/test_adapter_page_data.js` 的 F 组 + 通用引擎断言 |
+| Vimeo | [`adapters/vimeo/adapter.json`](../adapters/vimeo/adapter.json) | L1 | 2026-12-04 重新核对：`playerConfig` 是包装对象（`{playerConfig:{…}}`），**`pageData` 声明路径必须带 `playerConfig.` 前缀**；观看页仍无 `playerConfig`（JS 外壳），改由 `pageData.request` 以 HTML 模式读 `player.vimeo.com/video/<id>` 播放器页（`html: true` + `scriptMarkers: ["playerConfig"]`，见 §5.5）；实测 `request.files` 只有 `hls`/`dash`（`progressive[]` 为空），DASH 地址是 `…/playlist.json`（JSON，不是 `.mpd`）；identity 改为三条 pattern 规则，把未列出的 `/<id>/<hash>` 哈希折进 `{id}`（两端 path/query 规则先命中会吞掉 `?h=`）；yt-dlp 侧 Vimeo 取 OAuth token 401（页面解析走 pageData） | `tests/js/test_adapter_vimeo.js` |
 | Instagram | [`adapters/instagram/adapter.json`](../adapters/instagram/adapter.json) | L1 | **未核对**（未登录只有登录墙，`updatedFor: null`）：只声明身份与 og 展示信息，媒体直链由通用网络层还原（固定字节区间 / `efg` 归一化） | 同上 |
+| Behance | [`adapters/behance/adapter.json`](../adapters/behance/adapter.json) | L1 | 2026-12-04 核对：作品页 curl 直连/代理均 **403**（Cloudflare），Stealthy 浏览器 200（2.55 MB）——页面本身没有可下载地址，**视频是内嵌的播放器 iframe**（Vimeo `player.vimeo.com/video/<id>` 实测 2 个；自有视频是 Adobe CCV `www-ccv.adobe.io/v1/player/ccv/<ID>/embed`）。2026-12-05 **移除 `capture.allowUnboundStream`**：内嵌帧清单改由**子帧 `pageData` 通道**采集（Vimeo/CCV 各自的声明），本页裸分片按 B-205 默认隐藏；保留 `primarySelection: all` + `allowDirectStream`；封面/描述取 `og:image`/`og:title`（`pageData` 不声明） | `tests/js/test_adapter_behance.js` |
+| Adobe CCV | [`adapters/ccv/adapter.json`](../adapters/ccv/adapter.json) | L1 | 2026-12-05 核对（实测证据）：Behance 作品页自有视频是 CCV 播放器 iframe，iframe 内联全局 `window.ccv$serverData`（标识符带 `$`）直接给出 `m3u8URL`（master，576/720/1080 三档）与 `mp4URL`（完整文件，3,202,457 字节；ffprobe h264 1024x576 + aac / 15.07s），两者未带 Referer/Cookie 直接 GET 均 200；`posterframe`/`duration`/`ccvid` 同在该全局。只声明 `pageData`（globals + 两条流，`path` 指向对象、`urlPaths` 取 `m3u8URL`/`mp4URL`）与直链放宽，**不声明裸流放行**；未在本机复测（离线任务） | `tests/js/test_adapter_ccv.js` |
 | 新片场 | [`adapters/xinpianchang/adapter.json`](../adapters/xinpianchang/adapter.json) | L1 | **未人工核对**（`updatedFor: null`）：2026-10-17 依据调试采集（`debug/capture-20261017.jsonl`）——播放器 `<video src>` 是真实 MP4 直链；**该 CDN 只认带 `Range` 头的请求**（无 Range → 403，桌面端已由通用 `openMedia` 补 Range 重试覆盖，见 [05 §4.1](05-DOWNLOAD.md)），页面地址本身对非浏览器请求 403（页面解析不可行）；只覆盖 `capture`：允许直连流（主修复）、兜底放行裸媒体请求（仅对 MIME 为 `video/*`/`audio/*` 的无绑定裸请求生效）、**不声明裸流分轨**（单文件 MP4，拆轨会丢音轨，见 [adapter README](../adapters/xinpianchang/README.md) §2） | `tests/js/test_adapter_xinpianchang.js`（消费 `fixtures/identity.json`） |
 
-表中前三个站点的**旧实现出处**不另开一节：它们的字段是从旧项目（`content-script.js` 的 Vimeo `playerConfig` 分支、`background.js` 的 Instagram `bytestart`/`efg` 处理、旧 `catch-script/bilibili.js` 的 `__playinfo__` 读取）还原后再按新架构重写的，逐项对照写在各站 `README.md` 的 §3「字段映射」与 §7「变更记录」里。新片场（2026-10-17）没有旧实现可移植——它是首个**纯为了放开通用约束**而建的声明（只覆盖 `capture`），依据是一次调试采集而不是人工核对，`updatedFor: null` 表示尚未按真实页面复核。
-
-**新站点不会自动获得这层覆盖**：每加一个适配器都要按 §11 第 9 步同步门禁。
-
----
+表中前三个站点的**旧实现出处**不另开一节：它们的字段是从旧项目（`content-script.js` 的 Vimeo `playerConfig` 分支、`background.js` 的 Instagram `bytestart`/`efg` 处理、旧 `catch-script/bilibili.js` 的 `__playinfo__` 读取）还原后再按新架构重写的，逐项对照写在各站 `README.md` 的 §3「字段映射」与 §7「变更记录」里。新片场（2026-10-17）没有旧实现可移植——它是首个**纯为了放开通用约束**而建的声明（只覆盖 `capture`），依据是一次调试采集而不是人工核对，`updatedFor: null` 表示尚未按真实页面复核。**新站点不会自动获得这层覆盖**：每加一个适配器都要按 §11 第 9 步同步门禁。
 
 ## 11. 新增一个适配器的流程
 
@@ -560,15 +509,12 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 6. 把真实页面存成 `fixtures/`，写离线测试。
 7. 在 `adapters/README.md` 索引表加一行。
 8. 跑 `build/gen-site-adapters.ps1`（§4.1），确认 `extension/site-adapters.json` 已更新且未被手工修改。
-9. 更新门禁里**写死了清单**的那两处（漏了会红，且是故意的）：
-   - `internal/adapter/adapter_test.go` 的 `TestLoad_RealAdapters`：适配器数量、目录名顺序、以及该站点的关键字段断言；
-   - `adapters/README.md` 的索引表与「最后核对」列。
-   若该站点启用了 `pageData`，`tests/js/test_adapter_page_data.js` 的 F 组会自动把它纳入"源文件 ↔ 生成物"逐字比对，不需要改测试。
+9. 更新门禁里**写死了清单**的那两处（漏了会红，且是故意的）：`internal/adapter/adapter_test.go` 的 `TestLoad_RealAdapters`（适配器数量、目录名顺序、该站点的关键字段断言）与 `adapters/README.md` 的索引表及「最后核对」列。若该站点启用了 `pageData`，`tests/js/test_adapter_page_data.js` 的 F 组会自动把它纳入"源文件 ↔ 生成物"逐字比对，不需要改测试。
 10. 按站点补离线测试：能声明化的行为写进 `tests/js/test_adapter_<id>.js`（或用通用引擎断言）；夹具一律脱敏（A-111）。
 
 **禁止**：为了让某个站点通过，去改公共发现代码的分支。那些分支属于所有站点。
 
----
+> **攻克采集本身**（拿登录态、过 WAF/签名、定位媒体直链）不在这条流程里——见项目级 skill [`.dsh/skills/liudi-verification/SKILL.md`](../.dsh/skills/liudi-verification/SKILL.md) 的全自动（Cookie 解密 + Scrapling）与半人工（开发者调试采集）流程；拿到稳定特征后再回到本文做声明式落地。
 
 ## 12. 待确认
 

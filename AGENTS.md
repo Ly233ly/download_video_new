@@ -23,7 +23,7 @@
 
 **每一次调用都必须显式传 `projectPath`：**
 
-```
+```text
 projectPath = E:\AIWork\DSH\download_refactor
 ```
 
@@ -67,7 +67,7 @@ $cg = 'C:\Users\MSI\AppData\Local\codegraph\current\bin\codegraph.cmd'
 
 **索引基线**（2026-10-16 `sync` 后，供判断是否落后）：
 
-```
+```text
 Files 168 · Nodes 3,549 · Edges 8,202 · DB 7.50 MB
 go 103 · javascript 27 · typescript 20 · tsx 16
 ```
@@ -83,11 +83,13 @@ gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
 & '.\tools\Check-ContractCoverage.ps1'      # 期望 RESULT: OK
 & '.\tools\Check-BrandVersion.ps1'          # 期望 OK - all 4 sources report 2.0.0
 & '.\build\gen-site-adapters.ps1' -Check    # 期望 up to date with adapters/
+& '.\tools\Check-Docs.ps1'                  # 期望 RESULT: OK（文档卫生：断链/孤儿/索引/API 一致性）
+& '.\tools\Check-All.ps1'                   # 统一入口：上面全部 + markdownlint + 扩展 17 个测试
 ```
 
 前端（在 `frontend\`）：先 `$env:CI='true'` 再 `pnpm install`（否则 `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`），然后 `pnpm test`。
 
-扩展（在仓库根）：`node tests\js\<file>.js` 逐个跑（14 个文件、CommonJS、无框架、不需装依赖）。**`pnpm test` 不包含它们**——它只跑 `frontend\` 的 vitest。改过 `extension/`、`adapters/` 或 `build\gen-site-adapters.ps1` 之后必须跑这一组。
+扩展（在仓库根）：`node tests\js\<file>.js` 逐个跑（17 个文件、CommonJS、无框架、不需装依赖）。**`pnpm test` 不包含它们**——它只跑 `frontend\` 的 vitest。改过 `extension/`、`adapters/` 或 `build\gen-site-adapters.ps1` 之后必须跑这一组。
 
 **本机注意**：没有 `pwsh` 可执行名，用 `& '.\tools\X.ps1'` 直接调；PowerShell 读文件一律加 `-Encoding UTF8`（默认 ANSI 会把中文读成乱码且行号不可信）；用 .NET API 时传**绝对路径**（`[Environment]::CurrentDirectory` 是进程启动目录，不等于 `$PWD`）。
 
@@ -95,3 +97,27 @@ gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
 
 - **不要提交 git**：本仓库的工作区改动由用户自己决定何时提交（历史会话明确要求）。
 - 改 Go 源码只用编辑工具（`read`/`edit`/`write`），**不要用 PowerShell 读写源码**——`Get-Content -Raw` + `Set-Content -Encoding utf8` 会注入 BOM、把中文变乱码、粘连注释行（本项目已因此毁过一次未纳入 git 的测试文件）。
+
+## 5. 文档生命周期（硬规则）
+
+**判断流（每次任务收尾前执行）：**
+
+1. **是否改变已有的架构事实、模块职责或开发规则？**
+   - 没有 → **不创建新文档**；需要时只更新 `CONTEXT.md` 的状态行。
+   - 有 → 找到已有的权威文档，**优先修改原文档**（更新优先于新增）。
+2. **是否属于重要且需要长期保留的设计决策？**
+   - 是 → 新建 `docs/adr/ADR-00x.md`（背景 / 决策 / 影响 / 替代方案）。
+   - 否 → 更新相关资料，或者不保存。
+3. **检查重复、过期、失效和互相矛盾的知识**，并运行相关验证（`tools\Check-All.ps1`）。
+
+**三铁律**：更新优先于新增；替代优先于叠加；删除优先于无意义的归档。
+
+**任务过程文档不永久化**：阶段报告、排查笔记、临时测试脚本不属于永久知识；值得留下的只有架构决策（`docs/adr/`）、重要经验与操作流程（项目级 skill `.dsh/skills/liudi-verification/`）、必要开发规则（`docs/` 规范）。删除前确认引用清零（`tools\Check-Docs.ps1` 会查断链）。
+
+**收尾动作（不可跳过）：**
+
+1. 更新 `CONTEXT.md` 的「最后更新」与 §2/§3；
+2. 有未验边界或失败记录 → 写进 `docs/17-VERIFICATION.md` §3.8（`K-xx`），不隐藏；
+3. 跑 `tools\Run-Finish-Task.ps1`（= Check-All + 收尾检查；或至少 `tools\Check-Docs.ps1` + 相关门禁），全绿才算完成。任务收尾时优先加载 `doc-governance` skill 按流程执行。
+
+> 判断流、目录规范、门禁命令与自检清单的完整展开见 [`docs/18-DOC-GOVERNANCE.md`](docs/18-DOC-GOVERNANCE.md)。

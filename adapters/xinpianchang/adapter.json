@@ -21,5 +21,46 @@
     "allowDirectStream": true,
     "requireBlobSource": false,
     "allowUnboundStream": true
+  },
+  "pageData": {
+    "jsonScripts": ["__NEXT_DATA__"],
+    "groupKeyPaths": [
+      "__NEXT_DATA__.props.pageProps.detail.id",
+      "__NEXT_DATA__.props.pageProps.detail.video.vid"
+    ],
+    "titlePaths": ["__NEXT_DATA__.props.pageProps.detail.title"],
+    "coverPaths": ["__NEXT_DATA__.props.pageProps.detail.cover"],
+    "durationPaths": ["__NEXT_DATA__.props.pageProps.detail.duration"],
+    "request": {
+      "url": "https://mod-api.xinpianchang.com/mod/api/v2/media/{vid}?appKey={appKey}&extend=userInfo,userStatus",
+      "params": {
+        "vid": "__NEXT_DATA__.props.pageProps.detail.video.vid",
+        "appKey": "__NEXT_DATA__.props.pageProps.detail.video.appKey"
+      },
+      "headers": {
+        "accept": "application/json"
+      },
+      "mediaHeaders": {
+        "referer": "{pageOrigin}/"
+      },
+      "titlePaths": ["data.title"],
+      "coverPaths": ["data.cover"],
+      "groupKeyPaths": ["data.mid"],
+      "durationPaths": ["data.duration"],
+      "streams": [
+        {
+          "role": "video",
+          "path": "data.resource.progressive[]",
+          "urlPaths": ["url"],
+          "idPath": "quality",
+          "sizePath": "filesize",
+          "qualityMap": {
+            "720p": "720P",
+            "360p": "360P"
+          },
+          "ext": "mp4"
+        }
+      ]
+    }
   }
 }

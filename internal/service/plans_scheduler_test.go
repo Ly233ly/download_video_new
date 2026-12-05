@@ -416,13 +416,10 @@ func TestDispatch_RespectsDownloadConcurrency(t *testing.T) {
 		return DownloadResult{FinalPath: `C:\已完成\x.mp4`, DownloadedBytes: 1}, nil
 	}
 
-	ids := make([]string, 0, 5)
 	for i := 0; i < 5; i++ {
-		created, err := env.svc.PlanCreate(ctx, baseRequest())
-		if err != nil {
+		if _, err := env.svc.PlanCreate(ctx, baseRequest()); err != nil {
 			t.Fatalf("创建失败: %v", err)
 		}
-		ids = append(ids, created.ID)
 	}
 
 	// 连续调度两轮：第二轮不该越过上限。

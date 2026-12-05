@@ -1,0 +1,32 @@
+{
+  // markdownlint-cli2 配置（文档格式门禁，见 tools/Check-All.ps1 第 9 步）。
+  // 只保留与「可读性/结构正确性」相关的规则；中文文档的长行、内联 HTML 等
+  // 属于排版风格，不在这里制造噪音。
+  // 用法：frontend\node_modules\.bin\markdownlint-cli2.cmd 或 tools\Check-All.ps1
+  "globs": [
+    "docs/**/*.md",
+    "adapters/**/*.md",
+    ".dsh/skills/**/*.md",
+    "README.md",
+    "CONTEXT.md",
+    "AGENTS.md"
+  ],
+  "config": {
+    // 中文文档不限制行宽（禁 MD013/line-length）
+    "MD013": false,
+    // 允许内联 HTML（表格内 <br>、<a> 等）
+    "MD033": false,
+    // 首行不强制一级标题（README/CONTEXT 有自定义开头）
+    "MD041": false,
+    // 重复标题只查同级重复（不同章节下同名小节是允许的）
+    "MD024": { "siblings_only": true },
+    // 允许用 **粗体** 作不进入目录的子标签（中文技术文档常见写法；不算标题层级）
+    "MD036": false,
+    // 有序列表统一用 1. 递增风格
+    "MD029": { "style": "one_or_ordered" },
+    // 代码块必须用 fenced（与 docs 约定一致）
+    "MD046": { "style": "fenced" },
+    // 代码围栏用反引号
+    "MD048": { "style": "backtick" }
+  }
+}

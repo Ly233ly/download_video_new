@@ -22,7 +22,7 @@ import (
 //	$env:HTTPS_PROXY='http://127.0.0.1:7890'   # 按本机实际代理填；直连可省略
 //	go test -tags integration ./internal/media/ -run TestIntegration -v -timeout 30m
 //
-// 目标站点的选择理由与实测结论见 docs/phase3-report.md：这里刻意选了
+// 目标站点的选择理由与实测结论见 git 历史中的 phase3-report.md（已按文档生命周期删除）：这里刻意选了
 // **不需要登录就能匿名解析**的站点（Wikimedia Commons），因为要验的是
 // 本程序调 yt-dlp 的那条链路对不对，而不是某站点今天放不放行。
 

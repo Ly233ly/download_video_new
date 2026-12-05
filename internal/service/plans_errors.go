@@ -19,15 +19,18 @@ const (
 	CodeEagleImportError       = "eagle_import_error"
 
 	// [05 §7.2] 不可重试（直接 failed）。其中前十个同时是 [05 §3.2] 的创建期校验码。
-	CodeInvalidURL                 = "invalid_url"
-	CodeBlockedLocalTarget         = "blocked_local_target"
-	CodeBlobNotDownloadable        = "blob_not_downloadable"
-	CodeFixedRangeFragment         = "fixed_range_fragment"
-	CodeInvalidMergeMode           = "invalid_merge_mode"
-	CodeInvalidContainer           = "invalid_container"
-	CodeMissingMedia               = "missing_media"
-	CodeHeadersTooLarge            = "headers_too_large"
-	CodeSubtitleTooLarge           = "subtitle_too_large"
+	CodeInvalidURL          = "invalid_url"
+	CodeBlockedLocalTarget  = "blocked_local_target"
+	CodeBlobNotDownloadable = "blob_not_downloadable"
+	CodeFixedRangeFragment  = "fixed_range_fragment"
+	CodeInvalidMergeMode    = "invalid_merge_mode"
+	CodeInvalidContainer    = "invalid_container"
+	CodeMissingMedia        = "missing_media"
+	CodeHeadersTooLarge     = "headers_too_large"
+	CodeSubtitleTooLarge    = "subtitle_too_large"
+	// CodeRedirectCrossOrigin：取字节时跨源重定向被安全策略拒绝（[05 §4.1]、[05 §7.2]）。
+	// 不可重试：拒绝是确定性的，重试只会再被拒绝一次。
+	CodeRedirectCrossOrigin        = "download_redirect_cross_origin"
 	CodeWechatSpecInvalid          = "wechat_spec_invalid"
 	CodeWechatKeyInvalid           = "wechat_key_invalid"
 	CodeWechatOriginalUnverifiable = "wechat_original_unverifiable"
@@ -81,15 +84,17 @@ var codeMessages = map[string]string{
 	CodeWechatDownloadFailed:   "视频号下载失败",
 	CodeEagleImportError:       "导入 Eagle 失败",
 
-	CodeInvalidURL:                       "媒体地址无效",
-	CodeBlockedLocalTarget:               "该地址指向本机或内网，已拒绝",
-	CodeBlobNotDownloadable:              "该地址是浏览器内部地址，无法下载",
-	CodeFixedRangeFragment:               "这是一段固定字节分片，不是完整媒体",
-	CodeInvalidMergeMode:                 "不支持的合并方式",
-	CodeInvalidContainer:                 "不支持的输出格式",
-	CodeMissingMedia:                     "没有可下载的音视频内容",
-	CodeHeadersTooLarge:                  "请求头超过大小上限",
-	CodeSubtitleTooLarge:                 "字幕文件超过大小上限",
+	CodeInvalidURL:          "媒体地址无效",
+	CodeBlockedLocalTarget:  "该地址指向本机或内网，已拒绝",
+	CodeBlobNotDownloadable: "该地址是浏览器内部地址，无法下载",
+	CodeFixedRangeFragment:  "这是一段固定字节分片，不是完整媒体",
+	CodeInvalidMergeMode:    "不支持的合并方式",
+	CodeInvalidContainer:    "不支持的输出格式",
+	CodeMissingMedia:        "没有可下载的音视频内容",
+	CodeHeadersTooLarge:     "请求头超过大小上限",
+	CodeSubtitleTooLarge:    "字幕文件超过大小上限",
+	// 与 internal/media 的同名消息**必须逐字一致**（[05 §7.4]、[17 §4.2.1]）。
+	CodeRedirectCrossOrigin:              "下载地址跳转到了不同来源，已中止以保护请求凭据",
 	CodeWechatSpecInvalid:                "视频号画质档位无效",
 	CodeWechatKeyInvalid:                 "视频号解密信息无效",
 	CodeWechatOriginalUnverifiable:       "无法验证原画，请改选明确档位",

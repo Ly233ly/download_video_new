@@ -62,11 +62,3 @@ func (r *planRuntime) publishPlans() {
 	}
 	r.pub.PlansChanged()
 }
-
-// notice 发一条用户可见提示。消息必须可安全展示（[12 §3.3] 的 E3：不含路径、URL 或秘密）。
-func (r *planRuntime) notice(level, code, message string) {
-	if r.pub == nil {
-		return
-	}
-	r.pub.AppNotice(level, code, message)
-}
