@@ -169,7 +169,7 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 | `service` | string | 固定 `"liudi-desktop"`；扩展据此确认对端是本软件，而不是占用同一端口的其他进程（[07 AD-2](07-EXTENSION.md)） |
 | `version` | string | 产品版本；取值来源唯一（[12 §8.1](12-CONVENTIONS.md)）。**只用于显示与一致性核对**（B-104） |
 | `apiProtocol` | int | 本机 API 协议版本，**当前为 `1`**。不兼容变更（增删端点、改字段语义、改取值域）**必须** `+1` |
-| `eagleAvailable` | bool | Eagle 可用性（B-503）；由 [08 §3](08-EAGLE-IDM.md) 的探测与内存熔断得出 |
+| `eagleAvailable` | bool | Eagle 可用性（B-503）；由 [08 §3](08-EAGLE-IDM.md) 的探测与内存熔断得出。**消费方**：扩展据此决定能否「导入 Eagle」；桌面端顶栏的连接状态 pill 也读它（经 `AppStatus` 绑定，[09 §2.2](09-UI.md)）——2026-12-05 之前顶栏写死「未连接」，Eagle 开着也显示未连接（K28），现在两端读同一份现场探测结果 |
 | `mediaToolsReady` | bool | [05 §5.1](05-DOWNLOAD.md) 的外部工具是否**全部**解析成功 |
 
 | 规则 | 说明 |
