@@ -249,18 +249,92 @@ func TestServiceError_PathInMessageIsSanitized(t *testing.T) {
 	}
 }
 
-// TestPlanOpen_NotImplemented：[04 §2.3] 定义了该端点，但 `internal/service`
-// 尚未提供打开能力（见 handlers.go 的说明）。此时必须**明确**返回 501，
-// 而不是 404——后者会让扩展以为地址写错了。
-func TestPlanOpen_NotImplemented(t *testing.T) {
-	_, handler := newServer(t, &stubService{})
-
-	res, payload := doRequest(t, handler, http.MethodPost, PathPlanOpen+"?id=p-1", testOrigin, nil)
-	if res.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("未接线的端点应返回 501，实际 %d：%s", res.StatusCode, payload)
+// TestPlanOpen_ForwardsTargetAndResult：`/api/plan/open` 已接线（[04 §2.3.2]）。
+//
+// 本包只校验请求体形态并回填实际 target；归属/存在性/launcher 全在 Service 与
+// 平台层，所以这里用替身验证"转发正确、响应形状正确"。
+func TestPlanOpen_ForwardsTargetAndResult(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		target string
+	}{
+		{"folder", `{"id":"p-1","target":"folder"}`, "folder"},
+		{"file", `{"id":"p-1","target":"file"}`, "file"},
 	}
-	if code := decodeError(t, payload).Code; code != CodeNotImplemented {
-		t.Fatalf("错误码应为 %s，实际 %s", CodeNotImplemented, code)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubService{openTarget: tc.target}
+			_, handler := newServer(t, stub)
+
+			res, payload := doRequest(t, handler, http.MethodPost, PathPlanOpen, testOrigin, []byte(tc.body))
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("应返回 200，实际 %d：%s", res.StatusCode, payload)
+			}
+			var envelope struct {
+				OK   bool `json:"ok"`
+				Data struct {
+					Opened bool   `json:"opened"`
+					Target string `json:"target"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(payload, &envelope); err != nil {
+				t.Fatalf("响应不是合法 JSON：%v", err)
+			}
+			if !envelope.OK || !envelope.Data.Opened {
+				t.Fatalf("响应应表示已打开：%s", payload)
+			}
+			if envelope.Data.Target != tc.target {
+				t.Fatalf("data.target 应回填 %q，实际 %q", tc.target, envelope.Data.Target)
+			}
+		})
+	}
+}
+
+// TestPlanOpen_RejectsBadBody：两项都必填、且 target 只能是 file/folder
+// （[04 §2.3.2] 明确"不设默认值"），缺一个就 400 invalid_request。
+func TestPlanOpen_RejectsBadBody(t *testing.T) {
+	bodies := []string{
+		`{"id":"p-1"}`,
+		`{"id":"p-1","target":""}`,
+		`{"id":"","target":"folder"}`,
+		`{"id":"p-1","target":"both"}`,
+	}
+	for _, body := range bodies {
+		_, handler := newServer(t, &stubService{})
+		res, payload := doRequest(t, handler, http.MethodPost, PathPlanOpen, testOrigin, []byte(body))
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("body=%s 应返回 400，实际 %d：%s", body, res.StatusCode, payload)
+		}
+		if code := decodeError(t, payload).Code; code != CodeInvalidRequest {
+			t.Fatalf("错误码应为 %s，实际 %s", CodeInvalidRequest, code)
+		}
+	}
+}
+
+// TestPlanOpen_ServiceErrorsAreMapped：三类失败各自的 HTTP 语义
+// （[05 §7.3] + respond.go 的码分组）。
+func TestPlanOpen_ServiceErrorsAreMapped(t *testing.T) {
+	cases := []struct {
+		code   string
+		status int
+	}{
+		{"plan_not_found", http.StatusNotFound},
+		{"plan_file_missing", http.StatusNotFound},
+		{"plan_file_not_owned", http.StatusForbidden},
+		{"open_folder_unavailable", http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		stub := &stubService{openErr: errCoded(tc.code, "boom")}
+		_, handler := newServer(t, stub)
+		res, payload := doRequest(t, handler, http.MethodPost, PathPlanOpen, testOrigin,
+			[]byte(`{"id":"p-1","target":"folder"}`))
+		if res.StatusCode != tc.status {
+			t.Fatalf("%s 应映射为 %d，实际 %d：%s", tc.code, tc.status, res.StatusCode, payload)
+		}
+		if code := decodeError(t, payload).Code; code != tc.code {
+			t.Fatalf("错误码应为 %s，实际 %s", tc.code, code)
+		}
 	}
 }
 

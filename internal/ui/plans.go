@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/Ly233ly/download_video_new/internal/platform"
 	"github.com/Ly233ly/download_video_new/internal/service"
 )
 
@@ -79,16 +78,20 @@ func (u *UI) PlanRemove(id string) error {
 
 // PlanOpenOutput 打开计划输出所在的文件夹（B-309）。
 //
-// `completed` 的计划必须给出最终路径与"打开所在文件夹"入口；这里只做两件事：
-// 取路径、交给平台层打开。**空路径直接拒绝**——计划还没交付时不该弹出一个
-// 空目录，那会让人以为文件丢了（B-403：归属不明时如实报告，不假装成功）。
+// 走 `Service.PlanOpen` 而不是自己 `PlanGet` + `platform.OpenFolder`：归属校验
+// （路径必须在「已完成」目录内）、文件是否被外部删除、以及"没有交付文件"这三种
+// 情况必须与 HTTP 侧返回同一套错误码，桌面端与扩展才不会出现"一边能开一边报错"。
+//
+// Wails 把 error 的 `Error()` 字符串直接抛给前端，而 Service 错误是
+// `code: message` 形式；这里剥出可读消息，界面上不出现 `plan_file_missing:`。
 func (u *UI) PlanOpenOutput(id string) error {
-	view, err := u.svc.PlanGet(context.Background(), id)
-	if err != nil {
-		return err
+	_, err := u.svc.PlanOpen(context.Background(), id, service.OpenTargetFolder)
+	if err == nil {
+		return nil
 	}
-	if view.FinalPath == "" {
-		return errors.New("该任务还没有输出文件，暂时无法打开")
+	var serviceErr *service.Error
+	if errors.As(err, &serviceErr) && serviceErr.Message != "" {
+		return errors.New(serviceErr.Message)
 	}
-	return platform.OpenFolder(view.FinalPath)
+	return err
 }

@@ -89,6 +89,9 @@ type stubService struct {
 	plansListErr error
 	createErr    error
 	removeErr    error
+	// openTarget / openErr 供 `/api/plan/open` 回放：空 target 视为 folder。
+	openTarget string
+	openErr    error
 
 	// 浏览器中转（P6，[04 §2.5]）的预置返回：本包只验证"请求被正确解析、
 	// 结果被正确序列化、错误被正确转发"，会话/上限/校验的规则由
@@ -216,6 +219,17 @@ func (s *stubService) PlanRetry(context.Context, string) (service.PlanView, erro
 
 func (s *stubService) PlanRemove(context.Context, string) error {
 	return s.removeErr
+}
+
+// PlanOpen 回放预置结果：`openTarget` 是实际使用的 target，`openErr` 是失败原因。
+func (s *stubService) PlanOpen(context.Context, string, string) (string, error) {
+	if s.openErr != nil {
+		return "", s.openErr
+	}
+	if s.openTarget == "" {
+		return service.OpenTargetFolder, nil
+	}
+	return s.openTarget, nil
 }
 
 // 浏览器中转（P6，[04 §2.5]）：三个方法只回放预置结果。

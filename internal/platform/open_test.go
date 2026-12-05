@@ -45,7 +45,7 @@ func TestOpenFolder_EmptyPathDoesNotLaunch(t *testing.T) {
 	}
 }
 
-func TestOpenFolder_DirectoryOpensFolder(t *testing.T) {
+func TestOpenFolder_DirectoryOpensItself(t *testing.T) {
 	calls := captureLauncher(t)
 	dir := t.TempDir()
 
@@ -55,33 +55,72 @@ func TestOpenFolder_DirectoryOpensFolder(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("应当只启动一次，实际 %d 次", len(*calls))
 	}
+	if !strings.HasPrefix((*calls)[0], explorerExe+" ") {
+		t.Fatalf("应当用 %s 打开，实际 %q", explorerExe, (*calls)[0])
+	}
 	if !strings.Contains((*calls)[0], dir) {
 		t.Fatalf("调用参数里应含目录路径，实际 %q", (*calls)[0])
 	}
-	if strings.Contains((*calls)[0], selectFlag) {
-		t.Fatalf("目录不应带 %s 参数，实际 %q", selectFlag, (*calls)[0])
-	}
 }
 
-func TestOpenFolder_FileSelectsIt(t *testing.T) {
+// 文件 → 打开它所在目录。**不用 `/select,`**：explorer 会按空格再切一次命令行，
+// 而产物名带空格（`@作者 · 文案.mp4`），真机上会"点了没反应"。
+func TestOpenFolder_FileOpensItsFolder(t *testing.T) {
 	calls := captureLauncher(t)
-	file := filepath.Join(t.TempDir(), "video.mp4")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "作者 · 视频 1.mp4")
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatalf("准备文件失败: %v", err)
 	}
 
 	if err := OpenFolder(file); err != nil {
-		t.Fatalf("选中文件失败: %v", err)
+		t.Fatalf("打开所在文件夹失败: %v", err)
 	}
 	if len(*calls) != 1 {
 		t.Fatalf("应当只启动一次，实际 %d 次", len(*calls))
 	}
-	// `/select,` 必须与**绝对路径连写**，中间不能有空格。
-	if !strings.Contains((*calls)[0], selectFlag) {
-		t.Fatalf("文件应当带 %s 参数，实际 %q", selectFlag, (*calls)[0])
+	call := (*calls)[0]
+	if strings.Contains(call, "/select") {
+		t.Fatalf("不应再用 /select（空格文件名会被 explorer 切碎），实际 %q", call)
 	}
-	if !strings.Contains((*calls)[0], selectFlag+file) {
-		t.Fatalf("%s 应与绝对路径连写，实际 %q", selectFlag, (*calls)[0])
+	if !strings.Contains(call, dir) {
+		t.Fatalf("应当传文件所在目录，实际 %q", call)
+	}
+	if strings.Contains(call, dir+`\`+"作者") {
+		t.Fatalf("不应把文件名拼进目录参数，实际 %q", call)
+	}
+}
+
+func TestOpenFile_UsesDefaultHandler(t *testing.T) {
+	calls := captureLauncher(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "作者 · 视频 1.mp4")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("准备文件失败: %v", err)
+	}
+
+	if err := OpenFile(file); err != nil {
+		t.Fatalf("打开文件失败: %v", err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("应当只启动一次，实际 %d 次", len(*calls))
+	}
+	call := (*calls)[0]
+	if !strings.HasPrefix(call, shellOpenExe+" "+shellOpenDLL+" ") {
+		t.Fatalf("应当走默认程序处理器，实际 %q", call)
+	}
+	if !strings.Contains(call, file) {
+		t.Fatalf("调用参数里应含文件绝对路径，实际 %q", call)
+	}
+}
+
+func TestOpenFile_MissingDoesNotLaunch(t *testing.T) {
+	calls := captureLauncher(t)
+	if err := OpenFile(filepath.Join(t.TempDir(), "gone.mp4")); err == nil {
+		t.Fatal("不存在的文件应当报错")
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("不存在的文件不应启动进程，实际 %v", *calls)
 	}
 }
 

@@ -83,7 +83,7 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 | POST | `/api/plan/retry` | 重试 | **§2.3.2** |
 | POST | `/api/plan/stop` | 停止 | **§2.3.2** |
 | POST | `/api/plan/remove` | 删除记录 | **§2.3.2** |
-| POST | `/api/plan/open` | 打开文件或所在目录 | **§2.3.2**；HTTP 侧仍 `501`（绑定方法 `PlanOpenOutput` 可用，见 §3.2） |
+| POST | `/api/plan/open` | 打开文件或所在目录 | **已实现（§2.3.2）**；桌面端 `PlanOpenOutput` 与 HTTP 共用 `Service.PlanOpen`（§3.2） |
 | POST | `/api/plan/import` | 补导 Eagle | 阶段 4 回填 |
 | POST | `/api/sites` | 设置站点规则 | **已实现（§2.6）** |
 | POST | `/api/source` | 上报来源事件 | **§2.3.2** |
@@ -93,7 +93,7 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 
 > **本表是端点清单的唯一出处**：新增端点必须先改本表，并同步 [07 AD-3](07-EXTENSION.md)——不得只改实现。完整 schema 按上表的「schema 落点」在对应阶段回填。
 >
-> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：已实现 = §2.3.2 的端点（**`/api/source` 除外**）+ §2.5 的 `/api/mode` 与 `/api/upload`（三种方法）+ §2.6 的 `/api/sites` + §2.7 的 `/api/debug/capture`；仍返回 `501` 的是 **`/api/source`**、`/api/jobs`、`/api/preview`、`/api/plan/import`（`handleSource` 与 `handlePlanOpen` 一样是 `writeNotImplemented` 占位）。**端点从 `501` 变为已实现时必须同时更新本表与 [13 §5.1](13-ROADMAP.md)**——扩展在 `501` 上的行为是**静默放弃**（见 §2.6 的实测证据），只改实现会让这条差异长期不可见。
+> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：已实现 = §2.3.2 的端点（**`/api/source` 除外**）+ §2.5 的 `/api/mode` 与 `/api/upload`（三种方法）+ §2.6 的 `/api/sites` + §2.7 的 `/api/debug/capture`；仍返回 `501` 的是 **`/api/source`**、`/api/jobs`、`/api/preview`、`/api/plan/import`（`handleSource` 是 `writeNotImplemented` 占位）。**端点从 `501` 变为已实现时必须同时更新本表与 [13 §5.1](13-ROADMAP.md)**——扩展在 `501` 上的行为是**静默放弃**（见 §2.6 的实测证据），只改实现会让这条差异长期不可见。
 **两条边界**：
 
 | 项 | 规定 |

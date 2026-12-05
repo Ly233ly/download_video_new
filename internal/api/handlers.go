@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/Ly233ly/download_video_new/internal/service"
 )
@@ -28,6 +29,9 @@ type serviceAPI interface {
 	PlanStop(ctx context.Context, id string) (service.PlanView, error)
 	PlanRetry(ctx context.Context, id string) (service.PlanView, error)
 	PlanRemove(ctx context.Context, id string) error
+	// PlanOpen 是 `/api/plan/open`（[04 §2.3.2]）：返回实际打开的 target。
+	// 归属、存在性与状态判定都在 Service（Handler 只解析与转发）。
+	PlanOpen(ctx context.Context, id, target string) (string, error)
 
 	// Setting 只在**装配期**用一次：读 `settings.extension_origin` 这个
 	// 开发调试覆盖值（[04 §2.2]）。请求路径上不读它——Origin 判定因此不依赖
@@ -234,18 +238,47 @@ func (s *Server) handlePlanRemove(w http.ResponseWriter, r *http.Request) {
 	writeData(w, nil)
 }
 
-// handlePlanOpen 是 `POST /api/plan/open`：打开文件或所在目录（[04 §2.3]）。
+// openPlanBody 是 `POST /api/plan/open` 的请求体（[04 §2.3.2]）。
 //
-// **尚未接线**：`internal/service` 当前没有对应的打开方法（本轮给定的 Service
-// 接口清单里也没有它）。规范把该端点列在 [04 §2.3] 的 POST 表内、交付物属
-// [13 §5] 的 D1，因此这里**注册路由并返回 501**，而不是 404——路径是存在的，
-// 返回 404 会让扩展把"还没做"误判成"地址写错了"。
+// 两个字段都必填、**不设默认值**：调用方必须明确"打开文件"还是"打开所在目录"，
+// 否则扩展的两种入口会共用同一个默认行为，用户分不清自己点的是哪个。
+type openPlanBody struct {
+	ID     string `json:"id"`
+	Target string `json:"target"`
+}
+
+// handlePlanOpen 是 `POST /api/plan/open`：打开文件或所在目录（[04 §2.3.2]）。
 //
-// 接线方式已定：加一个 `Service.PlanOpen(ctx, id, target)`，由 Service 判定
-// `plan_file_missing` / `plan_file_not_owned` / `open_folder_unavailable`
-// （[05 §7.3]），本 handler 只解析 `id` 与 `target` 并转发。
+// 归属校验、`final_path` 是否为空、文件是否还在、以及 `explorer.exe`/`rundll32.exe`
+// 的调用都在 Service 与平台层（[05 §7.3] 的 `plan_file_missing` /
+// `plan_file_not_owned` / `open_folder_unavailable`）。本包只做两件事：
+// 校验请求体形态（400 `invalid_request`）、把结果照实写回。
+//
+// 成功响应 `data` 为 `{ "opened": true, "target": "file" | "folder" }`——
+// 回填实际使用的 target，避免调用方以为自己传的生效了。
 func (s *Server) handlePlanOpen(w http.ResponseWriter, r *http.Request) {
-	s.writeNotImplemented(w, r)
+	var body openPlanBody
+	if err := decodeJSON(r, &body); err != nil {
+		s.writeDecodeError(w, r, err)
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	target := strings.TrimSpace(body.Target)
+	if id == "" || (target != service.OpenTargetFile && target != service.OpenTargetFolder) {
+		markCode(r, CodeInvalidRequest)
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
+	defer cancel()
+
+	opened, err := s.service.PlanOpen(ctx, id, target)
+	if err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	writeData(w, map[string]any{"opened": true, "target": opened})
 }
 
 // handleSource 是 `POST /api/source`：上报来源事件（[04 §2.3]）。
