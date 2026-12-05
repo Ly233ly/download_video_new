@@ -1,8 +1,8 @@
 {
   "id": "instagram",
   "name": "Instagram",
-  "version": 1,
-  "updatedFor": null,
+  "version": 2,
+  "updatedFor": "2026-12",
   "match": {
     "hosts": ["instagram.com", "*.instagram.com"],
     "priority": 100
@@ -39,6 +39,30 @@
     }
   },
   "pageData": {
+    "request": {
+      "url": "https://www.instagram.com/p/{videoId}/",
+      "html": true,
+      "credentials": "include",
+      "scriptMarkers": ["xdt_api__v1__media__shortcode__web_info"],
+      "titleTemplate": "@{xdt_api__v1__media__shortcode__web_info.items[0].user.username} · {xdt_api__v1__media__shortcode__web_info.items[0].caption.text}",
+      "groupKeyPaths": ["xdt_api__v1__media__shortcode__web_info.items[0].code"],
+      "coverPaths": ["xdt_api__v1__media__shortcode__web_info.items[0].image_versions2.candidates[].url"],
+      "durationPaths": ["xdt_api__v1__media__shortcode__web_info.items[0].video_duration"],
+      "streams": [
+        {
+          "role": "video",
+          "dashPath": "xdt_api__v1__media__shortcode__web_info.items[0].video_dash_manifest",
+          "path": "xdt_api__v1__media__shortcode__web_info.items[0].video_versions[]",
+          "urlPaths": ["url"],
+          "ext": "mp4"
+        },
+        {
+          "role": "audio",
+          "dashPath": "xdt_api__v1__media__shortcode__web_info.items[0].video_dash_manifest",
+          "ext": "mp4"
+        }
+      ]
+    },
     "hooks": [
       {
         "urlPattern": "graphql/query",

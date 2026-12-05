@@ -312,4 +312,40 @@ function assertVideoAndAudioGroup(groupKey, candidates, expectedDuration, pageUr
     console.log("E 签名地址变化幂等 OK");
 }
 
+{
+    // —— F. 帖子页（`/p/<短码>/`）：页面是 SSR，数据在整页 HTML 的内联 JSON 里，
+    //        hook 抓不到；靠 `pageData.request.html + scriptMarkers` 由后台取整页再抽。
+    //        这条通道解决「点进帖子后当前这条抓不到」（用户 2026-12-05 实测反馈）。
+    const declaration = logic.pageDataDeclaration(declared);
+    const request = declaration && declaration.request;
+    assert.ok(request && request.usable, "instagram 必须声明可用的 pageData.request");
+    assert.ok(request.url.startsWith("https://www.instagram.com/p/"), "request.url 应指向帖子页");
+    assert.ok(request.url.includes("{videoId}"), "request.url 必须用 {videoId} 占位（身份规则解析短码）");
+    assert.strictEqual(request.html, true, "帖子页是 HTML，必须声明 html: true");
+    assert.deepStrictEqual(request.scriptMarkers, ["xdt_api__v1__media__shortcode__web_info"],
+        "要从 SSR 内联 JSON 里抽数据，标记必须是 web_info 键");
+    assert.ok(request.titleTemplate.startsWith("@"), "titleTemplate 应以 @作者 开头");
+
+    const postHtml = fs.readFileSync(path.join(fixturesDir, "post-page.html"), "utf8");
+    const pageJson = logic.pageDataHtmlMarkerJson(postHtml, request.scriptMarkers);
+    assert.ok(pageJson && typeof pageJson === "object", "必须能从夹具 HTML 抽出内联 JSON");
+    const postCandidates = logic.pageDataApiCandidates(declaration, pageJson, {
+        pageUrl: "https://www.instagram.com/p/DEMOpost01/"
+    });
+    assert.ok(postCandidates.length >= 2, `帖子页应产出多档视频 + 音频，实际 ${postCandidates.length}`);
+    assert.strictEqual(postCandidates.filter(item => item.role === "audio").length, 1,
+        "DASH 清单里的音频轨应产出 1 条音频候选");
+    assert.ok(postCandidates.some(item => item.role === "video"), "应产出视频候选");
+    for (const item of postCandidates) {
+        assert.strictEqual(item.groupKey, "DEMOpost01", "帖子页候选的组键应是短码");
+        assert.ok(item.title.startsWith("@demo_user · demo caption"),
+            `标题应渲染为「@作者 · 文案」，实际 ${item.title}`);
+        assert.ok(item.url.startsWith("https://scontent-demo.cdninstagram.com/"), "地址应来自脱敏夹具");
+        assert.strictEqual(item.qualitySource, "page_api", "来源标记应为 page_api");
+    }
+    const videoLabels = postCandidates.filter(item => item.role === "video").map(item => item.label);
+    assert.ok(videoLabels.every(label => /^\d{3,4}p$/.test(label)), `视频档位应有清晰度标签，实际 ${videoLabels}`);
+    console.log("F 帖子页 SSR 内联 JSON → pageData.request 通道 OK");
+}
+
 console.log("Instagram adapter (L1 declarative feed + DASH) OK");

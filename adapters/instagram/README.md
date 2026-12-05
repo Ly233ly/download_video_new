@@ -34,7 +34,13 @@ Instagram 的媒体直链可以在 **webRequest 层**看到（`scontent*.cdninst
    - Reels 流：`POST https://www.instagram.com/api/graphql`（约 631 KB JSON），媒体列表在 `data.xdt_api__v1__clips__home__connection_v2.edges[].node.media`。
    每条 `media` 节点带 `code`（短码）、`pk`、`id`（`<media_pk>_<user_pk>`）、`caption.text`、`user.username` / `user.full_name` / `user.profile_pic_url`（作者；真实响应里**没有** `owner` 键，作者信息只在 `user` 下）、`image_versions2.candidates[].url`（封面）、`carousel_media[]`（轮播），以及 `video_dash_manifest`（**字符串**形式的 DASH MPD）。**2026-12-05 复核补充**：真实响应（顶层与轮播内层）都**没有** `video_duration` 字段——`durationPaths` 声明保留（有值就用），取不到时时长回落 0；轮播内层元素的 `code`/`caption`/`user` 三键存在但值全为 `null`（41/41 实测），身份只有 `pk`/`id`/`carousel_parent_id`、视频字段与顶层同形状。因此轮播的 2 条 hooks 把 `groupKeyPaths` 收窄成 `["code"]`（内层 null → 继承父 media 的短码，同一轮播的内层元素归到父帖一组），标题用 `titleTemplate` 继承父 media 的作者与文案。声明用 `itemsPath` 把响应拆成「每条 media 一个元素」，每条 media 产出自己的 `groupKey`（`code` → `pk`），因此首页一屏多个视频是独立候选组；轮播再用一条 hook 把 `carousel_media[]` 拆成元素。
 6. **清晰度与音轨（`dashPath`）**——`video_dash_manifest` 是 on-demand DASH MPD：视频 AdaptationSet 下有 360p/540p/720p/1080p 的 `<Representation>`，音频 AdaptationSet 下有一个 `audio/mp4` 的 `<Representation>`，每个 Representation 只有一个 `<BaseURL>`（一个完整 fMP4 文件，带 `SegmentBase`）。声明同时给了两条流：`video`（`dashPath` 优先 + `video_versions[]` 兜底）与 `audio`（只有 `dashPath`），从而按「视频轨 + 音频轨」合并下载。`video_versions[]` 的多个 `type`（101/102/103）实测是**同一分辨率的不同编码**，不能当清晰度档位，只作兜底。
-7. **降级**——hook 拦截失败、页面未登录、接口改版或响应超过 hook 上限（1 MiB）时，按 A-122 视为没有这段声明，只剩第 4 条的 webRequest/DOM 通道。
+7. **帖子页（`/p/<短码>/`、`/reel(s)/<短码>/`）——整页 HTML 通道（`pageData.request`，2026-12-05 增补）**——帖子页是 SSR：媒体数据**不经过 XHR/fetch**，而是内联在首屏 HTML 的 `<script type="application/json" data-sjs>` 里（`adp_PolarisPostRootQueryRelayPreloader_*` → `result.data.xdt_api__v1__media__shortcode__web_info.items[]`，同一条 media 形状与 feed 响应一致，含 `video_versions[]`、`video_dash_manifest`、`caption.text`、`user.username`、`code`）。因此 hook 通道抓不到「点进去的当前这条」，改用 `pageData.request`：
+   - `url: "https://www.instagram.com/p/{videoId}/"`（`{videoId}` 由身份规则从地址解析短码）、`html: true`、`credentials: "include"`、`scriptMarkers: ["xdt_api__v1__media__shortcode__web_info"]`；
+   - 后台代发这次 GET（不占页面 CORS），响应文本按标记括号配平抽出内联 JSON；声明的路径以标记键为前缀（`xdt_api__v1__media__shortcode__web_info.items[0].…`）；
+   - 标题用 `request.titleTemplate: "@{…items[0].user.username} · {…items[0].caption.text}"`，其余 `groupKeyPaths`/`coverPaths`/`durationPaths`/`streams` 与 hook 同形状（`dashPath` 优先、`video_versions[]` 兜底 + 独立音频轨）。
+   - HTML 模式的响应上限是 **3 MiB**（`PAGE_API_HTML_BYTE_LIMIT`）：帖子页首屏 HTML 实测约 1.9 MB，旧的 1 MiB 统一上限会直接判 `too_large`。
+   - 失败（未登录、改版、超过上限）同样按 A-122 静默降级，只留 webRequest/DOM 通道。
+8. **降级**——hook 拦截失败、页面未登录、接口改版或响应超过 hook 上限（1 MiB）时，按 A-122 视为没有这段声明，只剩第 4 条的 webRequest/DOM 通道。
 
 ---
 
@@ -60,7 +66,7 @@ Instagram 的媒体直链可以在 **webRequest 层**看到（`scontent*.cdninst
 | 播放器 | 全部上报 | **只上报主播放器** | 弹窗/嵌入页会同时挂多个播放器 |
 | 身份 ID | 可选 | **可选**（`requireId: false`） | 主页/快照页取不到短码，但仍要能抓 webRequest 层直链 |
 | 流来源 | `<video>` 的 `src`/`<source>` | **页面 hook 通道的 feed 接口**（主）+ webRequest 层（兜底） | 登录态下首页/Reels 的完整流目录只出现在页面自己请求的 `graphql/query`、`api/graphql` 响应里 |
-| pageData | 有就采 | **声明 `hooks`（5 条）+ `itemsPath` + `dashPath`** | 一次响应多条 media 要逐条成组；清晰度与音轨只在 DASH MPD 字符串里 |
+| pageData | 有就采 | **声明 `request`（帖子页 HTML）+ `hooks`（5 条，feed/reels）** | feed 接口一次响应多条 media；帖子页是 SSR，数据只在内联 JSON 里 |
 
 ---
 

@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>留底下载器 · 弹窗参考图 v2</title>
+<style>
+  :root{
+    --bg:#eef0f4; --surface:#fff; --surface-2:#f6f7f9; --border:#e6e8ec;
+    --text:#1a1d21; --text-2:#6b7280; --text-3:#9aa1ac;
+    --accent:#2f6df6; --accent-soft:#eaf0fe; --ok:#12a150; --warn:#d97706; --err:#dc2626;
+    --track:#eceef2;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:600px;height:574px;overflow:hidden}
+  body{font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--text);background:var(--bg);font-size:13px;-webkit-font-smoothing:antialiased}
+  .app{display:grid;grid-template-rows:48px 37px 1fr;width:100%;height:100%;position:relative}
+  header{display:flex;align-items:center;gap:10px;padding:0 12px;background:linear-gradient(180deg,#fff,#fbfcfd);border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:8px}
+  .brand-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#2f6df6,#5b8cff);display:grid;place-items:center;color:#fff;font-size:13px;font-weight:700}
+  .brand-name{font-size:13.5px;font-weight:650}
+  .ctx{min-width:0;flex:1 1 auto;padding-left:10px;border-left:1px solid var(--border)}
+  .ctx strong{display:block;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ctx span{display:block;font-size:10.5px;color:var(--text-3);margin-top:2px}
+  .conn{display:flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;background:#eafaf0;color:#0d7a3e;font-size:11px;font-weight:600}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--ok)}
+  nav{display:flex;align-items:stretch;padding:0 10px;background:#fff;border-bottom:1px solid var(--border)}
+  .tab{position:relative;display:flex;align-items:center;gap:6px;padding:0 12px;font-size:12.5px;color:var(--text-2)}
+  .tab.on{color:var(--accent);font-weight:650}
+  .tab.on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:2px;background:var(--accent)}
+  .badge{min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--surface-2);color:var(--text-2);font-size:10px;font-weight:600;display:grid;place-items:center}
+  .tab.on .badge{background:var(--accent-soft);color:var(--accent)}
+  nav .grow{flex:1 1 auto}
+  .icon-btn{width:28px;height:28px;margin:4px 0;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--text-2);display:grid;place-items:center;font-size:14px;font-family:inherit}
+  .icon-btn:hover{background:var(--surface-2);border-color:var(--border)}
+
+  main{display:grid;grid-template-columns:344px 1fr;min-height:0}
+  .col-list{display:flex;flex-direction:column;min-height:0;background:var(--surface);border-right:1px solid var(--border)}
+  .list-head{display:flex;align-items:center;gap:8px;padding:6px 12px;height:46px;border-bottom:1px solid var(--border);flex:0 0 auto}
+  .list-title{font-size:11.5px;font-weight:650;line-height:1.3}
+  .list-sub{font-size:10px;color:var(--text-3);margin-top:1px}
+  .grow{flex:1 1 auto}
+  .chip{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--border);background:#fff;color:var(--text-2);font-size:11px;display:flex;align-items:center;gap:5px;font-family:inherit}
+  .chip:hover{background:var(--surface-2)}
+  .chip.on{background:var(--accent-soft);border-color:#c9d9ff;color:var(--accent);font-weight:600}
+  .list{flex:1 1 auto;min-height:0;overflow:auto}
+  .row{position:relative;display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:10px;align-items:center;height:80px;padding:0 12px;border-bottom:1px solid #f0f1f4;background:#fff}
+  .row:hover{background:var(--surface-2)}
+  .row.sel{background:var(--accent-soft)}
+  .row.sel::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent)}
+  .row .check{display:none;width:16px;height:16px;border-radius:4px;border:1.5px solid #c6ccd6;background:#fff}
+  .batch .row{grid-template-columns:16px 96px minmax(0,1fr) auto;gap:8px}
+  .batch .list-foot{display:none}
+  body.empty main{grid-template-columns:1fr}
+  .detail-body.media{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+  .detail-body.media > *{flex:0 0 auto}
+  .detail-body.media .mlist-wrap{flex:1 1 auto;min-height:0;overflow:auto}
+  .detail-body.media .mlist-wrap{flex:1 1 auto;min-height:0;overflow:auto}
+  .batch .row .check{display:block}
+  .row.picked .check{background:var(--accent);border-color:var(--accent)}
+  .row.picked .check::after{content:"✓";display:block;color:#fff;font-size:11px;line-height:13px;text-align:center}
+  .thumb{position:relative;width:96px;height:54px;border-radius:6px;overflow:hidden;background:linear-gradient(135deg,#c9d6ee,#7f9bd1 55%,#3f5f8f);border:1px solid rgba(0,0,0,.06)}
+  .thumb.t2{background:linear-gradient(135deg,#3b3f4a,#111820 60%,#05070a)}
+  .thumb.t3{background:linear-gradient(180deg,#f4efe6,#e7d9c4 55%,#c9b79a)}
+  .thumb .dur{position:absolute;right:4px;bottom:4px;padding:1px 4px;border-radius:4px;background:rgba(10,12,16,.72);color:#fff;font-size:9.5px;font-variant-numeric:tabular-nums}
+  .thumb .glyph{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:rgba(255,255,255,.9);font-size:15px}
+  .copy{min-width:0}
+  .copy .t{font-size:13px;font-weight:650;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  .copy .m{margin-top:3px;font-size:11px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .copy .m b{font-weight:600;color:var(--text)}
+  .copy .sep{color:#c6ccd6;margin:0 4px}
+  .count{align-self:start;margin-top:14px;padding:2px 6px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);font-size:10px;font-weight:600;white-space:nowrap}
+  .row.sel .count{background:#fff;border-color:#c9d9ff;color:var(--accent)}
+  .list-foot{flex:0 0 auto;display:flex;align-items:center;gap:6px;height:38px;padding:0 12px;border-top:1px solid var(--border);font-size:11px;color:var(--text-2)}
+  .list-foot .lnk{color:var(--accent);font-weight:600}
+  .batch-bar{display:none;align-items:center;gap:6px;padding:8px 12px;border-top:1px solid var(--border);background:#fff;flex:0 0 auto}
+  .batch .batch-bar{display:flex}
+  .btn-s{height:26px;padding:0 10px;border-radius:6px;border:1px solid var(--border);background:#fff;color:var(--text);font-size:11px;font-weight:600;font-family:inherit}
+  .btn-s:hover{background:var(--surface-2)}
+  .btn-s.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn-s.primary:hover{background:#255fd8}
+
+  /* 详情栏 */
+  .col-detail{display:flex;flex-direction:column;min-height:0;background:var(--surface)}
+  .detail-body{flex:1 1 auto;min-height:0;overflow:auto;padding:14px}
+  .preview{position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:linear-gradient(135deg,#c9d6ee,#7f9bd1 55%,#3f5f8f);border:1px solid rgba(0,0,0,.06);margin-bottom:12px}
+  .preview .dur{position:absolute;right:8px;bottom:8px;padding:2px 6px;border-radius:5px;background:rgba(10,12,16,.72);color:#fff;font-size:10.5px}
+  .preview .src{position:absolute;left:8px;top:8px;padding:2px 7px;border-radius:999px;background:rgba(255,255,255,.92);color:#334;font-size:10px;font-weight:650}
+  h2.title{font-size:14px;font-weight:650;line-height:1.4;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+  .meta{margin-top:4px;font-size:11px;color:var(--text-2)}
+  .divider{height:1px;background:var(--border);margin:11px 0}
+  .field{margin-bottom:11px}
+  .field label{display:block;font-size:11px;color:var(--text-2);margin-bottom:5px;font-weight:600}
+  select,input[type=text]{width:100%;height:32px;padding:0 9px;border-radius:7px;border:1px solid var(--border);background:#fff;color:var(--text);font-size:12px;font-family:inherit}
+  select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,#8b93a1 50%),linear-gradient(135deg,#8b93a1 50%,transparent 50%);background-position:calc(100% - 14px) 13px,calc(100% - 9px) 13px;background-size:5px 5px;background-repeat:no-repeat}
+  .hint{font-size:10.5px;color:var(--text-3);margin-top:4px;line-height:1.5}
+  .mlist-head{display:flex;align-items:baseline;justify-content:space-between;margin:2px 0 7px}
+  .mlist-head span:first-child{font-size:11px;font-weight:650;color:var(--text-2)}
+  .mlist-head span:last-child{font-size:10.5px;color:var(--text-3)}
+  .mlist{border:1px solid var(--border);border-radius:10px;overflow:hidden}
+  .mrow{display:grid;grid-template-columns:48px minmax(0,1fr);gap:8px;align-items:start;padding:8px;border-bottom:1px solid #f0f1f4;background:#fff}
+  .mrow:last-child{border-bottom:0}
+  .mrow .col{min-width:0;display:flex;flex-direction:column;gap:5px}
+  .mrow .line1{display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0}
+  .mrow .line2{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+  .mrow .th{width:48px;height:27px;border-radius:4px;background:linear-gradient(135deg,#c9d6ee,#7f9bd1);border:1px solid rgba(0,0,0,.05);position:relative}
+  .mrow .th i{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:10px;font-style:normal}
+  .mrow .nm{font-size:11.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .mrow .mt{font-size:10px;color:var(--text-3);white-space:nowrap;flex:0 0 auto}
+  .mrow select{width:84px;height:24px;font-size:10.5px;padding:0 6px}
+  .btn-mini{height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:#fff;color:var(--text);font-size:10.5px;font-weight:600;font-family:inherit}
+  .btn-mini:hover{background:var(--surface-2)}
+  .mrow.more{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;color:var(--accent);font-size:10.5px;font-weight:600;background:var(--surface-2)}
+  .mrow.more span:last-child{color:var(--text-3);font-weight:400}
+  .detail-foot{flex:0 0 auto;padding:10px 14px 12px;border-top:1px solid var(--border)}
+  .btn{width:100%;height:36px;border-radius:8px;border:1px solid transparent;font-size:12.5px;font-weight:650;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:6px}
+  .btn.primary{background:var(--accent);color:#fff;box-shadow:0 1px 2px rgba(47,109,246,.25)}
+  .btn.primary:hover{background:#255fd8}
+  .btn.ghost{background:#fff;border-color:var(--border);color:var(--text-2)}
+  .legal{margin-top:7px;font-size:10px;color:var(--text-3);line-height:1.5;text-align:center}
+
+  /* 空态 */
+  .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:6px;padding:0 30px;text-align:center}
+  .empty .ico{width:44px;height:44px;border-radius:12px;background:var(--surface-2);display:grid;place-items:center;font-size:20px;color:var(--text-3);margin-bottom:4px}
+  .empty h3{font-size:13px;font-weight:650}
+  .empty p{font-size:11px;color:var(--text-3);line-height:1.6}
+  .empty .btn-s{margin-top:6px}
+
+  /* 任务 */
+  .task-list{padding:0 12px 12px;overflow:auto;height:100%}
+  .task{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:10px;align-items:start;padding:12px 0;border-bottom:1px solid #f0f1f4}
+  .task .tk{width:56px;height:32px;border-radius:5px;background:linear-gradient(135deg,#c9d6ee,#7f9bd1);border:1px solid rgba(0,0,0,.05)}
+  .task .name{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .task .state{display:flex;align-items:center;gap:7px;margin-top:5px;font-size:11px;color:var(--text-2)}
+  .state .pill{padding:1px 6px;border-radius:999px;font-size:10px;font-weight:650}
+  .state .pill.run{background:var(--accent-soft);color:var(--accent)}
+  .state .pill.ok{background:#eafaf0;color:#0d7a3e}
+  .state .pill.err{background:#fdecec;color:var(--err)}
+  .state .pill.wait{background:var(--surface-2);color:var(--text-2)}
+  .bar{flex:1 1 auto;height:4px;border-radius:999px;background:var(--track);overflow:hidden;min-width:40px}
+  .bar i{display:block;height:100%;border-radius:999px;background:var(--accent)}
+  .bar i.err{background:var(--err)}
+  .pct{font-size:10px;color:var(--text-3);font-variant-numeric:tabular-nums}
+  .task .m{margin-top:4px;font-size:10.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .task .err-line{margin-top:4px;font-size:10.5px;color:var(--err);line-height:1.45}
+  .task .ops{display:flex;flex-direction:column;gap:5px;align-items:flex-end}
+
+  /* 设置浮层 */
+  .scrim{position:absolute;inset:0;background:rgba(20,24,32,.18);display:none;z-index:5}
+  .settings{position:absolute;top:0;right:0;bottom:0;width:372px;background:var(--surface);border-left:1px solid var(--border);box-shadow:-12px 0 32px rgba(16,24,40,.10);display:none;flex-direction:column;z-index:6}
+  body.show-settings .scrim,body.show-settings .settings{display:flex}
+  .settings .sh{display:flex;align-items:center;gap:8px;height:46px;padding:0 14px;border-bottom:1px solid var(--border);flex:0 0 auto}
+  .settings .sh h2{font-size:13px;font-weight:650}
+  .settings .sh .sub{font-size:10.5px;color:var(--text-3)}
+  .settings .sb{flex:1 1 auto;min-height:0;overflow:auto;padding:4px 0 10px}
+  .sect{font-size:10.5px;font-weight:650;color:var(--text-3);letter-spacing:.4px;padding:12px 14px 6px}
+  .srow{display:flex;align-items:flex-start;gap:10px;padding:8px 14px}
+  .srow + .srow{border-top:1px solid #f4f5f7}
+  .scopy{min-width:0;flex:1 1 auto}
+  .sname{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:5px}
+  .sname .info{width:14px;height:14px;border-radius:50%;border:1px solid #c9ced8;color:var(--text-3);font-size:9px;display:grid;place-items:center;font-weight:600}
+  .shint{font-size:10.5px;color:var(--text-3);margin-top:3px;line-height:1.5}
+  .sval{font-size:11px;color:var(--text-2);margin-top:3px}
+  .switch{position:relative;width:38px;height:21px;border-radius:999px;background:#d7dbe2;flex:0 0 auto;margin-top:2px}
+  .switch.on{background:var(--accent)}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+  .switch.on::after{left:19px}
+  .settings .sf{flex:0 0 auto;padding:10px 14px 12px;border-top:1px solid var(--border);font-size:10px;color:var(--text-3);display:flex;justify-content:space-between}
+  .danger{color:var(--err);font-weight:600}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><div class="brand-mark">留</div><div class="brand-name">留底下载器</div></div>
+    <div class="ctx"><strong>(1) Instagram</strong><span>www.instagram.com</span></div>
+    <div class="conn"><span class="dot"></span>已连接</div>
+  </header>
+  <nav>
+    <div class="tab on" data-tab="cand">候选<span class="badge">6</span></div>
+    <div class="tab" data-tab="task">任务<span class="badge">3</span></div>
+    <div class="grow"></div>
+    <button class="icon-btn" data-act="settings" title="设置">⚙</button>
+  </nav>
+  <main id="main"></main>
+  <div class="scrim"></div>
+  <aside class="settings" id="settings"></aside>
+</div>
+
+<script>
+const ROWS = [
+  {t:"@buildersclub_studios · SRF Idents — a series of channel idents", m:"<b>1080P</b><span class='sep'>·</span>31 秒<span class='sep'>·</span>42.8 MB", n:"2 条", th:"", dur:"0:31"},
+  {t:"@here.creative · TRUMPF Semicon by @studiofloat.de — An exploration of precision manufacturing", m:"<b>1080P</b><span class='sep'>·</span>轮播 8 条<span class='sep'>·</span>2 分 4 秒", n:"8 条", th:"t3", dur:"0:15"},
+  {t:"@georgestoyanov · Beyond creating visuals, I've been exploring how form follows emotion", m:"<b>720P</b><span class='sep'>·</span>1 分 12 秒<span class='sep'>·</span>18.4 MB", n:"3 条", th:"t2", dur:"1:12"},
+  {t:"@skinarma · No soft spots with KYPER. Raw toughness, everyday carry", m:"<b>1080P</b><span class='sep'>·</span>8 秒<span class='sep'>·</span>3.1 MB", n:"5 条", th:"", dur:"0:08"},
+  {t:"@onesal_studio · Some experiments around wavelength and interference", m:"<b>1080P</b><span class='sep'>·</span>22 秒<span class='sep'>·</span>9.6 MB", n:"1 条", th:"t2", dur:"0:22"}
+];
+
+function rowsHTML({batch=false, sel=1, picked=[1]}={}) {
+  return ROWS.map((r,i)=>{
+    const cls = ["row"];
+    if (!batch && i===sel) cls.push("sel");
+    if (batch && picked.includes(i)) cls.push("picked");
+    return `<div class="${cls.join(" ")}">
+      <span class="check"></span>
+      <div class="thumb ${r.th}"><span class="glyph">▶</span><span class="dur">${r.dur}</span></div>
+      <div class="copy"><div class="t">${r.t}</div><div class="m">${r.m}</div></div>
+      <div class="count">${r.n}</div>
+    </div>`;
+  }).join("");
+}
+
+function candidatesScene({batch=false, empty=false, video=false}={}) {
+  if (empty) return `<section class="col-list"><div class="list-head">
+      <div><div class="list-title">已捕获 0 个帖子</div></div><div class="grow"></div>
+      <div class="chip">批量</div><div class="chip">筛选</div></div>
+    <div class="empty"><div class="ico">▣</div><h3>还没发现可下载的视频</h3>
+      <p>先在页面上播放视频，再打开这个窗口；<br>信息流会随滚动继续捕获。</p>
+      <button class="btn-s" style="margin-top:8px">刷新</button></div></section>`;
+
+  const videoDetail = `<section class="col-detail"><div class="detail-body">
+      <div class="preview"><span class="src">视频 · 1080P</span><span class="dur">0:31</span></div>
+      <h2 class="title">@buildersclub_studios · SRF Idents — a series of channel idents</h2>
+      <div class="meta">instagram.com · 31 秒 · 42.8 MB</div>
+      <div class="divider"></div>
+      <div class="field"><label>清晰度</label><select><option>自动（推荐 · 1080P）</option><option>720P</option><option>540P</option><option>360P</option></select>
+        <div class="hint">档位来自当前视频的真实清单，共 4 档</div></div>
+      <div class="field"><label>文件名</label><input type="text" value="@buildersclub_studios · SRF Idents.mp4"></div>
+    </div>
+    <div class="detail-foot"><button class="btn primary">下载到电脑</button>
+      <div class="legal">Eagle 未连接不影响下载；文件保存在本机</div></div></section>`;
+
+  const detail = batch ? `<section class="col-detail"><div class="detail-body">
+      <h2 class="title">批量下载</h2>
+      <div class="meta">已选择 2 个帖子 · 共 3 个视频</div>
+      <div class="divider"></div>
+      <div class="mlist">
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">@here.creative · TRUMPF Semicon</span><span class="mt">8 个视频</span></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">@skinarma · No soft spots with KYPER</span><span class="mt">5 条</span></div></div></div>
+      </div>
+      <div class="hint" style="margin-top:10px">每个帖子创建独立任务、互不混音轨；Eagle 未连接时只下到本机。</div>
+      <div class="hint">命名：作者 · 文案（过长截断）；轮播帖加 _序号。</div>
+    </div>
+    <div class="detail-foot"><button class="btn primary">下载选中的 2 个帖子</button>
+      <div class="legal">共 3 个视频；可在任务页查看进度</div></div></section>`
+    : (video ? videoDetail : `<section class="col-detail"><div class="detail-body media">
+      <h2 class="title">@here.creative · TRUMPF Semicon by @studiofloat.de</h2>
+      <div class="meta">instagram.com · 8 个视频 · 每条约 15 秒</div>
+      <div class="divider"></div>
+      <div class="mlist-head"><span>选择要下载的视频</span><span>单条或全部</span></div>
+      <div class="mlist-wrap"><div class="mlist">
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 1 / 8</span><span class="mt">0:15 · 12.4 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option><option>540P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 2 / 8</span><span class="mt">0:15 · 11.8 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 3 / 8</span><span class="mt">0:15 · 10.2 MB</span></div><div class="line2"><select><option>720P</option><option>540P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 4 / 8</span><span class="mt">0:15 · 9.8 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 5 / 8</span><span class="mt">0:15 · 9.2 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 6 / 8</span><span class="mt">0:15 · 8.9 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 7 / 8</span><span class="mt">0:15 · 8.4 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option></select><button class="btn-mini">下载</button></div></div></div>
+        <div class="mrow"><div class="th"><i>▶</i></div><div class="col"><div class="line1"><span class="nm">视频 8 / 8</span><span class="mt">0:15 · 8.1 MB</span></div><div class="line2"><select><option>1080P</option><option>720P</option></select><button class="btn-mini">下载</button></div></div></div>
+      </div></div>
+    </div>
+    <div class="detail-foot"><button class="btn primary">全部下载（8）</button>
+      <div class="legal">Eagle 未连接，只下到本机；文件按「作者 · 文案_序号」命名</div></div></section>`);
+
+  return `<section class="col-list">
+      <div class="list-head"><div><div class="list-title">已捕获 6 个帖子</div>
+        <div class="list-sub">64 个播放分片已折叠</div></div><div class="grow"></div>
+        <div class="chip ${batch ? "on" : ""}">${batch ? "完成" : "批量"}</div><div class="chip">筛选</div></div>
+      <div class="list">${rowsHTML({batch, sel: video ? 0 : 1, picked:[1,3]})}</div>
+      <div class="batch-bar"><span class="grow" style="font-size:11px;color:var(--text-2)">已选 2 个帖子 · 共 3 个视频</span>
+        <button class="btn-s">全选</button><button class="btn-s">反选</button><button class="btn-s">复制链接</button></div>
+      <div class="list-foot"><span class="lnk">显示被折叠的 64 个分片</span></div>
+    </section>${detail}`;
+}
+
+const TASKS = [
+  {n:"@here.creative · TRUMPF Semicon_1.mp4", st:"run", label:"本机正在下载", pct:62, m:"已处理 7.6 MB / 12.4 MB · 今天 12:04", ops:["停止"]},
+  {n:"@georgestoyanov · Beyond creating visuals.mp4", st:"ok", label:"已完成", pct:100, m:"18.4 MB · 下载\\留底下载器\\已完成", ops:["打开文件夹","导入 Eagle"]},
+  {n:"@buildersclub_studios · SRF Idents.mp4", st:"err", label:"下载失败", pct:0, m:"今天 12:01 · 已重试 1 次", err:"链接已过期（403）：来源站点的地址带时效签名，请回到页面重新捕获。", ops:["重试","回到页面"]},
+  {n:"@skinarma · No soft spots with KYPER.mp4", st:"wait", label:"排队中", pct:0, m:"等待下载 · 队列第 1 位", ops:["取消"]}
+];
+
+function tasksScene() {
+  return `<section style="grid-column:1 / -1;display:flex;flex-direction:column;min-height:0;background:#fff">
+    <div class="list-head" style="height:46px"><div><div class="list-title">下载任务</div>
+      <div class="list-sub">浏览器与桌面端的任务都在这里</div></div><div class="grow"></div>
+      <div class="chip">刷新</div><div class="chip">清除完成</div></div>
+    <div class="task-list">${TASKS.map(t=>`
+      <div class="task"><div class="tk"></div>
+        <div><div class="name">${t.n}</div>
+          <div class="state"><span class="pill ${t.st}">${t.label}</span>
+            <span class="bar"><i class="${t.st==='err'?'err':''}" style="width:${t.pct}%"></i></span>
+            <span class="pct">${t.st==='run'?t.pct+'%':''}</span></div>
+          ${t.err ? `<div class="err-line">${t.err}</div>` : ""}
+          <div class="m">${t.m}</div></div>
+        <div class="ops">${t.ops.map(o=>`<button class="btn-s">${o}</button>`).join("")}</div>
+      </div>`).join("")}</div>
+  </section>`;
+}
+
+function settingsScene() {
+  return `<div class="sh"><h2>设置</h2><span class="sub">立即生效</span><div class="grow"></div>
+      <button class="icon-btn" title="关闭">✕</button></div>
+    <div class="sb">
+      <div class="sect">连接</div>
+      <div class="srow"><div class="scopy"><div class="sname">桌面端</div>
+        <div class="sval">已连接 · 留底下载器 2.0.0 · 127.0.0.1:47652</div>
+        <div class="shint">下载、合并由桌面端执行；未连接时按钮会禁用并说明原因。</div></div>
+        <span class="pill ok" style="padding:2px 8px;border-radius:999px;font-size:10px;font-weight:650">正常</span></div>
+      <div class="srow"><div class="scopy"><div class="sname">Eagle</div>
+        <div class="sval">未连接</div>
+        <div class="shint">未连接不影响下载，文件会保留在本机；连接后可一键导入。</div></div>
+        <button class="btn-s">检测</button></div>
+
+      <div class="sect">下载与命名</div>
+      <div class="srow"><div class="scopy"><div class="sname">浏览器下载模式<span class="info">i</span></div>
+        <div class="shint">开启后交给 Chrome 下载管理器；关闭时由桌面端下载、合并并校验。</div></div>
+        <span class="switch"><span></span></span></div>
+      <div class="srow"><div class="scopy"><div class="sname">显示被折叠的播放分片<span class="info">i</span></div>
+        <div class="shint">默认只看可下载内容；开启后候选列表会显示 DASH 分片等技术资源，仅用于排查。</div></div>
+        <span class="switch on"><span></span></span></div>
+      <div class="srow"><div class="scopy"><div class="sname">文件命名</div>
+        <div class="sval">作者 · 文案_序号.mp4</div>
+        <div class="shint">过长文案截断到 60 字；轮播帖加 _1、_2。</div></div></div>
+
+      <div class="sect">诊断</div>
+      <div class="srow"><div class="scopy"><div class="sname">开发者调试</div>
+        <div class="shint">把当前页的采集信息写入本机 debug 文件，默认关闭，含请求头等敏感原文。</div></div>
+        <span class="switch on"><span></span></span></div>
+      <div class="srow"><div class="scopy"><div class="sname">采集当前页</div>
+        <div class="shint">写入桌面端 debug/capture-日期.jsonl，只在本地排错使用。</div></div>
+        <button class="btn-s">采集</button></div>
+      <div class="srow"><div class="scopy"><div class="sname">诊断信息</div>
+        <div class="sval">版本 2.0.0 · API 协议 1</div>
+        <div class="shint">复制连接、版本与最近错误，便于反馈问题。</div></div>
+        <button class="btn-s">复制</button></div>
+    </div>
+    <div class="sf"><span>留底下载器 · 扩展 2.0.0</span><span>仅在本地运行</span></div>`;
+}
+
+function render(scene) {
+  document.body.classList.toggle("batch", scene === "batch");
+  document.body.classList.toggle("show-settings", scene === "settings");
+  document.body.classList.toggle("empty", scene === "empty");
+  document.getElementById("settings").innerHTML = settingsScene();
+  const main = document.getElementById("main");
+  if (scene === "task") main.innerHTML = tasksScene();
+  else if (scene === "empty") main.innerHTML = candidatesScene({empty:true});
+  else if (scene === "video") main.innerHTML = candidatesScene({video:true});
+  else if (scene === "batch") main.innerHTML = candidatesScene({batch:true});
+  else main.innerHTML = candidatesScene();
+  document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("on",
+    (scene === "task" ? "task" : "cand") === t.dataset.tab));
+  const empty = scene === "empty";
+  document.querySelector('[data-tab="cand"] .badge').textContent = empty ? "0" : "6";
+  document.querySelector('[data-tab="task"] .badge').textContent = "3";
+}
+window.__render = render;
+render("single");
+</script>
+</body>
+</html>

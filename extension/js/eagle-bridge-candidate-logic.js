@@ -1152,6 +1152,11 @@
             .map(normalizePageDataStream)
             .filter(Boolean);
         if (!streams.length) return null;
+        // 标题模板（可选，与 hooks[].titleTemplate 同口径）：响应是单条媒体时也能拼
+        // 「作者 · 文案」；空串表示只用 titlePaths（旧声明行为不变）。
+        const declaredTitleTemplate = typeof value.titleTemplate === "string"
+            ? value.titleTemplate.trim().slice(0, PAGE_DATA_HOOK_TITLE_TEMPLATE_LIMIT)
+            : "";
         const params = {};
         const declaredParams = value.params && typeof value.params === "object" ? value.params : {};
         for (const [rawName, rawPath] of Object.entries(declaredParams)) {
@@ -1173,6 +1178,7 @@
             params,
             headers: normalizePageApiHeaders(value.headers),
             mediaHeaders: normalizePageApiHeaders(value.mediaHeaders, PAGE_API_MEDIA_HEADER_NAMES),
+            titleTemplate: declaredTitleTemplate,
             titlePaths: declaredPaths(value.titlePaths),
             coverPaths: declaredPaths(value.coverPaths),
             groupKeyPaths: declaredPaths(value.groupKeyPaths),
@@ -1625,7 +1631,7 @@
         const groupKey = pagePathFirst(source, request.groupKeyPaths, 120)
             || String(context.groupKey || "")
             || String(context.videoId || "");
-        const title = pagePathFirst(source, request.titlePaths)
+        const title = pageDataHookTitle(request, source, null, context)
             || cleanAdapterText(context.title).slice(0, METADATA_VALUE_LIMIT);
         const cover = declaredMediaUrl(pagePathFirst(source, request.coverPaths, DECLARED_URL_LIMIT), pageUrl)
             || safeThumbnailUrl(context.cover);

@@ -1,0 +1,344 @@
+{
+  "video": {
+    "colList": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 344.0,
+      "height": 489.0
+    },
+    "listHead": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 343.0,
+      "height": 46.0
+    },
+    "listTitle": {
+      "x": 12.0,
+      "y": 89.2,
+      "width": 265.0,
+      "height": 19.4
+    },
+    "listSub": {
+      "x": 12.0,
+      "y": 109.5,
+      "width": 265.0,
+      "height": 16.3
+    },
+    "chip": {
+      "x": 287.0,
+      "y": 95.5,
+      "width": 44.0,
+      "height": 24.0
+    },
+    "row1": {
+      "x": 0.0,
+      "y": 131.0,
+      "width": 343.0,
+      "height": 80.0
+    },
+    "row1Count": {
+      "x": 300.7,
+      "y": 144.0,
+      "width": 30.3,
+      "height": 18.0
+    },
+    "listFoot": {
+      "x": 0.0,
+      "y": 536.0,
+      "width": 343.0,
+      "height": 38.0
+    },
+    "colDetail": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 489.0
+    },
+    "detailBody": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 403.5
+    },
+    "preview": {
+      "x": 358.0,
+      "y": 99.0,
+      "width": 228.0,
+      "height": 100.0
+    },
+    "detailFoot": {
+      "x": 344.0,
+      "y": 488.5,
+      "width": 256.0,
+      "height": 85.5
+    },
+    "primaryBtn": {
+      "x": 358.0,
+      "y": 501.5,
+      "width": 228.0,
+      "height": 36.0
+    },
+    "legal": {
+      "x": 358.0,
+      "y": 545.5,
+      "width": 228.0,
+      "height": 14.5
+    }
+  },
+  "single": {
+    "colList": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 344.0,
+      "height": 489.0
+    },
+    "listHead": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 343.0,
+      "height": 46.0
+    },
+    "listTitle": {
+      "x": 12.0,
+      "y": 89.2,
+      "width": 265.0,
+      "height": 19.4
+    },
+    "listSub": {
+      "x": 12.0,
+      "y": 109.5,
+      "width": 265.0,
+      "height": 16.3
+    },
+    "chip": {
+      "x": 287.0,
+      "y": 95.5,
+      "width": 44.0,
+      "height": 24.0
+    },
+    "row1": {
+      "x": 0.0,
+      "y": 131.0,
+      "width": 343.0,
+      "height": 80.0
+    },
+    "row1Count": {
+      "x": 300.7,
+      "y": 144.0,
+      "width": 30.3,
+      "height": 18.0
+    },
+    "listFoot": {
+      "x": 0.0,
+      "y": 536.0,
+      "width": 343.0,
+      "height": 38.0
+    },
+    "colDetail": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 489.0
+    },
+    "detailBody": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 403.5
+    },
+    "detailFoot": {
+      "x": 344.0,
+      "y": 488.5,
+      "width": 256.0,
+      "height": 85.5
+    },
+    "primaryBtn": {
+      "x": 358.0,
+      "y": 501.5,
+      "width": 228.0,
+      "height": 36.0
+    },
+    "legal": {
+      "x": 358.0,
+      "y": 545.5,
+      "width": 228.0,
+      "height": 14.5
+    }
+  },
+  "batch": {
+    "colList": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 344.0,
+      "height": 489.0
+    },
+    "listHead": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 343.0,
+      "height": 46.0
+    },
+    "listTitle": {
+      "x": 12.0,
+      "y": 89.2,
+      "width": 243.0,
+      "height": 19.4
+    },
+    "listSub": {
+      "x": 12.0,
+      "y": 109.5,
+      "width": 243.0,
+      "height": 16.3
+    },
+    "chip": {
+      "x": 265.0,
+      "y": 95.5,
+      "width": 66.0,
+      "height": 24.0
+    },
+    "row1": {
+      "x": 0.0,
+      "y": 131.0,
+      "width": 343.0,
+      "height": 80.0
+    },
+    "row1Count": {
+      "x": 300.7,
+      "y": 144.0,
+      "width": 30.3,
+      "height": 18.0
+    },
+    "listFoot": {
+      "x": 0.0,
+      "y": 536.0,
+      "width": 343.0,
+      "height": 38.0
+    },
+    "colDetail": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 489.0
+    },
+    "detailBody": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 403.5
+    },
+    "detailFoot": {
+      "x": 344.0,
+      "y": 488.5,
+      "width": 256.0,
+      "height": 85.5
+    },
+    "primaryBtn": {
+      "x": 358.0,
+      "y": 501.5,
+      "width": 228.0,
+      "height": 36.0
+    },
+    "legal": {
+      "x": 358.0,
+      "y": 545.5,
+      "width": 228.0,
+      "height": 14.5
+    }
+  },
+  "empty": {
+    "colList": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 600.0,
+      "height": 489.0
+    },
+    "listHead": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 599.0,
+      "height": 46.0
+    },
+    "listTitle": {
+      "x": 12.0,
+      "y": 89.2,
+      "width": 521.0,
+      "height": 19.4
+    },
+    "listSub": {
+      "x": 12.0,
+      "y": 109.5,
+      "width": 521.0,
+      "height": 16.3
+    },
+    "chip": {
+      "x": 543.0,
+      "y": 95.5,
+      "width": 44.0,
+      "height": 24.0
+    }
+  },
+  "task": {
+    "listHead": {
+      "x": 14.0,
+      "y": 99.0,
+      "width": 572.0,
+      "height": 46.0
+    },
+    "listTitle": {
+      "x": 28.0,
+      "y": 103.7,
+      "width": 178.5,
+      "height": 19.4
+    },
+    "listSub": {
+      "x": 28.0,
+      "y": 123.0,
+      "width": 178.5,
+      "height": 16.3
+    },
+    "row1": {
+      "x": 15.0,
+      "y": 158.0,
+      "width": 570.0,
+      "height": 104.0
+    }
+  },
+  "settings": {
+    "overlay": {
+      "x": 0.0,
+      "y": 85.0,
+      "width": 600.0,
+      "height": 489.0
+    },
+    "panel": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 489.0
+    },
+    "head": {
+      "x": 344.0,
+      "y": 85.0,
+      "width": 256.0,
+      "height": 48.0
+    },
+    "body": {
+      "x": 344.0,
+      "y": 133.0,
+      "width": 256.0,
+      "height": 405.0
+    },
+    "foot": {
+      "x": 344.0,
+      "y": 538.0,
+      "width": 256.0,
+      "height": 36.0
+    },
+    "close": {
+      "x": 562.0,
+      "y": 95.5,
+      "width": 26.0,
+      "height": 26.0
+    }
+  }
+}

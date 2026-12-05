@@ -1674,3 +1674,1346 @@ body.popupBody {
         transition: none;
     }
 }
+
+/* ============================================================================
+ * v2 布局：600×574 双栏（左 344 列表 / 右 256 详情）
+ *
+ * 权威：design/popup-v2.html（样张）+ design/popup-contract.md（DOM 契约）+
+ * design/spec-v2.json（实测尺寸基线）。本节按契约覆盖上面的单列规则，
+ * 选择器与旧规则同名、靠顺序生效；旧单列规则保留给更窄视口的降级路径。
+ * ========================================================================== */
+
+html,
+body.popupBody {
+    width: 600px;
+}
+
+.bridge-app {
+    display: grid;
+    grid-template-rows: 48px 37px minmax(0, 1fr);
+    height: 100%;
+    width: 100%;
+}
+
+/* ------------------------------------------------------------------ 标题栏 */
+
+.bridge-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 48px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--bridge-border);
+    background: var(--bridge-titlebar-bg);
+}
+
+.bridge-brand-lockup {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 0 0 auto;
+}
+
+.bridge-brand-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: block;
+}
+
+.bridge-brand {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--bridge-text);
+    white-space: nowrap;
+}
+
+.bridge-page-context {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
+    min-width: 0;
+    flex: 1 1 auto;
+    padding-left: 12px;
+    border-left: 1px solid var(--bridge-border);
+    height: 26px;
+}
+
+.bridge-page-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--bridge-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-domain {
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-connection {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--bridge-text-2);
+    font-size: 11px;
+    cursor: default;
+}
+
+.bridge-connection[data-state="connected"] {
+    background: var(--bridge-ok-soft);
+    border-color: transparent;
+    color: #0f7a3d;
+}
+
+.bridge-connection[data-state="offline"] {
+    background: var(--bridge-err-soft);
+    border-color: transparent;
+    color: #b42318;
+}
+
+.bridge-connection-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--bridge-ok);
+}
+
+.bridge-connection[data-state="checking"] .bridge-connection-dot {
+    background: var(--bridge-warn);
+}
+
+.bridge-connection[data-state="offline"] .bridge-connection-dot {
+    background: var(--bridge-err);
+}
+
+/* ------------------------------------------------------------------ 标签栏 */
+
+.bridge-nav {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    gap: 18px;
+    height: 37px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--bridge-border);
+    background: #fff;
+}
+
+.bridge-nav-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 37px;
+    padding: 0 1px;
+    border: 0;
+    background: transparent;
+    color: var(--bridge-text-2);
+    font-family: var(--bridge-font);
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.bridge-nav-button::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: transparent;
+}
+
+.bridge-nav-button[aria-selected="true"] {
+    color: var(--bridge-text);
+    font-weight: 600;
+}
+
+.bridge-nav-button[aria-selected="true"]::after {
+    background: var(--bridge-accent);
+}
+
+.bridge-tab-badge {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--bridge-surface-2);
+    color: var(--bridge-text-2);
+    font-size: 10px;
+    line-height: 16px;
+    text-align: center;
+    font-weight: 600;
+}
+
+.bridge-nav-button[aria-selected="true"] .bridge-tab-badge {
+    background: var(--bridge-accent-soft);
+    color: var(--bridge-accent);
+}
+
+/* 齿轮：贴右，独立命中区，不参与 tab 的下划线。 */
+.bridge-nav-button.bridge-nav-gear {
+    position: absolute;
+    right: 8px;
+    top: 4px;
+    width: 29px;
+    height: 29px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 7px;
+    color: var(--bridge-text-3);
+}
+
+.bridge-nav-button.bridge-nav-gear:hover {
+    background: var(--bridge-surface-2);
+    color: var(--bridge-text-2);
+}
+
+.bridge-nav-button.bridge-nav-gear::after {
+    display: none;
+}
+
+/* ------------------------------------------------------------------ 内容区 */
+
+.bridge-content {
+    position: relative;
+    min-height: 0;
+    display: block;
+    padding: 0;
+    overflow: hidden;
+}
+
+.bridge-panel {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+}
+
+.bridge-split {
+    display: grid;
+    grid-template-columns: 344px minmax(0, 1fr);
+    height: 100%;
+    min-height: 0;
+}
+
+.bridge-list-col {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    width: 344px;
+    background: #fff;
+    border-right: 1px solid var(--bridge-border);
+}
+
+.bridge-list-head {
+    flex: 0 0 46px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--bridge-border);
+    background: #fff;
+}
+
+.bridge-list-titles {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.bridge-list-title {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--bridge-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-list-sub {
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-list-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+
+.bridge-chip {
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--bridge-text-2);
+    font-family: var(--bridge-font);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.bridge-chip:hover {
+    background: var(--bridge-surface-2);
+}
+
+/* 全局兜底给按钮 min-height:32px；小号控件（chip/齿轮/关闭/任务动作）
+ * 必须显式归零，否则 24px 的胶囊会被撑成 32。 */
+.bridge-chip,
+.bridge-chip-button,
+.bridge-link,
+.bridge-nav-gear,
+.bridge-settings-close,
+.bridge-task-actions .bridge-small-button,
+.bridge-small-button {
+    min-height: 0;
+}
+
+.bridge-chip.is-on {
+    background: var(--bridge-accent-soft);
+    border-color: transparent;
+    color: var(--bridge-accent);
+    font-weight: 600;
+}
+
+.bridge-list-viewport {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    position: relative;
+}
+
+.bridge-group-list {
+    position: relative;
+    padding: 0;
+    margin: 0;
+}
+
+/* ------------------------------------------------------------------ 候选行 */
+
+.bridge-row {
+    display: block;
+    position: relative;
+    height: 80px;
+    padding: 13px 46px 12px 120px;
+    background-color: transparent;
+    background-repeat: no-repeat;
+    background-position: 12px 13px;
+    background-size: 96px 54px;
+    border-bottom: 1px solid var(--bridge-border);
+    cursor: pointer;
+    contain: layout paint style;
+}
+
+.bridge-row::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: transparent;
+}
+
+.bridge-row-selected::before {
+    background: var(--bridge-accent);
+}
+
+.bridge-row-selected {
+    background-color: var(--bridge-accent-soft);
+}
+
+.bridge-row-text {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 3px;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+}
+
+.bridge-row-text::before {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow: hidden;
+    color: var(--bridge-text);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.32;
+    content: attr(data-title);
+}
+
+.bridge-row-text::after {
+    display: block;
+    margin-top: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--bridge-text-3);
+    font-size: 10.5px;
+    line-height: 1.3;
+    content: attr(data-meta);
+}
+
+.bridge-row-count {
+    position: absolute;
+    top: 13px;
+    right: 12px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--bridge-surface-2);
+    color: var(--bridge-text-3);
+    font-size: 10px;
+    line-height: 18px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.bridge-row[data-has-thumb="0"] {
+    background-position: 34px 13px;
+    background-size: 54px 54px;
+}
+
+.bridge-row-technical {
+    background-image: none !important;
+    padding-left: 12px;
+}
+
+/* ------------------------------------------------------------------ 列表底 / 批量条 */
+
+.bridge-list-foot {
+    flex: 0 0 38px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 0 12px;
+    border-top: 1px solid var(--bridge-border);
+    background: #fff;
+}
+
+.bridge-link {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--bridge-accent);
+    font-family: var(--bridge-font);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.bridge-batch-bar {
+    flex: 0 0 38px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 12px;
+    border-top: 1px solid var(--bridge-border);
+    background: #fff;
+    overflow: hidden;
+}
+
+.bridge-batch-count {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--bridge-text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-chip-button {
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--bridge-text-2);
+    font-family: var(--bridge-font);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.bridge-chip-button:hover {
+    background: var(--bridge-surface-2);
+}
+
+/* ------------------------------------------------------------------ 详情列 */
+
+.bridge-detail-col {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: #fff;
+}
+
+.bridge-inspector {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 14px 8px;
+}
+
+.bridge-detail-title {
+    margin: 0 0 6px;
+    font-size: 14px;
+    line-height: 1.34;
+    font-weight: 650;
+    color: var(--bridge-text);
+}
+
+.bridge-detail-meta {
+    margin: 0 0 10px;
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+}
+
+.bridge-inspector-preview {
+    position: relative;
+    float: none;
+    width: 100%;
+    margin: 0 0 10px;
+    aspect-ratio: 16 / 9;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #eef1f7;
+}
+
+.bridge-inspector-preview .bridge-inspector-media,
+.bridge-inspector-preview img,
+.bridge-inspector-preview video {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.bridge-preview-badge {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: rgba(16, 24, 40, 0.68);
+    color: #fff;
+    font-size: 10px;
+    line-height: 20px;
+    font-weight: 600;
+}
+
+.bridge-preview-duration {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: rgba(16, 24, 40, 0.72);
+    color: #fff;
+    font-size: 10px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+}
+
+.bridge-inspector-title {
+    margin: 0 0 6px;
+    font-size: 14.5px;
+    line-height: 1.34;
+    font-weight: 650;
+    color: var(--bridge-text);
+}
+
+.bridge-inspector-meta {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0 0 12px;
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+}
+
+.bridge-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0 0 8px;
+}
+
+.bridge-field-label {
+    font-size: 10.5px;
+    color: var(--bridge-text-2);
+    font-weight: 600;
+}
+
+/* 文件名标签右侧的「复制链接」：小字链接，不额外占高度。 */
+.bridge-field-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.bridge-field-action {
+    flex: 0 0 auto;
+    min-height: 0;
+    padding: 0;
+    font-size: 11px;
+    line-height: 1.2;
+    font-weight: 500;
+}
+
+.bridge-field-input,
+.bridge-field select {
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 7px;
+    background: #fff;
+    color: var(--bridge-text);
+    font-family: var(--bridge-font);
+    font-size: 12px;
+    width: 100%;
+}
+
+.bridge-field-hint,
+.bridge-field .bridge-legal-note,
+.bridge-action-summary {
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+    line-height: 1.5;
+}
+
+.bridge-action-summary {
+    margin: 2px 0 10px;
+}
+
+.bridge-field-error {
+    margin: 0 0 10px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: var(--bridge-err-soft);
+    color: #b42318;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+/* 详情底栏：主按钮 36 高，固定在列底。 */
+.bridge-app .bridge-footer {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 14px 14px;
+    border-top: 1px solid var(--bridge-border);
+    background: #fff;
+}
+
+.bridge-app .bridge-footer .bridge-primary-button,
+.bridge-app .bridge-footer .bridge-secondary-button {
+    flex: 0 0 auto;
+    width: 100%;
+    height: 36px;
+    margin: 0;
+    font-size: 12.5px;
+    border-radius: 8px;
+}
+
+.bridge-app .bridge-footer .bridge-secondary-button {
+    height: 32px;
+    font-size: 12px;
+}
+
+.bridge-app .bridge-footer .bridge-legal-note {
+    flex: 0 0 auto;
+    width: 100%;
+    margin: 0;
+    text-align: center;
+    font-size: 10px;
+    color: var(--bridge-text-3);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+/* 轮播帖的内层视频行：详情列只有 256 宽，字段竖排。 */
+.bridge-media-block {
+    margin: 0 0 4px;
+}
+
+.bridge-media-list-head {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    margin: 0 0 8px;
+}
+
+.bridge-media-list-head .bridge-field-label {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--bridge-text);
+    white-space: nowrap;
+}
+
+.bridge-media-list-hint {
+    font-size: 10px;
+    color: var(--bridge-text-3);
+    line-height: 1.45;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.bridge-media-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+}
+
+.bridge-media-row {
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: start;
+    gap: 4px 8px;
+    padding: 7px 8px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 8px;
+    background: #fff;
+}
+
+.bridge-media-thumb {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    width: 52px;
+    height: 30px;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--bridge-surface-2);
+    color: var(--bridge-text-3);
+    font-size: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.bridge-media-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.bridge-media-copy {
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+}
+
+.bridge-media-name {
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--bridge-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-media-meta {
+    font-size: 10px;
+    color: var(--bridge-text-3);
+    white-space: nowrap;
+}
+
+.bridge-media-actions {
+    grid-column: 2;
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.bridge-media-actions .bridge-field-select {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    height: 26px;
+    padding: 0 6px;
+    font-size: 11px;
+}
+
+.bridge-media-actions .bridge-small-button {
+    flex: 0 0 auto;
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11px;
+}
+
+/* ------------------------------------------------------------------ 批量详情 */
+
+.bridge-batch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0 10px;
+}
+
+.bridge-batch-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 8px;
+}
+
+.bridge-batch-thumb {
+    width: 52px;
+    height: 30px;
+    object-fit: cover;
+    border-radius: 4px;
+    background: var(--bridge-surface-2);
+    flex: 0 0 auto;
+}
+
+.bridge-batch-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.bridge-batch-name {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--bridge-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-batch-meta {
+    font-size: 10px;
+    color: var(--bridge-text-3);
+}
+
+/* ------------------------------------------------------------------ 空态 */
+
+.bridge-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 100%;
+    padding: 24px;
+    text-align: center;
+    color: var(--bridge-text-2);
+}
+
+.bridge-empty-icon {
+    width: 44px;
+    height: 44px;
+    margin-bottom: 4px;
+    border-radius: 12px;
+    background: var(--bridge-surface-2) url("../icons/icon-32.png") center / 22px no-repeat;
+}
+
+.bridge-empty-state h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--bridge-text);
+}
+
+.bridge-empty-state p {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.55;
+    color: var(--bridge-text-3);
+}
+
+.bridge-empty-state .bridge-small-button {
+    margin-top: 6px;
+}
+
+/* ------------------------------------------------------------------ 任务页 */
+
+.bridge-panel[data-panel="tasks"] {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+}
+
+.bridge-section-view {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 1 auto;
+}
+
+.bridge-section-header {
+    flex: 0 0 46px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--bridge-border);
+    background: #fff;
+}
+
+.bridge-section-header h2 {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 650;
+}
+
+.bridge-section-header p {
+    margin: 0;
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+}
+
+.bridge-section-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.bridge-task-list .bridge-row {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-items: start;
+    gap: 6px 10px;
+    height: auto;
+    padding: 10px 14px;
+    background-image: none;
+}
+
+.bridge-task-thumb {
+    width: 56px;
+    height: 32px;
+    border-radius: 5px;
+    background-color: var(--bridge-surface-2);
+    background-size: cover;
+    background-position: center;
+    grid-row: 1 / span 2;
+}
+
+.bridge-task-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+.bridge-task-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--bridge-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-task-state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    color: var(--bridge-text-2);
+}
+
+.bridge-progress-track {
+    flex: 1 1 auto;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bridge-track);
+    overflow: hidden;
+}
+
+.bridge-progress-value {
+    display: block;
+    height: 100%;
+    width: 0;
+    border-radius: 999px;
+    background: var(--bridge-accent);
+}
+
+.bridge-task-meta,
+.bridge-task-detail,
+.bridge-task-path {
+    font-size: 10px;
+    color: var(--bridge-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-task-error {
+    font-size: 10.5px;
+    color: #b42318;
+    line-height: 1.45;
+}
+
+.bridge-task-list .bridge-task-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    grid-column: 3;
+    grid-row: 1;
+    width: auto;
+}
+
+.bridge-task-actions .bridge-small-button {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 10.5px;
+    white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ 设置浮层 */
+
+.bridge-panel.bridge-settings-overlay {
+    position: absolute;
+    /* v3：设置不再盖住整块内容区，只覆盖右列（344px 之后）。
+       左侧候选列表原样可见、可滚动、可点——用户要的「底下是当前页面」。 */
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 344px;
+    width: auto;
+    height: auto;
+    z-index: 30;
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: flex-end;
+    background: transparent;
+    padding: 0;
+    overflow: hidden;
+}
+
+/* `hidden` 属性优先于上面的 display:flex（切换视图时由脚本置位）。 */
+.bridge-panel.bridge-settings-overlay[hidden] {
+    display: none;
+}
+
+.bridge-settings-panel {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: #fff;
+    border-left: 1px solid var(--bridge-border);
+    box-shadow: -16px 0 32px rgba(16, 24, 40, 0.08);
+}
+
+.bridge-settings-head {
+    flex: 0 0 48px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px 0 16px;
+    border-bottom: 1px solid var(--bridge-border);
+}
+
+.bridge-settings-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.bridge-settings-heading h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+}
+
+.bridge-settings-note {
+    font-size: 10px;
+    color: var(--bridge-text-3);
+}
+
+.bridge-settings-close {
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--bridge-text-3);
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.bridge-settings-close:hover {
+    background: var(--bridge-surface-2);
+    color: var(--bridge-text);
+}
+
+.bridge-settings-body {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 16px 12px;
+}
+
+.bridge-settings-foot {
+    flex: 0 0 36px;
+    display: flex;
+    align-items: center;
+    padding: 0 16px;
+    border-top: 1px solid var(--bridge-border);
+    font-size: 10px;
+    color: var(--bridge-text-3);
+}
+
+.bridge-settings-body .bridge-sect {
+    margin: 14px 0 2px;
+    padding: 0;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--bridge-text-3);
+    background: transparent;
+    border-bottom: 0;
+}
+
+.bridge-settings-body .bridge-setting-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--bridge-border);
+}
+
+.bridge-setting-copy {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.bridge-setting-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--bridge-text);
+}
+
+.bridge-setting-hint {
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: var(--bridge-text-3);
+    white-space: normal;
+    overflow: hidden;
+    text-overflow: clip;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.bridge-setting-row > :last-child {
+    flex: 0 0 auto;
+    padding-top: 2px;
+}
+
+.bridge-setting-value {
+    font-size: 10.5px;
+    color: var(--bridge-text-3);
+    text-align: right;
+    max-width: 150px;
+}
+
+.bridge-setting-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.bridge-settings-legal {
+    margin: 12px 0 4px;
+    font-size: 10px;
+    color: var(--bridge-text-3);
+}
+
+/* 设置行里的开关：38×21（09 §4.7 控件度量）。 */
+.bridge-settings-body .bridge-switch {
+    position: relative;
+    display: inline-flex;
+    width: 38px;
+    height: 21px;
+    flex: 0 0 auto;
+}
+
+.bridge-settings-body .bridge-switch input {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    appearance: none;
+    -webkit-appearance: none;
+    border: 0;
+    background: transparent;
+    opacity: 0;
+    cursor: pointer;
+    z-index: 2;
+}
+
+/* 旧版把滑块画在 input 自身伪元素上；设置页改用容器伪元素，
+ * 这里把 input 自带的两层彻底关掉，避免叠影。 */
+.bridge-settings-body .bridge-switch input::before,
+.bridge-settings-body .bridge-switch input::after {
+    display: none;
+    content: none;
+}
+
+.bridge-settings-body .bridge-switch::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--bridge-track);
+    transition: background 0.16s ease;
+}
+
+.bridge-settings-body .bridge-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.2);
+    transition: transform 0.16s ease;
+}
+
+.bridge-settings-body .bridge-switch:has(input:checked)::before {
+    background: var(--bridge-accent);
+}
+
+.bridge-settings-body .bridge-switch:has(input:checked)::after {
+    transform: translateX(17px);
+}
+
+.bridge-settings-body .bridge-switch input:disabled {
+    cursor: default;
+}
+
+.bridge-settings-body .bridge-switch:has(input:disabled)::before {
+    opacity: 0.5;
+}
+
+
+/* 窄视口（浏览器窗口本身很窄时 Chrome 会把弹窗压到 <600）：
+ * 双栏改为上下堆叠——候选在上、详情在下，各自滚动；预览块让位给字段。 */
+@media (max-width: 559px) {
+    .bridge-split {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 46%) minmax(0, 1fr);
+    }
+
+    .bridge-split .bridge-list-col {
+        width: auto;
+        border-right: 0;
+        border-bottom: 1px solid var(--bridge-border);
+    }
+
+    .bridge-split .bridge-detail-col {
+        border-left: 0;
+    }
+
+    .bridge-inspector-preview {
+        display: none;
+    }
+
+    /* 上下堆叠时设置抽屉独占整块内容区（左列在上，仍保持可见）。 */
+    .bridge-panel.bridge-settings-overlay {
+        left: 0;
+        top: 0;
+    }
+}
+
+/* 空态：右列收起，列表占满（参考图「空态」）。 */
+.bridge-split.is-empty {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.bridge-split.is-empty .bridge-detail-col {
+    display: none;
+}
+
+.bridge-split.is-empty .bridge-list-col {
+    width: 100%;
+}
+
+/* 双轨分组：预览压矮，给「音频」下拉腾高度（v2 布局）。 */
+.bridge-inspector-preview.is-compact {
+    aspect-ratio: 228 / 100;
+}
+
+/* 批量模式：行右上角 pill 显示「已选」，不新增节点（PF-A7）。 */
+.bridge-row-count.is-picked {
+    color: #1d4ed8;
+    background: #e8efff;
+}

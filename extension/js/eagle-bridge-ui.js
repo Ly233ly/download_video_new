@@ -38,8 +38,11 @@
     // 请求）。值形如 { enabled: boolean, updatedAt: number }；缺失 = 关闭。
     const DEBUG_CAPTURE_STORAGE_KEY = "liudiDebugCapture";
     // 任务行固定行高：任务行比候选行多出状态/进度/保存位置与逐条操作按钮，
-    // P-105 的 56px 只适用于候选行；这里仍是固定值（虚拟滚动按固定行高换算）。
-    const TASK_ROW_HEIGHT = 140;
+    // P-105 的行高只适用于候选行；这里仍是固定值（虚拟滚动按固定行高换算）。
+    // v2 版把「保存位置」收进悬停标题、错误行单独占一行，行高收到 104。
+    const TASK_ROW_HEIGHT = 104;
+    // v2 候选行固定行高（09 §4.8 v2 基线：缩略图 96×54 + 两行标题 + 摘要）。
+    const CANDIDATE_ROW_HEIGHT = 80;
 
     const zhHans = {
         product: "留底下载器", candidates: "候选", tasks: "任务", settings: "设置",
@@ -70,7 +73,7 @@
         desktopUnavailable: "桌面端未连接", desktopUnavailableHint: "请先启动留底桌面端；连接恢复后即可继续下载。",
         protocolMismatch: "桌面端 API 协议为 v{actual}，本扩展期望 v{expected}；请更新到同一版本后再下载。",
         eagleUnavailable: "Eagle 未连接",
-        eagleOptionalHint: "Eagle 未安装或未启动，不影响下载；文件会保留在电脑中，启动 Eagle 后可从任务列表补导。",
+        eagleOptionalHint: "Eagle 未连接不影响下载；文件保存在于本机。",
         localDownloadInfo: "所选内容将在本机下载、合并并保留，不需要 Eagle。",
         mergeInfo: "视频与音频将在本机无损合并；本机下载文件会保留。",
         manifestInfo: "HLS/DASH 清单将在本机下载、合并、校验；本机下载文件会保留。",
@@ -121,7 +124,40 @@
         mediaItem: "视频 {index}/{total}",
         mediaThumb: "视频",
         downloadThis: "下载这个",
-        downloadAll: "全部下载（{n}）"
+        downloadAll: "全部下载（{n}）",
+        // v2 弹窗：设置改成右侧浮层，列表头/底、批量与分片入口都在这里取文案。
+        closeSettings: "关闭设置",
+        settingsInstant: "立即生效",
+        settingsFoot: "留底下载器 · 扩展 2.0.0",
+        settingsGroupConnection: "连接",
+        settingsGroupDownload: "下载与命名",
+        settingsGroupDiagnostics: "诊断",
+        desktopStatus: "正常",
+        desktopStatusOffline: "未连接",
+        desktopStatusChecking: "检测中",
+        desktopRowHint: "下载、合并由桌面端执行；未连接时按钮会禁用并说明原因。",
+        desktopAddressHint: "已连接 · 留底下载器 {version} · 127.0.0.1:{port}",
+        eagleStatusOn: "已连接",
+        eagleStatusOff: "未连接",
+        eagleRowHint: "未连接不影响下载，文件会保留在本机；连接后可一键导入。",
+        eagleCheck: "检测",
+        showSegments: "显示被折叠的播放分片",
+        showSegmentsHint: "默认只看可下载内容；开启后列表会显示播放分片等技术资源，仅用于排查。",
+        fileNameRule: "作者 · 文案_序号.mp4",
+        fileNameRuleHint: "过长文案截断到 60 字；轮播帖加 _1、_2。",
+        segmentsShow: "显示被折叠的 {count} 个分片",
+        segmentsHide: "收起播放分片",
+        segmentsDone: "已全部显示",
+        batchTitleText: "批量下载",
+        batchHint: "每个帖子创建独立任务，互不混音轨",
+        batchVideos: "{count} 个视频",
+        batchEmpty: "先勾选左侧的候选内容",
+        batchDownload: "下载选中的 {count} 个帖子",
+        listSubSegments: "{count} 个播放分片已折叠",
+        listSubIdle: "播放视频后再打开此窗口",
+        capturedGroups: "已捕获 {count} 个帖子",
+        mediaCountTitle: "{count} 个资源",
+        batchPicked: "已选"
     };
 
     const strings = { ...zhHans };
@@ -133,6 +169,8 @@
 
     const state = {
         view: "candidates",
+        // 设置是盖在右列上的抽屉（不切换视图）：左侧候选列表保持可见可用。
+        settingsOpen: false,
         tab: null,
         // `AD-1`/`AD-2`：没有配对与令牌，只有"桌面端是否可达"。
         connection: "checking",
@@ -154,6 +192,8 @@
         // 轮播帖子逐条下载的 selection：key = `组 id::media:序号`（改清晰度/上传版本时用）。
         mediaSelections: new Map(),
         hiddenSegmentCount: 0,
+        // v2：默认只显示可下载内容；「显示被折叠的播放分片」由列表底部入口切换。
+        showSegments: false,
         plans: [],
         taskSyncError: "",
         taskActionBusyKey: "",
@@ -453,25 +493,67 @@
         return el("header", { className: "bridge-header", children: [lockup, context, connection] });
     }
 
+    /**
+     * 标题栏右侧的设置入口（v2：设置从标签页改成齿轮浮层）。
+     * 09 §4.7 要求图标用内联 SVG + `currentColor` 描边，不拼字体字符。
+     */
+    function gearIcon() {
+        const svg = document.createElementNS(SVG_NAMESPACE, "svg");
+        svg.setAttribute("viewBox", "0 0 20 20");
+        svg.setAttribute("width", "15");
+        svg.setAttribute("height", "15");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("focusable", "false");
+        const ring = document.createElementNS(SVG_NAMESPACE, "circle");
+        ring.setAttribute("cx", "10");
+        ring.setAttribute("cy", "10");
+        ring.setAttribute("r", "5.1");
+        ring.setAttribute("fill", "none");
+        ring.setAttribute("stroke", "currentColor");
+        ring.setAttribute("stroke-width", "1.35");
+        svg.appendChild(ring);
+        for (let index = 0; index < 8; index += 1) {
+            const angle = (Math.PI / 4) * index;
+            const spoke = document.createElementNS(SVG_NAMESPACE, "line");
+            spoke.setAttribute("x1", String(10 + Math.cos(angle) * 5.1));
+            spoke.setAttribute("y1", String(10 + Math.sin(angle) * 5.1));
+            spoke.setAttribute("x2", String(10 + Math.cos(angle) * 7.4));
+            spoke.setAttribute("y2", String(10 + Math.sin(angle) * 7.4));
+            spoke.setAttribute("stroke", "currentColor");
+            spoke.setAttribute("stroke-width", "1.35");
+            spoke.setAttribute("stroke-linecap", "round");
+            svg.appendChild(spoke);
+        }
+        return svg;
+    }
+
     function buildTabs() {
         const nav = el("nav", {
             className: "bridge-nav",
             attrs: { role: "tablist", "aria-label": t("product") }
         });
-        const labels = { candidates: t("candidates"), tasks: t("tasks"), settings: t("settings") };
         for (const name of TABS) {
+            const settings = name === "settings";
             const button = el("button", {
-                className: "bridge-nav-button",
+                className: settings ? "bridge-nav-button bridge-nav-gear" : "bridge-nav-button",
                 attrs: {
                     type: "button",
                     role: "tab",
                     "data-view": name,
                     "aria-selected": String(name === state.view),
-                    "aria-controls": `bridgePanel-${name}`
+                    "aria-controls": `bridgePanel-${name}`,
+                    ...(settings
+                        ? { id: "bridgeSettingsToggle", "aria-label": t("settings"), title: t("settings") }
+                        : {})
                 }
             });
-            button.appendChild(el("span", { text: labels[name] }));
-            if (name !== "settings") {
+            if (settings) {
+                button.appendChild(gearIcon());
+            } else {
+                button.appendChild(el("span", {
+                    className: "bridge-tab-label",
+                    text: name === "candidates" ? t("candidates") : t("tasks")
+                }));
                 const badge = el("span", {
                     className: "bridge-tab-badge",
                     attrs: { id: `bridgeBadge-${name}` },
@@ -495,21 +577,27 @@
 
     function buildCandidatePanel() {
         const panel = buildPanel("candidates");
-        const sidebarHeader = el("div", {
-            className: "bridge-sidebar-header",
+        // 列表头：标题 + 副标题（分片折叠数）+ 右侧 chips（批量）。
+        const head = el("div", {
+            className: "bridge-list-head",
             children: [
-                el("span", { className: "bridge-sidebar-title", attrs: { id: "bridgeSidebarTitle" } }),
-                el("button", {
-                    className: "bridge-filter-button",
-                    attrs: { id: "bridgeBatchButton", type: "button", "aria-pressed": "false" },
-                    dataset: { action: "batch" },
-                    text: t("batch")
+                el("div", {
+                    className: "bridge-list-titles",
+                    children: [
+                        el("div", { className: "bridge-list-title", attrs: { id: "bridgeSidebarTitle" } }),
+                        el("div", { className: "bridge-list-sub", attrs: { id: "bridgeListSub" } })
+                    ]
                 }),
-                el("button", {
-                    className: "bridge-filter-button",
-                    attrs: { type: "button" },
-                    dataset: { action: "refresh" },
-                    text: t("refresh")
+                el("div", {
+                    className: "bridge-list-chips",
+                    children: [
+                        el("button", {
+                            className: "bridge-chip",
+                            attrs: { id: "bridgeBatchButton", type: "button", "aria-pressed": "false" },
+                            dataset: { action: "batch" },
+                            text: t("batch")
+                        })
+                    ]
                 })
             ]
         });
@@ -520,40 +608,12 @@
             className: "bridge-group-list",
             attrs: { id: "bridgeGroupList", role: "listbox", "aria-label": t("candidates") }
         });
-        // 空态：检查器默认收起，不能只在检查器里提示"没有可用内容"。
         const empty = el("div", {
             className: "bridge-empty-state",
             attrs: { id: "bridgeCandidateEmpty", role: "status" }
         });
         empty.hidden = true;
-        const sidebar = el("aside", {
-            className: "bridge-sidebar",
-            children: [sidebarHeader, el("div", { className: "bridge-list-viewport", children: [list, empty] })]
-        });
-        const inspector = el("section", {
-            className: "bridge-inspector",
-            attrs: { id: "bridgeInspector", "aria-label": t("selectVersion") }
-        });
-        // 设计稿的弹窗是单列、没有检查器（mockup.html:217-260）。把检查器叠到
-        // 列表下方、默认收起：列表占满宽度，需要时点开标题行在剩余空间里滚动。
-        const inspectorDetails = el("details", {
-            className: "bridge-inspector-details",
-            attrs: { id: "bridgeInspectorDetails" },
-            children: [
-                el("summary", {
-                    className: "bridge-inspector-summary",
-                    children: [
-                        el("span", { className: "bridge-inspector-chevron", attrs: { "aria-hidden": "true" } }),
-                        el("span", {
-                            className: "bridge-inspector-summary-text",
-                            attrs: { id: "bridgeInspectorSummaryText" },
-                            text: t("selectVersion")
-                        })
-                    ]
-                }),
-                inspector
-            ]
-        });
+
         const batchBar = el("div", {
             className: "bridge-batch-bar",
             attrs: { id: "bridgeBatchBar" },
@@ -561,15 +621,30 @@
         });
         batchBar.hidden = true;
 
+        // 列表底：技术资源（播放分片）的折叠入口，v2 从标题后缀挪到这里。
+        const listFoot = el("div", { className: "bridge-list-foot", attrs: { id: "bridgeListFoot" } });
+
+        const listCol = el("aside", {
+            className: "bridge-list-col",
+            children: [
+                head,
+                el("div", { className: "bridge-list-viewport", children: [list, empty] }),
+                batchBar,
+                listFoot
+            ]
+        });
+
+        const inspector = el("section", {
+            className: "bridge-inspector",
+            attrs: { id: "bridgeInspector", "aria-label": t("selectVersion") }
+        });
         const footer = el("footer", {
             className: "bridge-footer",
             attrs: { id: "bridgeCandidateFooter" },
             dataset: { footer: "candidates" }
         });
-        contact(panel,
-            el("div", { className: "bridge-media-layout", children: [sidebar, inspectorDetails] }),
-            batchBar,
-            footer);
+        const detailCol = el("section", { className: "bridge-detail-col", children: [inspector, footer] });
+        contact(panel, el("div", { className: "bridge-split", children: [listCol, detailCol] }));
         return panel;
     }
 
@@ -600,20 +675,46 @@
             className: "bridge-section-view",
             children: [header, warning, el("div", { className: "bridge-list-viewport", children: [list] })]
         });
-        const footer = el("footer", {
-            className: "bridge-footer",
-            attrs: { id: "bridgeTaskFooter" },
-            dataset: { footer: "tasks" }
-        });
-        contact(panel, body, footer);
+        // v2：任务页不再有独立底栏——动作在头部（刷新/清除完成）与行内。
+        contact(panel, body);
         return panel;
     }
 
     function buildSettingsPanel() {
+        // v2：设置从标签页改成右侧浮层（齿轮入口），关闭按钮与遮罩都能退出。
         const panel = buildPanel("settings");
-        // 设置页的呈现规范（09 §4.8）：一行一项，左侧「名称 + 一行说明」，
-        // 右侧控件；详细解释收进 ⓘ；分组用 sect 小节标题（下载 / 连接 / 诊断）。
-        contact(panel, el("div", { className: "bridge-settings", attrs: { id: "bridgeSettingsBody" } }));
+        panel.classList.add("bridge-settings-overlay");
+        panel.id = "bridgeSettingsOverlay";
+        const close = el("button", {
+            className: "bridge-settings-close",
+            attrs: { type: "button", id: "bridgeSettingsClose", "aria-label": t("closeSettings") },
+            dataset: { action: "settings-close" }
+        });
+        close.appendChild(el("span", { attrs: { "aria-hidden": "true" }, text: "×" }));
+        const panelBody = el("section", {
+            className: "bridge-settings-panel",
+            children: [
+                el("header", {
+                    className: "bridge-settings-head",
+                    children: [
+                        el("div", {
+                            className: "bridge-settings-heading",
+                            children: [
+                                el("h2", { text: t("settings") }),
+                                el("span", { className: "bridge-settings-note", text: t("settingsInstant") })
+                            ]
+                        }),
+                        close
+                    ]
+                }),
+                el("div", { className: "bridge-settings-body", attrs: { id: "bridgeSettingsBody" } }),
+                el("footer", {
+                    className: "bridge-settings-foot",
+                    children: [el("span", { text: t("settingsFoot") })]
+                })
+            ]
+        });
+        contact(panel, panelBody);
         return panel;
     }
 
@@ -624,9 +725,12 @@
     // 视口确实更小时让画布跟随视口，否则固定尺寸会被 `overflow:hidden` 裁掉
     // 底部（用户截图里 Eagle 提示恰好被裁在窗口边缘）。
     // 不用 100vw/100vh：弹窗视口由内容决定，百分比会形成循环依赖。
-    const CANVAS_WIDTH = 396;
+    const CANVAS_WIDTH = 600;
     const CANVAS_HEIGHT = 574;
     let canvasFitFrame = 0;
+    // 自定义 tooltip 的气泡（挂在 document.body 上，见 showTooltip）；必须显式收掉，
+    // 因为它不在 root 的子树里，root.querySelector 永远找不到它。
+    let tooltipBubble = null;
 
     function fitCanvas() {
         const width = Math.round(window.innerWidth);
@@ -683,8 +787,9 @@
         candidateList.controller = virtualList.create({
             listId: "candidates",
             container: root.querySelector("#bridgeGroupList"),
-            viewport: root.querySelector(".bridge-sidebar .bridge-list-viewport"),
+            viewport: root.querySelector(".bridge-list-col .bridge-list-viewport"),
             placeholderUrl: asset(FALLBACK_ICON),
+            rowHeight: CANDIDATE_ROW_HEIGHT,
             getItemId: item => String(item?.id || ""),
             getImageUrl: index => logic.rowThumbUrl(state.groups[index]),
             createRowContent: row => buildCandidateRow(row),
@@ -707,15 +812,16 @@
 
     function buildCandidateRow(row) {
         // 行内节点数受 `PF-A7`（200 条候选下 DOM 节点总数 ≤ **60**）硬约束。
-        // 20 行窗口下每行只摊到 2 个节点，所以行本身承担缩略图与状态类，
-        // 唯一的子节点承载全部文本——两行文本 + 类型都由 **CSS 伪元素**画：
+        // 80px 行高下窗口约 12 行，每行最多摊到 3 个节点：
         //   `<div class="bridge-row">`  →  `background-image` 缩略图（P-107）
-        //     └── `<span class="bridge-row-text">` → `::before` 标题 / `::after` 摘要
-        // 文本内容放进 `data-title` / `data-meta`，不新增 DOM 节点。
+        //     ├── `<span class="bridge-row-text">` → `::before` 两行标题 / `::after` 摘要
+        //     └── `<span class="bridge-row-count">` → 资源条数 pill（1 条时隐藏）
         const text = el("span", { className: "bridge-row-text" });
+        const count = el("span", { className: "bridge-row-count" });
+        count.hidden = true;
         // 缩略图载体就是行本身：`patchImage` 找 `[data-row-image]`。
         row.dataset.rowImage = "1";
-        row.appendChild(text);
+        contact(row, text, count);
         row.dataset.groupId = "";
     }
 
@@ -738,17 +844,32 @@
         const kindLabel = logic.groupKindLabel(group);
         const meta = logic.groupRowMeta(group, selection);
         const count = group.items?.length || 0;
+        // 资源条数挪到右上角 pill（v2 参考图），摘要行只留类型 · 画质/音轨 · 时长 · 大小 · 来源。
         const metaLine = [
             kindLabel,
             meta,
-            group.sourceDomain || "",
-            count ? t("itemCount", { count }) : ""
+            group.sourceDomain || ""
         ].filter(Boolean).join(" · ");
         const text = row.querySelector(".bridge-row-text");
         if (text) {
             text.dataset.title = title;
             text.dataset.meta = metaLine;
             text.textContent = "";
+        }
+        const countNode = row.querySelector(".bridge-row-count");
+        if (countNode) {
+            // 批量模式：右上角 pill 改成选择状态（不新增节点，PF-A7 ≤ 3 节点/行）。
+            if (state.batchMode) {
+                countNode.textContent = selected ? t("batchPicked") : "";
+                countNode.hidden = !selected;
+                countNode.title = "";
+                countNode.classList.toggle("is-picked", selected);
+            } else {
+                countNode.textContent = count > 1 ? `${count} 条` : "";
+                countNode.hidden = count <= 1;
+                countNode.title = count > 1 ? t("mediaCountTitle", { count }) : "";
+                countNode.classList.remove("is-picked");
+            }
         }
         row.title = title;
         row.dataset.kindLabel = kindLabel;
@@ -807,12 +928,16 @@
         if (stateSpans[2]) stateSpans[2].textContent = `${Math.round(task.progress)}%`;
         if (stateSpans[1]) stateSpans[1].setAttribute("aria-label", `${Math.round(task.progress)}%`);
         const meta = row.querySelector(".bridge-task-meta");
-        if (meta) meta.textContent = t("processed", { current: task.processed, total: task.total });
+        const metaText = t("processed", { current: task.processed, total: task.total });
+        if (meta) meta.textContent = metaText;
         const detail = row.querySelector(".bridge-task-detail");
         if (detail) {
-            detail.textContent = task.detail || "";
-            detail.title = task.detail || "";
-            detail.hidden = !task.detail;
+            const detailText = task.detail || "";
+            // phaseDetail 与 meta 表达同一件事时只留一行，避免「已处理」重复两行。
+            const duplicated = detailText === metaText || /^已处理/.test(detailText);
+            detail.textContent = duplicated ? "" : detailText;
+            detail.title = duplicated ? "" : detailText;
+            detail.hidden = duplicated;
         }
         const path = row.querySelector(".bridge-task-path");
         if (path) {
@@ -870,8 +995,12 @@
         const previousId = state.activeGroupId;
         const previousLatestId = state.groups.at(-1)?.id || "";
         const listViewport = root.querySelector(".bridge-sidebar .bridge-list-viewport");
-        const followLatest = (!previousId || previousId === previousLatestId) && logic.isNearScrollEnd(listViewport);
-        const partition = logic.partitionGroups(logic.groupCandidates(state.candidates), { showSegments: false });
+        // 首次渲染永远从顶部开始：previousId 为空时 isNearScrollEnd 在空列表上为真，
+        // 会把初始视口直接顶到底部（用户实测第一行被裁掉一半）。
+        const followLatest = Boolean(previousId)
+            && previousId === previousLatestId
+            && logic.isNearScrollEnd(listViewport);
+        const partition = logic.partitionGroups(logic.groupCandidates(state.candidates), { showSegments: state.showSegments });
         state.groups = partition.visible;
         state.hiddenSegmentCount = partition.hiddenSegmentCount;
         for (const group of state.groups) {
@@ -899,10 +1028,8 @@
 
         // P-101/P-103：由控制器判定"集合是否真的变了"；不变就只原位重绘。
         candidateList.controller?.setItems(state.groups);
-        // 候选为空时列表里没有任何行，必须单独给空态（检查器默认收起）。
+        // 候选为空时列表里没有任何行，必须单独给空态（详情列显示占位说明）。
         renderCandidateEmpty();
-        const inspectorDetails = root.querySelector("#bridgeInspectorDetails");
-        if (inspectorDetails) inspectorDetails.hidden = state.groups.length === 0;
         // B-206：滚动位置保持——只有跟随最新时才滚到底部。
         if (followLatest && state.groups.length) {
             requestAnimationFrame(() => {
@@ -912,6 +1039,7 @@
         }
         patchSidebarTitle();
         renderBatchBar();
+        renderListFoot();
         renderInspector();
         renderCandidateFooter();
         patchBadges();
@@ -919,16 +1047,46 @@
 
     function patchSidebarTitle() {
         const title = root.querySelector("#bridgeSidebarTitle");
-        if (!title) return;
-        let text = t("captured", { count: state.groups.length });
-        if (state.hiddenSegmentCount) text += ` · ${t("hiddenSegments", { count: state.hiddenSegmentCount })}`;
-        title.textContent = text;
-        title.title = text;
+        if (title) {
+            title.textContent = t("capturedGroups", { count: state.groups.length });
+            title.title = title.textContent;
+        }
+        const sub = root.querySelector("#bridgeListSub");
+        if (sub) {
+            sub.textContent = state.hiddenSegmentCount
+                ? t("listSubSegments", { count: state.hiddenSegmentCount })
+                : (state.groups.length ? "" : t("listSubIdle"));
+            sub.hidden = !sub.textContent;
+        }
         const batchButton = root.querySelector("#bridgeBatchButton");
         if (batchButton) {
             batchButton.textContent = state.batchMode ? t("exitBatch") : t("batch");
             batchButton.setAttribute("aria-pressed", String(state.batchMode));
+            batchButton.classList.toggle("is-on", state.batchMode);
         }
+    }
+
+    /**
+     * 列表底部的「显示被折叠的 N 个分片」入口（v2：从标题后缀挪到这里，可点开/收起）。
+     * 没有分片且未展开时整行隐藏，不留空白。
+     */
+    function renderListFoot() {
+        const foot = root.querySelector("#bridgeListFoot");
+        if (!foot) return;
+        clearChildren(foot);
+        if (!state.showSegments && !state.hiddenSegmentCount) {
+            foot.hidden = true;
+            return;
+        }
+        foot.hidden = false;
+        foot.appendChild(el("button", {
+            className: "bridge-link",
+            attrs: { type: "button" },
+            dataset: { action: "toggle-segments" },
+            text: state.showSegments
+                ? t("segmentsHide")
+                : t("segmentsShow", { count: state.hiddenSegmentCount })
+        }));
     }
 
     /**
@@ -939,13 +1097,23 @@
     function renderCandidateEmpty() {
         const empty = root.querySelector("#bridgeCandidateEmpty");
         if (!empty) return;
-        empty.hidden = state.groups.length > 0;
-        if (state.groups.length > 0) return;
+        const isEmpty = state.groups.length === 0;
+        empty.hidden = !isEmpty;
+        // v2：空态占满整栏——隐藏右列并把双栏收成单栏（参考图「空态」）。
+        const split = root.querySelector(".bridge-split");
+        if (split) split.classList.toggle("is-empty", isEmpty);
+        if (!isEmpty) return;
         const loading = state.connection === "checking";
         clearChildren(empty);
         contact(empty,
+            el("div", { className: "bridge-empty-icon", attrs: { "aria-hidden": "true" } }),
             el("h2", { text: loading ? t("loadingMedia") : t("noMedia") }),
-            el("p", { text: loading ? t("loadingMediaBody") : t("noMediaBody") }));
+            el("p", { text: loading ? t("loadingMediaBody") : t("noMediaBody") }),
+            el("button", {
+                className: "bridge-small-button",
+                attrs: { type: "button", "data-action": "refresh" },
+                text: t("refresh")
+            }));
     }
 
     function renderBatchBar() {
@@ -957,38 +1125,23 @@
             bar.dataset.signature = "";
             return;
         }
-        const signature = `${state.selectedGroupIds.size}|${state.busy ? 1 : 0}`;
-        if (bar.dataset.signature === signature) {
-            const count = bar.querySelector("[data-batch-count]");
-            if (count) count.textContent = t("batchSelected", { count: state.selectedGroupIds.size });
-            return;
-        }
+        const count = state.selectedGroupIds.size;
+        const signature = `${count}|${state.busy ? 1 : 0}`;
+        if (bar.dataset.signature === signature) return;
         bar.dataset.signature = signature;
         clearChildren(bar);
-        const count = state.selectedGroupIds.size;
         bar.appendChild(el("span", { className: "bridge-batch-count", dataset: { batchCount: "1" }, text: t("batchSelected", { count }) }));
-        const disabled = !count || state.busy;
         for (const [action, label] of [
             ["select-all", t("selectAll")],
             ["invert", t("invert")],
             ["copy", t("copySelected")]
         ]) {
             bar.appendChild(el("button", {
-                className: "bridge-small-button",
+                className: "bridge-chip-button",
                 attrs: { type: "button", "data-batch-action": action, ...(action === "copy" && !count ? { disabled: "disabled" } : {}) },
                 text: label
             }));
         }
-        bar.appendChild(el("button", {
-            className: "bridge-primary-button",
-            attrs: { type: "button", "data-batch-action": "select-all-download", ...(disabled ? { disabled: "disabled" } : {}) },
-            text: t("selectAllImport")
-        }));
-        bar.appendChild(el("button", {
-            className: "bridge-secondary-button",
-            attrs: { type: "button", "data-batch-action": "select-all-local", ...(disabled ? { disabled: "disabled" } : {}) },
-            text: t("selectAllLocal")
-        }));
     }
 
     function renderCandidateFooter() {
@@ -1002,22 +1155,40 @@
         const multiMedia = mediaEntries.length > 1;
         // 04 §2.3.2：协议不匹配时禁用依赖新协议的动作，并明示原因，不得静默。
         const blocked = !delivery.canDownload || protocolMismatch();
-        const validation = multiMedia
+        const picked = state.selectedGroupIds.size;
+        const validation = multiMedia || state.batchMode
             ? { ok: true }
             : blocked
                 ? { ok: false }
                 : logic.validateSelection(group, selection, { desktopAvailable: true });
         const disabled = !validation.ok || state.busy;
         const signature = [
+            state.batchMode ? `batch:${picked}` : "",
             group?.id || "", disabled ? "1" : "0", state.busy ? "1" : "0",
             delivery.preferLocal ? "local" : delivery.canImport ? "eagle" : "none",
-            state.batchMode ? "1" : "0", protocolMismatch() ? "proto" : "ok",
+            protocolMismatch() ? "proto" : "ok",
             multiMedia ? `multi:${mediaEntries.length}` : "single"
         ].join("|");
         if (footer.dataset.signature === signature) return;
         footer.dataset.signature = signature;
         clearChildren(footer);
+
+        // 批量：右栏底部只有一个主按钮（列表底栏只留全选/反选/复制）。
         if (state.batchMode) {
+            footer.hidden = false;
+            footer.appendChild(el("button", {
+                className: "bridge-primary-button",
+                attrs: {
+                    type: "button",
+                    "data-batch-action": "select-all-local",
+                    ...(picked && !state.busy ? {} : { disabled: "disabled" })
+                },
+                text: picked ? t("batchDownload", { count: picked }) : t("batchEmpty")
+            }));
+            footer.appendChild(el("p", { className: "bridge-legal-note", text: t("batchHint") }));
+            return;
+        }
+        if (!group) {
             footer.hidden = true;
             return;
         }
@@ -1062,9 +1233,61 @@
         if (note) footer.appendChild(el("p", { className: "bridge-legal-note", text: note }));
     }
 
+    function renderBatchInspector(inspector) {
+        clearChildren(inspector);
+        const picked = state.groups.filter(group => state.selectedGroupIds.has(group.id));
+        inspector.appendChild(el("h2", { className: "bridge-detail-title", text: t("batchTitleText") }));
+        inspector.appendChild(el("p", {
+            className: "bridge-detail-meta",
+            text: picked.length ? t("batchSelected", { count: picked.length }) : t("batchEmpty")
+        }));
+        if (!picked.length) {
+            inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("batchHint") }));
+            return;
+        }
+        const list = el("div", { className: "bridge-batch-list" });
+        for (const group of picked) {
+            const entries = logic.groupMediaEntries(group);
+            const selection = state.selections.get(group.id);
+            const thumb = el("img", {
+                className: "bridge-batch-thumb",
+                attrs: { src: logic.rowThumbUrl(group) || asset(FALLBACK_ICON), alt: "" }
+            });
+            // 封面可能是远端地址；失败时退回本地占位图，避免出现浏览器的破图图标。
+            thumb.addEventListener("error", () => {
+                if (thumb.dataset.fallback === "1") return;
+                thumb.dataset.fallback = "1";
+                thumb.src = asset(FALLBACK_ICON);
+            });
+            list.appendChild(el("div", {
+                className: "bridge-batch-row",
+                children: [
+                    thumb,
+                    el("div", {
+                        className: "bridge-batch-copy",
+                        children: [
+                            el("div", { className: "bridge-batch-name", text: group.title || t("notGrouped") }),
+                            el("div", {
+                                className: "bridge-batch-meta",
+                                text: entries.length > 1
+                                    ? t("batchVideos", { count: entries.length })
+                                    : logic.groupSummary(group, selection)
+                            })
+                        ]
+                    })
+                ]
+            }));
+        }
+        contact(inspector, list);
+    }
+
     function renderInspector() {
         const inspector = root.querySelector("#bridgeInspector");
         if (!inspector) return;
+        if (state.batchMode) {
+            renderBatchInspector(inspector);
+            return;
+        }
         const group = activeGroup();
         // 详情抽屉的标题行同时是开关：显示当前候选项，收起时也能点开。
         const summaryText = root.querySelector("#bridgeInspectorSummaryText");
@@ -1075,6 +1298,7 @@
             summaryText.title = summaryLabel;
         }
         if (!group) {
+            inspector.dataset.signature = "";
             clearChildren(inspector);
             inspector.appendChild(el("div", {
                 className: "bridge-empty-state",
@@ -1103,6 +1327,30 @@
             ? { ok: false, message: outputValidation.message || t("invalidOutputName") }
             : validation;
 
+        // 无限流（IG 首页）里候选每秒都在增长，rebuildGroups 会频繁调用 renderInspector。
+        // 内容没变就整块跳过：否则轮播帖的「视频 1/N」列表每帧被重建，滚动位置回到顶部
+        // （用户实测：往下滑一直弹回最上面）。
+        const mediaSelections = multiMedia
+            ? mediaEntries.map(entry => JSON.stringify(mediaSelectionFor(group, entry)))
+            : [];
+        const signature = JSON.stringify([
+            group.id, group.title, group.duration, group.playbackQuality, group.sourceDomain,
+            selection, draft.outputName, multiMedia, mediaSelections,
+            qualityOptions.map(option => option.value),
+            delivery.preferLocal, delivery.canDownload, delivery.canImport,
+            effective.ok, effective.message || "",
+            protocolMismatch() ? "proto" : "ok", state.connection
+        ]);
+        if (inspector.dataset.signature === signature && inspector.childElementCount) return;
+        inspector.dataset.signature = signature;
+        const previousScrollTop = inspector.scrollTop;
+        const previousMediaScrollTop = inspector.querySelector(".bridge-media-list")?.scrollTop || 0;
+        const restoreScroll = () => {
+            inspector.scrollTop = previousScrollTop;
+            const mediaList = inspector.querySelector(".bridge-media-list");
+            if (mediaList) mediaList.scrollTop = previousMediaScrollTop;
+        };
+
         // 检查器不是列表容器，也不在候选列表的祖先链上——它可以整体重绘。
         // 列表区域的唯一渲染纪律见 P-102。
         clearChildren(inspector);
@@ -1120,6 +1368,7 @@
                     })
                 ]
             }));
+            restoreScroll();
             return;
         }
 
@@ -1131,14 +1380,22 @@
             group.playbackQuality ? t("currentQuality", { quality: group.playbackQuality }) : ""
         ].filter(Boolean).join(" · ");
 
+        // 双轨（视频+音频）分组要多一个音轨下拉，预览块压矮一点让字段放得下（v2 布局）。
+        const compactPreview = !multiMedia && selected.length > 1;
         inspector.appendChild(el("figure", {
-            className: "bridge-inspector-preview",
+            className: compactPreview
+                ? "bridge-inspector-preview is-compact"
+                : "bridge-inspector-preview",
             children: [
                 // 详见 `inspectorMedia()`：http 封面 / 按需预览帧 / 占位块三选一。
                 // 旧版在这里无条件渲染 `<img src=候选封面 alt=标题>`，加载失败就被浏览器
                 // 画成"白框 + 标题文字"（用户截图里的详情面板）；现在任何分支都不带 `alt` 文字。
                 inspectorMedia(group),
-                ...(duration ? [el("figcaption", { text: duration })] : [])
+                el("span", {
+                    className: "bridge-preview-badge",
+                    text: multiMedia ? t("mediaListTitle", { n: mediaEntries.length }) : logic.groupKindLabel(group)
+                }),
+                ...(duration ? [el("figcaption", { className: "bridge-preview-duration", text: duration })] : [])
             ]
         }));
         inspector.appendChild(el("h2", { className: "bridge-inspector-title", text: group.title, attrs: { title: group.title } }));
@@ -1154,16 +1411,16 @@
         if (multiMedia) {
             inspector.appendChild(buildMediaList(group, mediaEntries));
             inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("legal") }));
+            restoreScroll();
             return;
         }
         for (const field of buildSelectionFields(group, selection, { qualityOptions })) inspector.appendChild(field);
 
-        const actionSummaryText = !delivery.canDownload ? t("desktopUnavailableHint")
-            : delivery.preferLocal ? t("localDownloadInfo")
-                : selection.mode === "resolver" ? t("resolverInfo")
-                    : selection.mode === "manifest" ? t("manifestInfo")
-                        : selection.mode === "tracks" && selected.length > 1 ? t("mergeInfo") : t("directInfo");
-        inspector.appendChild(el("div", { className: "bridge-action-summary", children: [el("span", { text: actionSummaryText })] }));
+        // v2：不再在详情里重复一段"将在本机下载…"的说明（底栏已有同样的话）；
+        // 只有桌面端不可用时才需要在这里说明原因。
+        if (!delivery.canDownload) {
+            inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("desktopUnavailableHint") }));
+        }
         if (!effective.ok) {
             inspector.appendChild(el("div", {
                 className: "bridge-field-error",
@@ -1175,7 +1432,18 @@
         inspector.appendChild(el("label", {
             className: "bridge-field",
             children: [
-                el("span", { className: "bridge-field-label", text: t("filename") }),
+                el("span", {
+                    className: "bridge-field-label",
+                    children: [
+                        el("span", { text: t("filename") }),
+                        // 复制真实地址：以前藏在「技术信息」里，抽屉里那一段会把画质/文件名挤出可视区。
+                        el("button", {
+                            className: "bridge-link bridge-field-action",
+                            attrs: { type: "button", "data-candidate-action": "copy" },
+                            text: t("copyLink")
+                        })
+                    ]
+                }),
                 el("input", {
                     className: "bridge-field-input",
                     attrs: { maxlength: "160", value: draft.outputName },
@@ -1183,8 +1451,12 @@
                 })
             ]
         }));
-        inspector.appendChild(buildTechnicalDetails(group, selected));
+        // 技术要求块只在有字幕轨时出现：没有字幕轨它只剩地址清单，
+        // 既占详情高度又不影响下载决策（用户实测里它把字段挤出可视区）。
+        const technical = buildTechnicalDetails(group, selected);
+        if (technical) inspector.appendChild(technical);
         inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("legal") }));
+        restoreScroll();
     }
 
     function selectedManifest(group, selection) {
@@ -1352,8 +1624,7 @@
     }
 
     /** 详情面板里的「帖子内视频」列表：只在轮播（>1 条）时出现，不进候选虚拟列表。
-     * 头部与「全部下载」固定在列表外，只有视频行滚动——否则 8 条轮播要把抽屉
-     * 滚到底才看得到按钮（用户真机反馈：详情里滑不下去、看不到下面是什么）。 */
+     * 「全部下载」固定在底栏，这里只列逐条视频与各自的画质/下载，避免同一屏两个主按钮。 */
     function buildMediaList(group, entries) {
         const rows = el("div", { className: "bridge-media-list" });
         for (const entry of entries) rows.appendChild(buildMediaRow(group, entry));
@@ -1367,16 +1638,7 @@
                         el("span", { className: "bridge-media-list-hint", text: t("mediaListHint") })
                     ]
                 }),
-                rows,
-                el("button", {
-                    className: "bridge-primary-button bridge-media-download-all",
-                    attrs: {
-                        type: "button",
-                        "data-media-action": "download-all",
-                        ...(state.busy ? { disabled: "disabled" } : {})
-                    },
-                    text: t("downloadAll", { n: entries.length })
-                })
+                rows
             ]
         });
     }
@@ -1463,56 +1725,29 @@
         return fields;
     }
 
-    function technicalUrl(value) {
-        try {
-            const url = new URL(String(value || ""));
-            url.search = "";
-            url.hash = "";
-            return url.href;
-        } catch (_error) {
-            return "";
-        }
-    }
-
     function buildTechnicalDetails(group, selected) {
+        // 没有字幕轨就不渲染：地址清单对下载决策没帮助，反而把画质/文件名挤出可视区。
+        if (!group.subtitles.length) return null;
         const details = el("details", { className: "bridge-advanced" });
         details.appendChild(el("summary", { text: t("technicalInfo") }));
         const body = el("div", { className: "bridge-advanced-body" });
         const selection = state.selections.get(group.id);
 
-        if (group.subtitles.length) {
-            const list = el("div", {
-                className: "bridge-subtitle-list",
-                children: [el("span", { className: "bridge-field-label", text: t("subtitles") })]
+        const list = el("div", {
+            className: "bridge-subtitle-list",
+            children: [el("span", { className: "bridge-field-label", text: t("subtitles") })]
+        });
+        for (const item of group.subtitles) {
+            const checkbox = el("input", {
+                attrs: { type: "checkbox", ...((selection.subtitleIds || []).includes(item.id) ? { checked: "checked" } : {}) },
+                dataset: { subtitleId: item.id }
             });
-            for (const item of group.subtitles) {
-                const checkbox = el("input", {
-                    attrs: { type: "checkbox", ...((selection.subtitleIds || []).includes(item.id) ? { checked: "checked" } : {}) },
-                    dataset: { subtitleId: item.id }
-                });
-                list.appendChild(el("label", {
-                    className: "bridge-check-row",
-                    children: [checkbox, el("span", { text: item.language || item.label || item.name || item.extension.toUpperCase() })]
-                }));
-            }
-            body.appendChild(list);
+            list.appendChild(el("label", {
+                className: "bridge-check-row",
+                children: [checkbox, el("span", { text: item.language || item.label || item.name || item.extension.toUpperCase() })]
+            }));
         }
-
-        const technical = el("div", { className: "bridge-technical-list" });
-        for (const item of selected) {
-            const summary = [item.kind?.toUpperCase(), item.extension?.toUpperCase(), item.codec, item.sourceDomain, technicalUrl(item.url)]
-                .filter(Boolean).join(" · ");
-            technical.appendChild(el("div", { className: "bridge-technical-row", text: summary }));
-        }
-        body.appendChild(technical);
-        body.appendChild(el("div", {
-            className: "bridge-technical-actions",
-            children: [el("button", {
-                className: "bridge-small-button",
-                attrs: { type: "button", "data-candidate-action": "copy" },
-                text: t("copyLink")
-            })]
-        }));
+        body.appendChild(list);
         details.appendChild(body);
         return details;
     }
@@ -1541,26 +1776,6 @@
         }));
     }
 
-    function renderTaskFooter() {
-        const footer = root.querySelector("#bridgeTaskFooter");
-        if (!footer) return;
-        const disabled = !state.desktopAvailable || state.taskActionBusyKey === "__all__";
-        const signature = disabled ? "1" : "0";
-        if (footer.dataset.signature === signature) return;
-        footer.dataset.signature = signature;
-        clearChildren(footer);
-        footer.appendChild(el("button", {
-            className: "bridge-primary-button",
-            attrs: { type: "button", "data-action": "open-download-folder", ...(disabled ? { disabled: "disabled" } : {}) },
-            text: t("openFolder")
-        }));
-        footer.appendChild(el("button", {
-            className: "bridge-secondary-button",
-            attrs: { type: "button", "data-action": "refresh-tasks", ...(disabled ? { disabled: "disabled" } : {}) },
-            text: t("refreshTasks")
-        }));
-    }
-
     function renderTasks() {
         const tasks = taskViews();
         taskList.controller?.setItems(tasks);
@@ -1580,7 +1795,6 @@
             list?.querySelector(".bridge-task-empty")?.remove();
         }
         renderTaskHeader();
-        renderTaskFooter();
     }
 
     // ---------------------------------------------------------------- 设置渲染
@@ -1609,43 +1823,26 @@
     }
 
     function renderSettings() {
+        // 重绘会替换掉 ⓘ 锚点，锚点消失时 mouseout 不会触发——先把气泡收掉，
+        // 否则设置每刷新一次就多留一个气泡（用户实测：一直挂着不消失）。
+        hideTooltip();
         const body = root.querySelector("#bridgeSettingsBody");
         if (!body) return;
         clearChildren(body);
+        const connectionLabel = state.connection === "connected" ? t("desktopStatus")
+            : state.connection === "checking" ? t("desktopStatusChecking") : t("desktopStatusOffline");
 
-        // 分组 1：下载
-        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsDownload") }));
-        body.appendChild(settingsRow(
-            t("browserDownloadMode"),
-            t("browserDownloadModeHint"),
-            el("span", {
-                className: "bridge-switch",
-                children: [el("input", {
-                    attrs: {
-                        type: "checkbox",
-                        role: "switch",
-                        "data-setting": "browserDownloadMode",
-                        ...(state.browserDownloadMode ? { checked: "checked" } : {}),
-                        ...(state.desktopAvailable && !state.modeBusy ? {} : { disabled: "disabled" })
-                    }
-                })]
-            }),
-            t("browserDownloadModeInfo")
-        ));
-
-        // 分组 2：连接
-        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsConnection") }));
+        // 分组 1：连接
+        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsGroupConnection") }));
         body.appendChild(settingsRow(
             t("desktopAddress"),
-            t("desktopVersionValue", {
-                ext: chrome.runtime.getManifest().version,
-                desktop: state.desktopVersion || "—"
-            }),
+            state.desktopAvailable && state.desktopVersion
+                ? t("desktopAddressHint", { version: state.desktopVersion, port: state.port || "—" })
+                : t("desktopRowHint"),
             el("span", {
                 className: "bridge-pill",
                 dataset: { state: state.connection },
-                text: state.connection === "connected" ? t("connected")
-                    : state.connection === "checking" ? t("checking") : t("offline")
+                text: connectionLabel
             })
         ));
         // 04 §2.3.2：协议不匹配必须明示，不得静默。
@@ -1669,9 +1866,68 @@
                 ]
             }));
         }
+        body.appendChild(settingsRow(
+            "Eagle",
+            t("eagleRowHint"),
+            el("span", {
+                className: "bridge-setting-inline",
+                children: [
+                    el("span", {
+                        className: "bridge-pill",
+                        dataset: { state: state.eagleAvailable === true ? "connected" : "offline" },
+                        text: state.eagleAvailable === true ? t("eagleStatusOn") : t("eagleStatusOff")
+                    }),
+                    el("button", {
+                        className: "bridge-small-button",
+                        attrs: { type: "button", "data-action": "eagle-check" },
+                        text: t("eagleCheck")
+                    })
+                ]
+            })
+        ));
+
+        // 分组 2：下载与命名
+        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsGroupDownload") }));
+        body.appendChild(settingsRow(
+            t("browserDownloadMode"),
+            t("browserDownloadModeHint"),
+            el("span", {
+                className: "bridge-switch",
+                children: [el("input", {
+                    attrs: {
+                        type: "checkbox",
+                        role: "switch",
+                        "data-setting": "browserDownloadMode",
+                        ...(state.browserDownloadMode ? { checked: "checked" } : {}),
+                        ...(state.desktopAvailable && !state.modeBusy ? {} : { disabled: "disabled" })
+                    }
+                })]
+            }),
+            t("browserDownloadModeInfo")
+        ));
+        body.appendChild(settingsRow(
+            t("showSegments"),
+            t("showSegmentsHint"),
+            el("span", {
+                className: "bridge-switch",
+                children: [el("input", {
+                    attrs: {
+                        type: "checkbox",
+                        role: "switch",
+                        "data-setting": "showSegments",
+                        ...(state.showSegments ? { checked: "checked" } : {})
+                    }
+                })]
+            })
+        ));
+        body.appendChild(settingsRow(
+            t("filename"),
+            t("fileNameRuleHint"),
+            el("span", { className: "bridge-setting-value", text: t("fileNameRule") })
+        ));
 
         // 分组 3：诊断
-        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsDiagnostics") }));
+        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsGroupDiagnostics") }));
         // 开发者调试：显式 opt-in，默认关闭；开关状态是扩展侧唯一权威
         // （chrome.storage.local），桌面端只在收到 POST 时落盘。
         body.appendChild(settingsRow(
@@ -1706,16 +1962,6 @@
             }),
             // 说明只允许一行（09 §4.8），被省略的完整含义收进 ⓘ。
             t("captureDebugNowInfo")
-        ));
-        body.appendChild(settingsRow(
-            t("enhancedDiscovery"),
-            t("enhancedDiscoveryHint"),
-            el("button", {
-                className: "bridge-small-button",
-                attrs: { type: "button", disabled: "disabled" },
-                text: "—"
-            }),
-            t("enhancedDiscoveryInfo")
         ));
         body.appendChild(settingsRow(
             t("diagnostics"),
@@ -1822,7 +2068,6 @@
         renderSettings();
         renderCandidateFooter();
         renderTaskHeader();
-        renderTaskFooter();
         return state.desktopAvailable;
     }
 
@@ -1916,13 +2161,33 @@
 
     // ---------------------------------------------------------------- 交互
 
+    function setSettingsOpen(open) {
+        hideTooltip();
+        state.settingsOpen = Boolean(open);
+        const content = root.querySelector(".bridge-content");
+        const panel = root.querySelector("#bridgeSettingsOverlay");
+        const toggle = root.querySelector("#bridgeSettingsToggle");
+        if (content) content.classList.toggle("is-settings-open", state.settingsOpen);
+        if (panel) panel.hidden = !state.settingsOpen;
+        toggle?.setAttribute("aria-selected", String(state.settingsOpen));
+        if (state.settingsOpen) renderSettings();
+    }
+
     function switchView(view, options = {}) {
         if (!TABS.includes(view)) return;
+        hideTooltip();
+        // 齿轮是右列抽屉的开关：不切换主视图，左列候选始终留在原处。
+        if (view === "settings") {
+            setSettingsOpen(!state.settingsOpen);
+            return;
+        }
+        setSettingsOpen(false);
         state.view = view;
         for (const button of root.querySelectorAll("[data-view][role='tab']")) {
             button.setAttribute("aria-selected", String(button.dataset.view === view));
         }
         for (const panel of root.querySelectorAll("[data-panel]")) {
+            if (panel.id === "bridgeSettingsOverlay") continue;
             panel.hidden = panel.dataset.panel !== view;
         }
         if (view === "candidates" && !options.silent) {
@@ -1932,7 +2197,6 @@
             renderCandidateFooter();
         }
         if (view === "tasks") renderTasks();
-        if (view === "settings") renderSettings();
     }
 
     function rawItem(candidate, group, selection) {
@@ -2287,7 +2551,7 @@
             chrome.storage.local.get([DEBUG_CAPTURE_STORAGE_KEY], items => {
                 if (state.disposed) return;
                 state.debugCapture = debugCaptureEnabledValue(items ? items[DEBUG_CAPTURE_STORAGE_KEY] : undefined);
-                if (state.view === "settings") renderSettings();
+                if (state.settingsOpen) renderSettings();
             });
         } catch (_error) {
             state.debugCapture = false;
@@ -2498,6 +2762,11 @@
                 else if (batchAction === "select-all-local") bulkCreatePlans(false);
                 return;
             }
+            // 设置抽屉：关闭按钮与面板外点击都退出（面板外点击另见 pointerdown 监听）。
+            if (event.target.closest("[data-action='settings-close']")) {
+                setSettingsOpen(false);
+                return;
+            }
             const candidateAction = event.target.closest("[data-candidate-action]")?.dataset.candidateAction;
             if (candidateAction === "copy") {
                 const group = activeGroup();
@@ -2525,6 +2794,7 @@
             }
             const view = event.target.closest("[data-view]")?.dataset.view;
             if (view && !event.target.closest("[data-action]") && !event.target.closest("[data-batch-action]")) {
+                // 齿轮在 switchView 内部当开关处理；候选/任务标签照常切视图。
                 switchView(view);
                 return;
             }
@@ -2532,7 +2802,15 @@
             if (!action) return;
             if (action === "connect") connectDesktop();
             else if (action === "refresh") refreshAll();
-            else if (action === "batch") {
+            else if (action === "toggle-segments") {
+                state.showSegments = !state.showSegments;
+                rebuildGroups();
+                renderSettings();
+            } else if (action === "eagle-check") {
+                refreshConnection()
+                    .then(() => showToast(state.eagleAvailable === true ? t("eagleStatusOn") : t("eagleStatusOff")))
+                    .catch(error => showToast(error.message, "error"));
+            } else if (action === "batch") {
                 state.batchMode = !state.batchMode;
                 if (!state.batchMode) state.selectedGroupIds.clear();
                 candidateList.controller?.update();
@@ -2567,6 +2845,12 @@
         root.addEventListener("change", event => {
             if (event.target.matches("[data-setting='browserDownloadMode']")) {
                 changeBrowserDownloadMode(event.target.checked);
+                return;
+            }
+            if (event.target.matches("[data-setting='showSegments']")) {
+                state.showSegments = event.target.checked;
+                rebuildGroups();
+                renderSettings();
                 return;
             }
             if (event.target.matches("[data-setting='debugCapture']")) {
@@ -2618,38 +2902,64 @@
         });
 
         // 滚动只触发窗口重算，不重建节点（P-105 + P-107 的"滚动停止后再补相邻行"）。
-        candidateList.controller?.on(root.querySelector(".bridge-sidebar .bridge-list-viewport"), "scroll",
+        candidateList.controller?.on(root.querySelector(".bridge-list-col .bridge-list-viewport"), "scroll",
             () => candidateList.controller.update(), { passive: true });
         taskList.controller?.on(root.querySelector("#bridgeTaskList").parentElement, "scroll",
             () => taskList.controller.update(), { passive: true });
 
         document.addEventListener("keydown", event => {
             if (event.key !== "Escape") return;
-            root.querySelector(".bridge-tooltip")?.remove();
+            if (tooltipBubble) {
+                hideTooltip();
+                return;
+            }
+            if (state.settingsOpen) setSettingsOpen(false);
         });
+
+        // 设置抽屉：点左侧候选列表（或页面任何面板外的地方）即关闭，
+        // 与「设置只是盖在右列上的浮层」这一交互一致。
+        document.addEventListener("pointerdown", event => {
+            hideTooltip();
+            if (!state.settingsOpen) return;
+            if (event.target.closest?.("#bridgeSettingsOverlay")) return;
+            // 齿轮自己负责开合，不能被这里先关掉再被 click 重新打开。
+            if (event.target.closest?.("#bridgeSettingsToggle")) return;
+            setSettingsOpen(false);
+        }, true);
 
         // tooltip 是 fixed 坐标：任一滚动容器一动它就会飘在错误位置，滚动/缩放即关闭。
         window.addEventListener("scroll", () => {
-            root.querySelector(".bridge-tooltip")?.remove();
+            hideTooltip();
         }, { capture: true, passive: true });
         window.addEventListener("resize", () => {
-            root.querySelector(".bridge-tooltip")?.remove();
+            hideTooltip();
+        });
+        window.addEventListener("blur", () => {
+            hideTooltip();
         });
 
         // 工具提示（09 §4.7：详细说明用自定义 tooltip，不用原生 title）。
-        root.addEventListener("mouseover", event => {
+        // 气泡挂在 document.body 上，所以统一在 document 上监听：指针移到任何不是
+        // ⓘ 的位置就收起。旧实现把气泡挂在 body、却用 root.querySelector 去删，
+        // 一次也没删到，hover 几次就叠几个（用户实测：设置里那两个框一直悬着）。
+        document.addEventListener("pointerover", event => {
             const info = event.target.closest?.("[data-tooltip]");
             if (info) showTooltip(info);
-        });
-        root.addEventListener("mouseout", event => {
-            if (event.target.closest?.("[data-tooltip]")) root.querySelector(".bridge-tooltip")?.remove();
-        });
+            else hideTooltip();
+        }, true);
+    }
+
+    function hideTooltip() {
+        if (!tooltipBubble) return;
+        tooltipBubble.remove();
+        tooltipBubble = null;
     }
 
     function showTooltip(anchor) {
-        root.querySelector(".bridge-tooltip")?.remove();
+        hideTooltip();
         const bubble = el("div", { className: "bridge-tooltip", text: anchor.dataset.tooltip || "" });
         document.body.appendChild(bubble);
+        tooltipBubble = bubble;
         const rect = anchor.getBoundingClientRect();
         bubble.style.position = "fixed";
         bubble.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - 268))}px`;

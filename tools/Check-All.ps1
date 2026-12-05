@@ -89,7 +89,7 @@ try {
     $mdlint = Join-Path $root 'frontend\node_modules\.bin\markdownlint-cli2.cmd'
     if (Test-Path -LiteralPath $mdlint) {
         Invoke-Step 'markdownlint' {
-            $globs = @('docs/**/*.md', 'adapters/**/*.md', '.dsh/**/*.md', 'README.md', 'CONTEXT.md', 'AGENTS.md')
+            $globs = @('docs/**/*.md', 'adapters/**/*.md', '.dsh/**/*.md', 'design/**/*.md', 'README.md', 'CONTEXT.md', 'AGENTS.md')
             & $mdlint @globs 2>&1
             return $LASTEXITCODE
         }

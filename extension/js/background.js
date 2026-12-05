@@ -1005,6 +1005,10 @@ const PAGE_DATA_MARKER_LIMIT = 8;
 const PAGE_DATA_JSON_SCRIPT_LIMIT = 8;
 // 页面 API 二次请求（`pageData.request`）的边界：响应上限、超时、头大小、地址长度。
 const PAGE_API_BYTE_LIMIT = 1 << 20;
+// HTML 模式（`request.html`）整页文本通常比 JSON 接口大得多：Instagram 帖子页
+// 首屏 HTML 约 1.9 MB（内联 SSR JSON 就在里面），1 MiB 会直接判成 too_large。
+// 只给 HTML 模式放宽到 3 MiB，JSON 接口仍用 1 MiB（接口响应大说明声明写错了）。
+const PAGE_API_HTML_BYTE_LIMIT = 3 << 20;
 const PAGE_API_TIMEOUT_MS = 8000;
 const PAGE_API_URL_LIMIT = 2048;
 const PAGE_API_HEADER_NAME = /^[a-z0-9-]{1,64}$/;
@@ -1213,7 +1217,8 @@ function collectDeclaredPageApi(request) {
         return response.text().then(text => {
             const body = typeof text === "string" ? text : "";
             if (!body) return { ok: false, reason: "empty_payload" };
-            if (body.length > PAGE_API_BYTE_LIMIT) return { ok: false, reason: "too_large" };
+            const byteLimit = request.html === true ? PAGE_API_HTML_BYTE_LIMIT : PAGE_API_BYTE_LIMIT;
+            if (body.length > byteLimit) return { ok: false, reason: "too_large" };
             // HTML 模式（`request.html`）：响应是整页 HTML，不是 JSON 文档。这里只把文本
             // 原样带回，内联 JSON 由内容脚本按声明里的 scriptMarkers 抽取（后台不解析 HTML）。
             if (request.html === true) return { ok: true, html: body };

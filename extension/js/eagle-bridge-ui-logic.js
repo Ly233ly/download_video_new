@@ -1477,6 +1477,7 @@ const MEDIA_URL_EXTENSIONS = new Set([
         // `sourceUrl` 只在展开后展示（B-203），不得进入日志与诊断导出（B-303、B-722）。
         const pageUrl = safeUrl(plan?.sourceUrl || plan?.source_url || plan?.pageUrl || plan?.page_url);
         const totalBytes = plan?.totalBytes ?? plan?.total_bytes;
+        const downloadedBytes = plan?.downloadedBytes ?? plan?.downloaded_bytes;
         return {
             id: cleanText(plan?.id, 100),
             title: cleanText(plan?.outputName || plan?.output_name || plan?.sourceTitle || plan?.source_title || plan?.title, 220) || "未命名任务",
@@ -1489,7 +1490,8 @@ const MEDIA_URL_EXTENSIONS = new Set([
             errorCode: cleanText(plan?.errorCode || plan?.error_code, 80),
             error: cleanText(plan?.errorMessage || plan?.error_message, 500),
             detail: cleanText(plan?.phaseDetail || plan?.phase_detail, 220),
-            processed: formatBytes(plan?.downloadedBytes ?? plan?.downloaded_bytes),
+            // 已下载 0 不是「未知」——0 显示 0 B，避免「已处理 大小未知 / 42.8 MB」这种读不懂的文案。
+            processed: number(downloadedBytes) > 0 ? formatBytes(downloadedBytes) : "0 B",
             // `totalBytes === null` = 长度未知，**不得**用 0 表示未知（03 §2.1）。
             total: totalBytes === null || totalBytes === undefined ? "" : formatBytes(totalBytes),
             attemptCount,

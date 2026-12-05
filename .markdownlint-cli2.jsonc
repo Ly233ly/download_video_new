@@ -6,6 +6,7 @@
   "globs": [
     "docs/**/*.md",
     "adapters/**/*.md",
+    "design/**/*.md",
     ".dsh/skills/**/*.md",
     "README.md",
     "CONTEXT.md",

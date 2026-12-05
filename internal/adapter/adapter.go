@@ -273,6 +273,9 @@ type PageDataRequest struct {
 	// 才 200）。声明里仍不含任何 Cookie 与签名参数（A-107），这里只是允许浏览器
 	// 使用用户自己的会话；取值非法在加载期报错（A-119）。
 	Credentials string `json:"credentials"`
+	// TitleTemplate 是可选的标题模板（与 hooks[].titleTemplate 同口径）：响应是单条
+	// 媒体时用 `{path}` 拼「作者 · 文案」；空串表示只用 TitlePaths。产品端只校验结构。
+	TitleTemplate string `json:"titleTemplate"`
 	// TitlePaths / CoverPaths / GroupKeyPaths / DurationPaths 是对**响应 JSON**
 	// 求值的路径，第一个非空结果生效。
 	TitlePaths    []string `json:"titlePaths"`
@@ -904,6 +907,13 @@ func (a *Adapter) validatePageDataRequest() error {
 	default:
 		return fmt.Errorf("适配器 %s 的 pageData.request.credentials 取值 %q 不合法：只允许 \"\"、\"omit\"、\"include\"（空串与 omit 等价，include 表示这次 GET 带站点会话 Cookie，[14 §5.5]）",
 			a.ID, request.Credentials)
+	}
+	// 标题模板（可选）：与 hooks[].titleTemplate 同一套校验（≤200 字符、占位 ≤4 个且
+	// 是合法路径）；扩展侧按 `{path}` 求值，产品端只做结构可读性检查。
+	if request.TitleTemplate != "" {
+		if err := validatePageDataHookTitleTemplate(a.ID, "pageData.request.titleTemplate", request.TitleTemplate); err != nil {
+			return err
+		}
 	}
 	paramNames := make([]string, 0, len(request.Params))
 	for name := range request.Params {

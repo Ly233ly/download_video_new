@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <title>留底浏览器扩展 · v2 预览（夹具数据）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!--
+    预览页 = 真实 popup.html 的骨架 + 真实 CSS/JS，只是把数据源换成夹具：
+      fixtures.js   六套夹具（视频/轮播/批量/空态/任务/设置）
+      chrome-stub.js  chrome.* 桩，必须在 3 个产品脚本之前执行
+    下面两个脚本用相对本页的路径；`<base>` 之后再按 extension/ 相对路径加载产品资源。
+  -->
+  <script src="fixtures.js"></script>
+  <script src="chrome-stub.js"></script>
+  <base href="../../extension/">
+  <link rel="stylesheet" type="text/css" href="css/eagle-bridge.css" media="all">
+</head>
+
+<body class="popupBody">
+  <!-- 与 popup.html 相同的唯一入口：整个界面由 js/eagle-bridge-ui.js 用 DOM API 构建。 -->
+  <main id="eagleBridgeRoot" aria-busy="true"></main>
+
+  <script src="js/virtual-list.js"></script>
+  <script src="js/eagle-bridge-ui-logic.js"></script>
+  <script src="js/eagle-bridge-ui.js"></script>
+</body>
+
+</html>
