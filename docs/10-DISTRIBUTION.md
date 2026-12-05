@@ -89,7 +89,7 @@ Release 同时发布两个资产：
 | 资产 | 使用者 | 形式 |
 | --- | --- | --- |
 | `LiudiDownloader-Setup-<版本>.exe` | **应用内更新** | Inno Setup 6 单文件安装包（当前版本即 `LiudiDownloader-Setup-2.0.0.exe`） |
-| `留底下载器-<版本>-win-x64.zip` | 用户手动下载 | 完整包（含说明、许可证） |
+| `LiudiDownloader-<版本>-win-x64.zip` | 用户手动下载 | 完整包（含说明、许可证；**资产名用 ASCII**，GitHub 对中文资产名不可靠） |
 
 应用内更新：GitHub Release → 下载 Setup.exe → 校验来源 / 大小 / SHA-256 → 用户确认后运行。**完全不需要**：ZIP 解压、ZipSlip 防护、条目数上限、压缩比上限、大小写冲突检测、路径类型冲突检测、解压后定位安装器。
 
