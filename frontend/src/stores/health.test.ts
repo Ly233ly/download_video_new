@@ -58,4 +58,38 @@ describe('Eagle 健康状态', () => {
     expect(useHealthStore.getState().error).not.toBe('');
     expect(useHealthStore.getState().loading).toBe(false);
   });
+
+  it('已连接时一次探测报未连接只是可疑，复探仍连接就保持已连接（K33 双重确认）', async () => {
+    appStatus.mockResolvedValue(health(true));
+    await useHealthStore.getState().refresh();
+    expect(useHealthStore.getState().eagle).toBe('connected');
+
+    appStatus.mockReset();
+    appStatus.mockResolvedValueOnce(health(false)).mockResolvedValueOnce(health(true));
+    vi.useFakeTimers();
+    const pending = useHealthStore.getState().refresh();
+    await vi.advanceTimersByTimeAsync(1300);
+    await pending;
+    vi.useRealTimers();
+
+    expect(appStatus).toHaveBeenCalledTimes(2);
+    expect(useHealthStore.getState().eagle).toBe('connected');
+  });
+
+  it('复探也报未连接才翻成未连接', async () => {
+    appStatus.mockResolvedValue(health(true));
+    await useHealthStore.getState().refresh();
+    expect(useHealthStore.getState().eagle).toBe('connected');
+
+    appStatus.mockReset();
+    appStatus.mockResolvedValue(health(false));
+    vi.useFakeTimers();
+    const pending = useHealthStore.getState().refresh();
+    await vi.advanceTimersByTimeAsync(1300);
+    await pending;
+    vi.useRealTimers();
+
+    expect(appStatus).toHaveBeenCalledTimes(2);
+    expect(useHealthStore.getState().eagle).toBe('disconnected');
+  });
 });

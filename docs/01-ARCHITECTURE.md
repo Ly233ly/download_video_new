@@ -13,7 +13,7 @@
 | 留底下载器.exe | UI 层（WebView2 渲染 frontend 构建产物）· 绑定层（前端 ↔ Go 方法与事件）· 本地 API（回环，供扩展）· 下载引擎（计划、下载、合并、校验）· 数据层（SQLite）· 后台循环（IDM 入库、Eagle 补导、缓存维护）· 系统托盘与生命周期 · 捕获守护（子进程管理与代理恢复） | 常驻 |
 | liudi-capture.exe | HTTPS 中间人代理（仅回环监听）· 证书管理 · 页面 bridge 注入 · 候选上报 | 仅捕获时存在，按需启动 |
 | IdmEagleHook.exe | 只做两件事：写一个文件到 inbox/，发一个命名事件 | IDM 调用，短命 |
-| 留底安装器.exe | 安装 · 升级 · 回滚 · 卸载 | 独立单文件 |
+| LiudiDownloader-Setup-<版本>.exe | 安装 · 升级 · 卸载（Inno Setup 6 安装包，见 [10 §9](10-DISTRIBUTION.md)） | 独立单文件 |
 
 ### 1.1 为什么捕获代理是独立进程
 
@@ -257,6 +257,8 @@ download_refactor/
 ├── 预览\                        任务预览
 └── 已完成\                      最终交付副本
 ```
+
+数据目录只放用户数据与程序状态，**不含可执行文件**（安装器与卸载器都在安装目录，见 [10 §9.1](10-DISTRIBUTION.md)）。安装目录位于 `%LOCALAPPDATA%\Programs\LiudiDownloader\`（含 `unins000.exe` 卸载器）。
 
 **下载根目录**：**首选 Windows 已知文件夹** `FOLDERID_Downloads`（`SHGetKnownFolderPath`），而不是硬拼 `%USERPROFILE%\Downloads`——用户的下载目录可能被重定向到别的盘（实测本机即 `E:\Users\MSI\Downloads`）。已知文件夹取不到时才回退 `%USERPROFILE%\Downloads\留底下载器`。
 

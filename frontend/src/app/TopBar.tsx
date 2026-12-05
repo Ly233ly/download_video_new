@@ -18,6 +18,11 @@ import appLogo from '../assets/app-logo.png';
 type WindowRuntime = {
   WindowMinimise?: () => void;
   WindowToggleMaximise?: () => void;
+  // 注意：当前 Wails 版本的 `window.runtime` **没有** WindowClose（runtime.d.ts
+  // 只导出 WindowHide/WindowMinimise/WindowToggleMaximise 等）。早期版本这里调用
+  // 一个不存在的 WindowClose，可选链静默失败，导致关闭键"点了没反应"（2026-12-05
+  // 用户实测）。按 B-813 的语义，关闭 = 隐藏到托盘，因此这里以 WindowHide 为主。
+  WindowHide?: () => void;
   WindowClose?: () => void;
   WindowIsMaximised?: () => boolean;
   WindowSetAlwaysOnTop?: (value: boolean) => void;
@@ -57,7 +62,13 @@ export function WindowControls() {
     setMaximised((value) => !value);
   };
   const close = () => {
-    runtime()?.WindowClose?.();
+    // 关闭 = 隐藏到托盘（B-813）：优先 WindowHide；只有它缺失时才退回 WindowClose。
+    const r = runtime();
+    if (r?.WindowHide !== undefined) {
+      r.WindowHide();
+      return;
+    }
+    r?.WindowClose?.();
   };
   const togglePin = () => {
     const next = !pinned;

@@ -203,7 +203,7 @@
 | --- | --- |
 | 当前版本 | `2.0.0` |
 | 版本位置 | Go 常量（`internal/app/version.go` 的 `Version`）、前端清单（`frontend/package.json`）、扩展清单（`extension/manifest.json`——**第一版只有 Chromium 一份**，见 [07 §10](07-EXTENSION.md) 的 `E3`）、Wails 项目配置（`wails.json` 的 `info.productVersion`） |
-| 安装器资源 | **不是独立版本源**：`project.nsi` 里的 `INFO_PRODUCTVERSION` 是被注释掉的默认值（文件头部已说明模板替换在此不生效），实际由 `wails_tools.nsh` 从 ProjectInfo 注入——即源自 `wails.json` |
+| 安装器资源 | **不是独立版本源**：Inno 安装包的 `AppVersion` / `VersionInfoVersion` 由 `tools/Build-Installer.ps1` 以 `-DAppVersion=<版本>` 注入，取值自 Go 常量（`internal/app/version.go`）；脚本同时强制校验 Go 常量、`wails.json`、`frontend/package.json` 三处一致 |
 | 一致性 | 提交前用 [`tools/Check-BrandVersion.ps1`](../tools/Check-BrandVersion.ps1) 机械校验上述**四处**一致（门禁 `T-BRAND-03`）。脚本只读，退出码 `0`/`1`/`2`（`2` = 有源读不到，**不得视为通过**） |
 
 ### 8.2 依赖
