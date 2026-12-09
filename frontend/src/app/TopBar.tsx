@@ -131,7 +131,7 @@ export function WindowControls() {
         aria-label="关闭"
         title="关闭"
         onClick={close}
-        className="grid h-7 w-8 place-items-center rounded-[6px] text-content-3 transition-colors hover:bg-danger-soft hover:text-danger"
+        className="grid h-7 w-8 place-items-center rounded-[6px] text-content-3 transition-colors hover:bg-err/15 hover:text-err"
       >
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
           <path d="M2.8 2.8l6.4 6.4M9.2 2.8l-6.4 6.4" stroke="currentColor" strokeWidth="1.2" />

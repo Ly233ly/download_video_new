@@ -32,6 +32,14 @@ func (c *Core) startTray(ctx context.Context, icon []byte) {
 	t := &tray{core: c, icon: icon, ctx: ctx, wg: &c.wg}
 	c.tray = t
 
+	// 左键直接显示主窗口（2026-12-09 用户要求，参考 FlClash）。
+	//
+	// fyne.io/systray v1.12.2 的 Windows 实现里，左键默认和右键一样弹菜单
+	// （systray_windows.go 的 systrayLeftClick：tappedLeft 为空时 showMenu）。
+	// SetOnTapped 接管左键后不再弹菜单；右键没有接管，仍走库默认的 showMenu。
+	// 必须在 systray.Run 之前设置：写的是包级回调变量，点击回调在消息循环线程读。
+	systray.SetOnTapped(c.ShowWindow)
+
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -48,7 +56,6 @@ func (t *tray) onReady() {
 	systray.SetTitle(ProductName)
 	systray.SetTooltip(ProductName)
 
-	show := systray.AddMenuItem("显示主窗口", "显示"+ProductName+"窗口")
 	quit := systray.AddMenuItem("退出", "退出"+ProductName)
 
 	// 菜单事件循环：可取消、可等待，随 runCtx 结束（[12 §9] 的 C1）。
@@ -59,11 +66,11 @@ func (t *tray) onReady() {
 			select {
 			case <-t.ctx.Done():
 				return
-			case <-show.ClickedCh:
-				t.core.ShowWindow()
 			case <-quit.ClickedCh:
+				// 不 return：退出请求可能失败（例如运行时拒绝了 PostQuitMessage），
+				// 菜单监听退出后就再也点不动了——这正是 2026-12-09 "点退出卡住"的第二个症状。
+				// 保留循环让用户还能再点一次。
 				t.core.Quit()
-				return
 			}
 		}
 	}()

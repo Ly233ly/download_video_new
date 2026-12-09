@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -60,6 +61,15 @@ type Core struct {
 
 	uiMu  sync.RWMutex
 	uiCtx context.Context
+
+	// quitting 表示已经通过托盘"退出"请求退出。
+	//
+	// 为什么需要它：Wails v2 的 runtime.Quit 会**先**调用 OnBeforeClose，返回 true
+	// 就直接 return（见 wails v2.16.0 windows Frontend.Quit）。而我们的
+	// OnBeforeClose 为了"关闭即隐藏"总是返回 true —— 于是退出请求被自己拦下，
+	// 进程留在托盘、菜单监听也已退出，表现为"点退出后软件卡住但不退出"。
+	// 置位后由 OnBeforeClose 放行（见 app.go 的 lifecycle.beforeClose）。
+	quitting atomic.Bool
 
 	runCtx context.Context
 	cancel context.CancelFunc
@@ -294,8 +304,15 @@ func (c *Core) NotifyPlanTerminal(outputName string, succeeded bool) {
 	}
 }
 
+// Quitting 报告是否已经请求退出，供 Wails 的 OnBeforeClose 决定放行还是隐藏。
+func (c *Core) Quitting() bool { return c.quitting.Load() }
+
 // Quit 请求退出（托盘菜单或界面动作，B-812）。
+//
+// 必须先置 quitting 再调用 runtime.Quit：后者会重新进入 OnBeforeClose，
+// 只有看到这个标志才会放行，否则退出会被"关闭即隐藏"吞掉（2026-12-09 用户实测）。
 func (c *Core) Quit() {
+	c.quitting.Store(true)
 	if ctx := c.ui(); ctx != nil {
 		runtime.Quit(ctx)
 	}
