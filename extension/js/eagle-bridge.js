@@ -18,6 +18,9 @@
  */
 
 const EAGLE_BRIDGE_DEFAULT_PORT = 47652;
+// `/api/source` 在桌面端仍是 501 stub。第一次被吞掉时提示一次，避免用户以为
+// 点击上报"没反应"却查不到任何线索（日志只打一次，不随每条事件刷屏）。
+let eagleBridgeSourceUnsupportedLogged = false;
 const EAGLE_BRIDGE_STATE_KEY = "downloadTransferStation";
 const EAGLE_BRIDGE_RETRY_ALARM = "downloadTransferStationRetry";
 const EAGLE_BRIDGE_VERSION_ALARM = "eagleBridgeVersionCheck";
@@ -388,7 +391,16 @@ async function eagleBridgeFlushEvents() {
                 });
                 consumed += 1;
             } catch (error) {
-                if (/未开启自动导入/.test(String(error?.message || ""))) {
+                // 桌面端明确回 `not_implemented`（`internal/api/handlers.go` 的
+                // `handleSource` 仍是 stub）说明这个接口还没接线：重试不会变好，
+                // 只会让待发队列和桌面端日志无限增长（2026-12-09 实测：抖音页面
+                // 每分钟几十条 501）。按"已消费"处理，接口接线后自然恢复。
+                const failureCode = String(error?.code || "");
+                if (failureCode === "not_implemented" && !eagleBridgeSourceUnsupportedLogged) {
+                    eagleBridgeSourceUnsupportedLogged = true;
+                    console.info("[eagle-bridge] 桌面端 /api/source 尚未实现（501），点击类来源事件暂不上报；接口接线后自动恢复。");
+                }
+                if (/未开启自动导入/.test(String(error?.message || "")) || failureCode === "not_implemented") {
                     consumed += 1;
                     continue;
                 }
@@ -460,26 +472,11 @@ async function eagleBridgeSiteStatus(domain) {
 
 async function eagleBridgeCandidate(info) {
     if (!info?.webUrl || !String(info.webUrl).startsWith("http")) return;
-    let domain = "";
-    try {
-        domain = new URL(info.webUrl).hostname;
-    } catch (_error) {
-        return;
-    }
-    try {
-        const state = await eagleBridgeSiteStatus(domain);
-        if (!state?.enabled) return;
-        await eagleBridgeQueueSourceEvent({
-            pageUrl: info.webUrl,
-            pageTitle: info.title || "",
-            mediaUrl: info.url || "",
-            eventType: "media",
-            tabId: info.tabId,
-            capturedAt: info.getTime || Date.now()
-        });
-    } catch (_error) {
-        return;
-    }
+    // 来源事件（`POST /api/source`）在桌面端仍是 stub：`internal/api/handlers.go`
+    // 的 `handleSource` 直接回 501，事件类型的全集也还没定（`04 I4`）。
+    // 旧实现每捕获一条媒体就在这里排一条 source 事件，抖音页面实测每分钟几十条
+    // 501，日志被刷满、待发队列反复重试。接线之前这里保持只读、不发请求。
+    // 接线时：在这里按 `eventType: "media"` 上报，并把 `mediaUrl` 一并带上。
 }
 
 function eagleBridgeSafeExtension(value, fallback = "bin") {
@@ -535,6 +532,24 @@ function eagleBridgePlanHeaders(item) {
     return eagleBridgePrivateHeaders(item);
 }
 
+async function eagleBridgeSessionCookie(pageUrl) {
+    // 页面解析候选交给桌面端 yt-dlp 时，必须带上**当前浏览器**的站点 Cookie：
+    // 抖音这类站点的页面/接口请求靠 Cookie 里的会话字段放行，没有它 yt-dlp 只会
+    // 拿到 `douyin_session_expired`，而刷新页面对此无效。
+    // Cookie 只在本函数的返回值里拼一次，随后进入 `runtimeHeaders` 随请求发出，
+    // 不写 storage、不写日志（与 `eagleBridgePrivateHeaders` 的既有边界一致）。
+    try {
+        if (!globalThis.chrome?.cookies?.getAll) return "";
+        const cookies = await chrome.cookies.getAll({ url: pageUrl });
+        return (Array.isArray(cookies) ? cookies : [])
+            .filter(cookie => cookie && cookie.name && typeof cookie.value === "string")
+            .map(cookie => `${cookie.name}=${cookie.value}`)
+            .join("; ");
+    } catch (_error) {
+        return "";
+    }
+}
+
 async function eagleBridgeCreatePlan(items, options = {}) {
     if (!Array.isArray(items) || !items.length) throw new Error("请先选择要下载的媒体");
     if (items.some(item => item.drm || item.pssh || item.keySystem)) {
@@ -548,6 +563,15 @@ async function eagleBridgeCreatePlan(items, options = {}) {
     const qualityLabel = /^\d{2,5}p$/i.test(String(options.qualityLabel || ""))
         ? String(options.qualityLabel).toLowerCase()
         : "";
+    // 页面占位才需要会话 Cookie；直链候选（CDN 地址）带站点 Cookie 没有意义，
+    // 反而会把登录凭据发给第三方 CDN，因此只在页面模式下取。
+    //
+    // 判定看 `qualitySource` 而不是 `resolver`：`page_data` / `page_hook` 等声明通道
+    // 的候选 `resolver` 同样是 `"page"`，但地址是媒体本体，不能当页面去解析。
+    const pagePlaceholder = item => ["desktop_page_resolver", "structured_page_metadata"]
+        .includes(String(item?.qualitySource || "").toLowerCase());
+    const pageMode = items.every(pagePlaceholder);
+    const sessionCookie = pageMode ? await eagleBridgeSessionCookie(String(first.url || "")) : "";
     const payload = {
         pageUrl: String(first.resolver === "page" ? first.url : (first.webUrl || first.initiator || "")),
         pageTitle: String(first._title || first.title || ""),
@@ -555,6 +579,10 @@ async function eagleBridgeCreatePlan(items, options = {}) {
         outputName: String(options.outputName || first.downFileName || first.name || first.title || "media"),
         outputContainer: String(options.outputContainer || (items.length > 1 ? "mkv" : eagleBridgeSafeExtension(first.ext, "mp4"))),
         mergeMode: items.length > 1 ? "local_streamcopy" : "direct",
+        // 整组都是页面占位（地址是 `/video/<id>` 页面本身）时直接声明 `page`：
+        // 否则桌面端只能按 MIME 猜成 `direct`，先 GET 一次页面再改道，
+        // 白白多一个 400 ms 的请求（抖音实测 19:10:51→19:10:52）。
+        mediaKind: pageMode ? "page" : undefined,
         route: "desktop",
         importToEagle: options.importToEagle !== false,
         deleteAfterImport: options.deleteAfterImport === true,
@@ -569,7 +597,7 @@ async function eagleBridgeCreatePlan(items, options = {}) {
                 origin: headers.origin,
                 "user-agent": headers["user-agent"],
                 authorization: headers.authorization,
-                cookie: headers.cookie
+                cookie: (headers.cookie || sessionCookie) || undefined
             };
         })
     };

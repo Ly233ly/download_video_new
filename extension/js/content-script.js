@@ -1227,7 +1227,21 @@
         } catch (_error) {
             candidates = [];
         }
-        if (!candidates.length) return;
+        if (!candidates.length) {
+            // 诊断：hook 明确命中了声明里的 URL 却解析不出候选，说明响应结构与
+            // `itemsPath` 不匹配（或响应体被上限截断）。打到页面控制台，F12 可见，
+            // 不污染下载列表；普通未命中（例如别的接口响应）保持零输出。
+            try {
+                const hooks = adapterForCurrentPage(logic)?.pageData?.hooks || [];
+                const hit = hooks.some(hook => hook && hook.urlPattern
+                    && String(message.url || "").indexOf(String(hook.urlPattern)) >= 0);
+                if (hit && message.payload && typeof message.payload === "object") {
+                    console.warn("[liudi] page-hook 命中但解析为空", message.url,
+                        Object.keys(message.payload).slice(0, 24).join(","));
+                }
+            } catch (_error) { /* 诊断失败不影响业务 */ }
+            return;
+        }
         const pageTitle = metadataTitle() || String(document.title || "");
         for (const candidate of candidates) {
             if (!candidate || !candidate.url) continue;

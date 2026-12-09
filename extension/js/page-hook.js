@@ -16,7 +16,10 @@
     const READY_MESSAGE = "liudi-page-hook-ready";
     const MAX_PATTERNS = 16;
     const MAX_PATTERN_LENGTH = 300;
-    const MAX_RESPONSE_CHARS = 1 << 20;
+    // 1 MiB 原来会把抖音 `module/feed` 这类列表接口整段丢掉（一屏多条 aweme 的
+    // play_addr 加起来远超 1 MiB），于是声明通道永远收不到 feed 响应。放宽到 8 MiB：
+    // 仍然有上限，不会让超大响应拖垮页面，但足以覆盖信息流列表。
+    const MAX_RESPONSE_CHARS = 8 << 20;
     const MAX_URL_LENGTH = 4096;
     // 页面上下文里的私有标记：防止被注入两次时重复 hook。
     const MARK = "__liudiPageHook";

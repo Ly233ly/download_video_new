@@ -233,11 +233,16 @@ func (s *Service) validateCreatePlan(ctx context.Context, req CreatePlanRequest)
 //
 // 模式在**创建计划时**决定并写入计划记录，运行中改开关不影响已创建的计划；
 // 视频号不适用该模式（B-226），保持原类型。
+//
+// 页面解析（`page`）同样豁免：它把 URL 交给 yt-dlp 解析，而浏览器下载模式只对
+// "直接抓媒体 URL"的路径有意义。若把页面占位改写成 browser，前端会去 fetch 页面
+// HTML 再上传，引擎按媒体校验必然失败（2026-12-09 抖音页面占位补 `mediaKind=page`
+// 后暴露的互斥）。
 func (s *Service) resolveMediaKind(ctx context.Context, req CreatePlanRequest) (string, error) {
 	kind := strings.TrimSpace(req.MediaKind)
 	if kind != "" && kind != store.PlanMediaBrowser {
-		// 显式指定了非 browser 的类型：只有视频号能豁免模式改写。
-		if kind == store.PlanMediaWechat {
+		// 显式指定了非 browser 的类型：视频号与页面解析豁免模式改写。
+		if kind == store.PlanMediaWechat || kind == store.PlanMediaPage {
 			return kind, nil
 		}
 	}
@@ -245,7 +250,7 @@ func (s *Service) resolveMediaKind(ctx context.Context, req CreatePlanRequest) (
 	if err != nil {
 		return "", err
 	}
-	if mode != 0 && kind != store.PlanMediaWechat {
+	if mode != 0 && kind != store.PlanMediaWechat && kind != store.PlanMediaPage {
 		return store.PlanMediaBrowser, nil
 	}
 	return kind, nil

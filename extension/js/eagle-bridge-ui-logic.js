@@ -482,7 +482,19 @@ const MEDIA_URL_EXTENSIONS = new Set([
     }
 
     function declaredQualitySource(item) {
-        return cleanText(item?.qualitySource, 40).toLowerCase().startsWith("page_");
+        // **只有"页面声明媒体"的通道**产出的地址才是媒体本体：`page_data`（内联数据）、
+        // `page_api`（二次接口）、`page_hook`（页面钩子）都直接给出 CDN 地址。
+        //
+        // 这里改成精确通道白名单而不是 `startsWith("page_")`：现有 6 个取值
+        // （manifest_catalog / structured_page_metadata / desktop_page_resolver /
+        // page_data / page_api / page_hook）在新旧两种写法下行为完全一致——
+        // `desktop_page_resolver` 与 `structured_page_metadata` 本来就不以 `page_`
+        // 开头。所以这是一次**防御性收窄**，不是行为修复：它保证以后新增
+        // `page_*` 命名的占位通道不会再被误当媒体。2026-12-09 抖音"占位当视频"
+        // 的真因在 `partitionGroups` 的 `catalogItem !== true` 门槛与未拦截裸流，
+        // 不在这个函数。
+        const source = cleanText(item?.qualitySource, 40).toLowerCase();
+        return source === "page_data" || source === "page_api" || source === "page_hook";
     }
 
     function kindCode(item) {
@@ -983,8 +995,36 @@ const MEDIA_URL_EXTENSIONS = new Set([
             || group.items.some(item => item.catalogItem === true);
         const hasRealMedia = all.some(realMedia);
         const resolverOnly = group => group.items.length > 0
-            && group.items.every(item => item.kind === "resolver" && item.catalogItem !== true);
-        const redundantResolver = group => hasRealMedia && resolverOnly(group);
+            && group.items.every(item => item.kind === "resolver");
+        // 内容身份：页面占位候选的地址是 `/video/<id>`，真实媒体候选的 `groupKey`
+        // 通常也带同一个内容 ID（`frame-0:<id>`），两者数字 ID 有交集即同一内容。
+        // 只用 8~30 位纯数字，避免误吃 BV 号、短 slug 之类的字母 ID。
+        // 地址只取 pathname：签名 query（msToken、时间戳、签名片段）里也有 8~30 位数字，
+        // 扫整条 URL 会把它们当成内容 ID，导致独立卡片被误折。
+        const urlPathname = raw => {
+            try { return new URL(String(raw || "")).pathname; } catch { return String(raw || ""); }
+        };
+        const identityIds = group => {
+            const ids = new Set();
+            const collect = text => {
+                (String(text || "").match(/\d{8,30}/g) || []).forEach(id => ids.add(id));
+            };
+            group.items.forEach(item => {
+                collect(item?.streamId);
+                collect(item?.groupKey);
+                collect(urlPathname(item?.url));
+            });
+            return ids;
+        };
+        const realMediaIdentities = new Set();
+        all.filter(group => !resolverOnly(group))
+            .forEach(group => identityIds(group).forEach(id => realMediaIdentities.add(id)));
+        // 普通页面占位：同页已有真实媒体就折起来。信息流卡片（`catalogItem`）本身是
+        // 独立内容，只有和某条真实媒体指向同一内容（数字 ID 有交集）时才是重复占位。
+        const redundantResolver = group => resolverOnly(group) && hasRealMedia && (
+            group.items.every(item => item.catalogItem !== true)
+            || [...identityIds(group)].some(id => realMediaIdentities.has(id))
+        );
         const hidden = group => Boolean(technicalReason(group))
             || (!showSegments && redundantResolver(group));
         // `hiddenSegmentCount` 只数传输碎片（原有语义）；被收敛的页面解析

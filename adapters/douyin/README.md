@@ -72,10 +72,10 @@ hook 只在 `/video/<id>` 详情页有 detail 响应；`jingxuan?modal_id=` 推�
 | # | 问题 | 状态 |
 | --- | --- | --- |
 | 1 | 信息流滚动时地址栏频繁变化，若用户滚动与候选上报竞争，可能上报到相邻视频 | 未解决 |
-| 2 | 需要浏览器当前会话的新鲜 Cookie；过期时报 `douyin_session_expired`，需用户刷新页面 | 设计如此 |
+| 2 | 页面解析（yt-dlp）需要 `a_bogus` 签名的 detail 接口；纯 HTTP 即使带 Cookie 也 403（2026-12-09 实测 yt-dlp 2026.06.09），刷新页面**不解决** | 已知限制；直链请走 `page_hook` / `web/module/feed` 通道 |
 | 3 | `?modal_id=` 形态未在真实页面复验 | **已验证（2026-12-01）**：产品 canonicalize 为 `/video/<id>` 后 yt-dlp/浏览器链路可解析 |
 | 4 | 直播间地址会被匹配到但不可下载 | 待确认是否应直接排除（目前直播内容不产生有效候选） |
-| 5 | hook 通道只在 `/video/<id>` 详情页有 `aweme_detail` 响应；`jingxuan?modal_id=` 推荐流页不发该接口 | 已定位：推荐流页靠 webRequest 裸流通道（`allowUnboundStream` + `unboundStreamRoles`）兜底 |
+| 5 | hook 通道曾只在 `/video/<id>` 详情页有 `aweme_detail` 响应；推荐流页不发该接口 | **已补 hook（2026-12-09）**：推荐流页发 `aweme/v2/web/module/feed`，已加 `web/module/feed` hook（两种 `itemsPath`），精选页一屏可出 50+ 直链；**但直链下载仍被跨源 302 阻断**（`download_redirect_cross_origin`），见 [17 K36](../../docs/17-VERIFICATION.md) |
 | 6 | 分轨站点默认选择曾只提交单条视频轨，产物**无声但不报错** | **已修复并真机 PASS（2026-12-02，T14）**：`createDefaultSelection` 同组有音频即合并 + 编码偏好 H.264；证据见 [17 §3.7](../../docs/17-VERIFICATION.md) |
 
 ---

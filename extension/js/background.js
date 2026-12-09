@@ -867,6 +867,18 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
                 || `network:${Number.isInteger(data.tabId) ? data.tabId : 0}:${siteHostOf(webInfo?.url)}`;
         }
         info.unboundPageMedia = unboundPageMedia && !unboundDeclared;
+        // 站点声明 `capture.ignoreUnboundStream: true` 时，裸流一律不进候选（[14 §5.6]）。
+        //
+        // 2026-12-09 实测（抖音精选）：这些请求是同一媒体的**无身份分片**——一条 264 MB
+        // 的视频在 `douyinvod` 上拆成 `media-video-hvc1` 与 `media-audio-und-mp4a` 几段，
+        // 既不知道属于哪个视频，也没有合并所需的角色/组键。旧实现只把 `unboundPageMedia`
+        // 当标记带给界面，而界面层从不消费这个字段，等于声明形同虚设：采集里 14 条候选
+        // 有 10 条是这类分片或页面占位，用户点哪张都下不对。
+        if (info.unboundPageMedia && siteIgnoresUnboundStream(webInfo?.url)) {
+            // 与下方"屏蔽资源"分支一致地清掉请求级屏蔽记录，避免黑名单越积越多。
+            if (!isRegex && G.blackList.has(data.requestId)) G.blackList.delete(data.requestId);
+            return;
+        }
         await enrichManifestQualities(info);
         if ((captureGenerationByTab.get(data.tabId) || 0) !== captureGeneration) return;
         if (typeof eagleBridgeCandidate === "function") {

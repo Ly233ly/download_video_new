@@ -1,4 +1,4 @@
-# AGENTS.md — AI 助手在本项目的强制规则
+﻿# AGENTS.md — AI 助手在本项目的强制规则
 
 > 本文件是**硬性约定**，与 `CONTEXT.md`（项目现状）、`docs/12-CONVENTIONS.md`（工程约定）同级。
 > 与它们冲突时以本文件为准（因为它约束的是助手的工作方式，不是产品行为）。
@@ -84,12 +84,12 @@ gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
 & '.\tools\Check-BrandVersion.ps1'          # 期望 OK - all 4 sources report 2.0.0
 & '.\build\gen-site-adapters.ps1' -Check    # 期望 up to date with adapters/
 & '.\tools\Check-Docs.ps1'                  # 期望 RESULT: OK（文档卫生：断链/孤儿/索引/API 一致性）
-& '.\tools\Check-All.ps1'                   # 统一入口：上面全部 + markdownlint + 扩展 17 个测试
+& '.\tools\Check-All.ps1'                   # 统一入口：上面全部 + markdownlint + 扩展 28 个测试
 ```
 
 前端（在 `frontend\`）：先 `$env:CI='true'` 再 `pnpm install`（否则 `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`），然后 `pnpm test`。
 
-扩展（在仓库根）：`node tests\js\<file>.js` 逐个跑（17 个文件、CommonJS、无框架、不需装依赖）。**`pnpm test` 不包含它们**——它只跑 `frontend\` 的 vitest。改过 `extension/`、`adapters/` 或 `build\gen-site-adapters.ps1` 之后必须跑这一组。
+扩展（在仓库根）：`node tests\js\<file>.js` 逐个跑（28 个文件、CommonJS、无框架、不需装依赖）。**`pnpm test` 不包含它们**——它只跑 `frontend\` 的 vitest。改过 `extension/`、`adapters/` 或 `build\gen-site-adapters.ps1` 之后必须跑这一组。
 
 **本机注意**：没有 `pwsh` 可执行名，用 `& '.\tools\X.ps1'` 直接调；PowerShell 读文件一律加 `-Encoding UTF8`（默认 ANSI 会把中文读成乱码且行号不可信）；用 .NET API 时传**绝对路径**（`[Environment]::CurrentDirectory` 是进程启动目录，不等于 `$PWD`）。
 

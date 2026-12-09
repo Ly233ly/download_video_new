@@ -153,6 +153,7 @@ function settle() {
         assert.deepStrictEqual(logic.pageDataHookConfig(douyin), {
             patterns: [
                 "aweme/v1/web/aweme/detail",
+                "web/module/feed",
                 "aweme/v1/web/tab/feed",
                 "aweme/v1/web/aweme/post",
                 "aweme/v1/web/general/search/single"
