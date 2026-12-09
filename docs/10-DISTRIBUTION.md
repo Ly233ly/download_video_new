@@ -66,7 +66,6 @@
 | 保留 | 理由 |
 | --- | --- |
 | 用户下载的视频 | 用户资产（B-401） |
-| IDM 原文件 | 用户资产 |
 | Eagle 内容 | 第三方资产 |
 | 其他软件的代理设置 | 他人资产（B-719） |
 | **数据目录** `%LOCALAPPDATA%\LiudiDownloader\`：数据库中的历史记录与规则、缓存、设置、日志 | 默认保留。交互式卸载询问「是否同时删除下载记录与设置？」（默认**否**）；静默卸载一律保留数据目录。用户选「是」或显式传 `/REMOVEDATA`（别名 `--removedata`）时**删除整个数据目录**（数据库/缓存/日志）；Inno 卸载器位于安装目录，不受影响 |
@@ -139,16 +138,6 @@ Release 同时发布两个资产：
 
 **ISAAC-64** 依据公共领域算法说明独立实现，以公共领域测试向量验证（[15 §3.3](15-UPSTREAM.md)）。
 
-## 6. IDM 保护
-
-| 情况 | 允许的动作 |
-| --- | --- |
-| IDM 病毒检查设置为**空** | 可以配置本程序 hook |
-| IDM 已指向本程序的**旧安装位置** | 可以更新为当前路径 |
-| IDM 已指向**其他杀毒软件**或**无法确认归属**的程序 | **不得覆盖**（B-606） |
-
-**卸载时**：只有当前设置仍指向本程序，才恢复安装前的值。
-
 ## 7. 证书
 
 | 阶段 | 安装器职责 |
@@ -164,7 +153,7 @@ Release 同时发布两个资产：
 | # | 项 | 何时确认 |
 | --- | --- | --- |
 | ~~V1~~ | ~~目标安装目录的精确路径~~ **已定**：`%LOCALAPPDATA%\Programs\LiudiDownloader`。**必须与数据目录 `%LOCALAPPDATA%\LiudiDownloader\`（[01 §8](01-ARCHITECTURE.md)）分开**——否则"卸载保留数据"会误伤程序文件，数据目录里也会混入程序运行文件。全 `HKCU`、免管理员，与旧版一致（满足"下载安装就能用"）。2026-12-06 方案 B：Inno 卸载器位于安装目录 `{app}\unins000.exe`，**数据目录不再放任何可执行文件**（K31 的轻量卸载器已随 Go 安装器移除） | 已解决 |
-| ~~V2~~ | ~~注册表键与值~~ **已定**：状态 `HKCU\Software\LiudiDownloader`（`InstallDirectory`、`Version`，以及 IDM 备份值 `HadProgram` / `PreviousProgram` / `HadParameters` / `PreviousParameters` / `BackupSaved`）；卸载入口 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiudiDownloader`（`DisplayName`=`留底下载器`、`DisplayVersion`、`Publisher`、`InstallLocation`、`UninstallString`、`NoModify`=1、`NoRepair`=0）；IDM 自己的键 `HKCU\Software\DownloadManager`（`VScannerProgram` / `VScannerParameters`）**只按 §6 的归属规则改写**。旧品牌残留（键 `IDMEagleAutoImport`、目录 `IDM-Eagle自动导入助手`）**不认领也不清理**——ADR-004 不做迁移，且认领范围若含旧版路径需在 V7 的安装器 UI 里询问用户 | 已解决 |
+| ~~V2~~ | ~~注册表键与值~~ **已定**：状态 `HKCU\Software\LiudiDownloader`（`InstallDirectory`、`Version`）；卸载入口 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiudiDownloader`（`DisplayName`=`留底下载器`、`DisplayVersion`、`Publisher`、`InstallLocation`、`UninstallString`、`NoModify`=1、`NoRepair`=0）。旧品牌残留（键 `IDMEagleAutoImport`、目录 `IDM-Eagle自动导入助手`）**不认领也不清理**——ADR-004 不做迁移，且认领范围若含旧版路径需在 V7 的安装器 UI 里询问用户 | 已解决 |
 | ~~V4~~ | ~~卸载时数据库与用户目录的保留/询问策略~~ **已定案（2026-12-05 方案 A；2026-12-06 方案 B 微调）**：默认保留数据目录 `%LOCALAPPDATA%\LiudiDownloader\`（数据库历史记录、缓存、设置、日志）；交互式卸载询问「是否同时删除下载记录与设置？」（默认**否**），静默卸载一律保留。用户选「是」或传 `/REMOVEDATA`（别名 `--removedata`）时**删除整个数据目录**（不再有「保留卸载器本体」的例外——Inno 卸载器在安装目录）。程序目录（含 `media-tools/`、`licenses/`、`extension/`）随卸载整体删除，语义见 §3.2 | 已解决 |
 | V5 | 安装器是否需要代码签名以避免 SmartScreen 与杀软误报。**方案已定、结论待实测**：阶段 1 按 [13 §4](13-ROADMAP.md) 的 `V4` 实测——判据：① 未签名 `LiudiDownloader-Setup-<版本>.exe` 带 Mark-of-the-Web 运行时 SmartScreen 是否拦截；② Windows Defender / 火绒是否报毒；③ 用户选"仍要运行"后能否装完。退路：被拦则二选一——买代码签名证书，或在发行说明给出图文绕过指引并**如实告知**。**拿到实测数据前不得宣称"不会被拦"** | 阶段 1 实测 |
 | ~~V6~~ | ~~单文件载荷的嵌入与自解压实现方式~~ **已定案（2026-12-06，方案 B）**：安装包由 **Inno Setup 6** 编译（`installer/setup.iss`，载荷由 `[Files] Source: "{#StageDir}\*"` 整体打入 lzma2 压缩流），**不再是** Go 内嵌 payload 的自解压；构建入口 `tools/Build-Installer.ps1`（staging → ISCC 编译 → 校验产物），实现契约见 §9.1 | 已解决 |

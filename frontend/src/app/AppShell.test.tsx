@@ -29,7 +29,7 @@ describe('应用外壳', () => {
   it('按 [09 §2.1] 渲染五项主导航', () => {
     render(<AppShell />);
 
-    for (const label of ['下载任务', '视频号', 'IDM 导入', '设置', '导出诊断信息']) {
+    for (const label of ['下载任务', '视频号', '设置', '导出诊断信息']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
     }
   });

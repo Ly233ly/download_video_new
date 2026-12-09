@@ -55,14 +55,6 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 
 ## 4. **还没修好的（接手第一件事）**
 
-### 4.1 仍是 501 的端点
-
-`/api/source`、`/api/jobs`、`/api/preview`、`/api/plan/import`（真值以 `internal/api/routes.go` 的 `routeTable()` 为准）。
-
-- **`/api/source`**：扩展上报来源事件（`media`/`page_download_click`/`manual`/`ignore`/`site_disabled`），原用于旧版 IDM 导入归因。`handleSource` 是 501 占位，扩展上报失败后静默放弃 → 日志成批 `501`，**不影响弹窗下载**。选项：**A**（低成本）确认不用 IDM 自动归档 → 让扩展停止上报或桌面端静默接受；**B**（高成本）补事件内存表 + 去重 + `jobs`/`plan/import`/`preview`。
-- **`/api/jobs`/`/api/preview`/`/api/plan/import`**：旧 IDM/Eagle 导入链路，新主线不依赖，保持 501。
-- 已实现：`/api/upload`（PUT/POST/DELETE，P6 用）、`/api/debug/capture`、`/api/sites`、`/api/mode`。
-
 ### 4.2 弹窗皮肤剩余项
 
 单列布局（方案 B，动 `eagle-bridge-ui.js` 结构并核对 DOM ≤60）、`.bridge-info` 的 ⓘ 字体字符（[09-UI](09-UI.md) §4.7 禁止）、tooltip 缺滚动关闭、候选行缩略图单独圆角、`P-105`「12 行」在 574px 下物理不可达、次级文字对比度低于 WCAG AA。另有**改动前就存在**的越界 bug：`eagle-bridge-ui-logic.js:1066` 查询的 `.bridge-group-item` 类从未被添加 ⇒ `closest()` 恒 null，批量勾选同步是空操作。
@@ -177,9 +169,8 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 142/142
 
 1. **真机验证 P6 浏览器下载模式**（§4.4）：打开浏览器下载模式 → B 站双轨计划点下载 → 上传 → 合并，确认产物 h264+aac。
 2. ~~补验 Instagram 扩展侧~~：**已于 2026-12-05 真机通过**（首页多帖出帖子级标题、轮播「视频 1/N」全部下载可用；后端 DASH 双轨合并早前已 E2E 通过）。
-3. **收口剩余 501 端点**（§4.1）：先决定 A（停上报）/ B（补实现旧 IDM 导入链路）。
-4. **弹窗皮肤剩余项**（§4.2）。
-5. 有余力：`docs/14` 的 ZCOOL 站点声明（目前 generic 能下，未补专用声明）。
+3. **弹窗皮肤剩余项**（§4.2）。
+4. 有余力：`docs/14` 的 ZCOOL 站点声明（目前 generic 能下，未补专用声明）。
 
 **2026-11-30 ~ 12-02 已做完**（工作区未提交）：A+B 验证协议与 B 站 `mark_completed_failed` 修复（T5）、docs/17 验证协议（T1–T4）、新片场声明式页面 API（T10）、扩展 UI 16 项（T11）、抖音页面 hook 通道（T12）、采集攻克流程沉淀为项目级 skill `liudi-verification`（T13）、抖音分轨默认合并（T14，真机 PASS）。证据全部在 [17](17-VERIFICATION.md)。
 

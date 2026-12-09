@@ -228,7 +228,7 @@ assert.strictEqual(auth.apiBase("nope"), "");
         + "const EAGLE_BRIDGE_STATE_KEY = \"downloadTransferStation\";\n"
         + "const EAGLE_BRIDGE_HEALTH_TIMEOUT_MS = 50;\n"
         + "const EAGLE_BRIDGE_RETRY_ALARM = \"retry\";\n"
-        + bridgeSlice("let eagleBridgeFlushPromise", "function eagleBridgeSanitizeEvent"),
+        + bridgeSlice("let eagleBridgeStateWriter", "async function eagleBridgeEnsureDiscovery"),
         sandbox,
         { filename: "eagle-bridge.js (probe slice)" }
     );

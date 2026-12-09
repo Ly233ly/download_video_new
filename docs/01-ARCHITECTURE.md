@@ -6,13 +6,12 @@
 
 ## 1. 进程模型
 
-产品由**四个可执行文件**组成。
+产品由**三个可执行文件**组成。
 
 | 可执行文件 | 职责与组成 | 生命周期 |
 | --- | --- | --- |
-| 留底下载器.exe | UI 层（WebView2 渲染 frontend 构建产物）· 绑定层（前端 ↔ Go 方法与事件）· 本地 API（回环，供扩展）· 下载引擎（计划、下载、合并、校验）· 数据层（SQLite）· 后台循环（IDM 入库、Eagle 补导、缓存维护）· 系统托盘与生命周期 · 捕获守护（子进程管理与代理恢复） | 常驻 |
+| 留底下载器.exe | UI 层（WebView2 渲染 frontend 构建产物）· 绑定层（前端 ↔ Go 方法与事件）· 本地 API（回环，供扩展）· 下载引擎（计划、下载、合并、校验）· 数据层（SQLite）· 后台循环（Eagle 补导、缓存维护）· 系统托盘与生命周期 · 捕获守护（子进程管理与代理恢复） | 常驻 |
 | liudi-capture.exe | HTTPS 中间人代理（仅回环监听）· 证书管理 · 页面 bridge 注入 · 候选上报 | 仅捕获时存在，按需启动 |
-| IdmEagleHook.exe | 只做两件事：写一个文件到 inbox/，发一个命名事件 | IDM 调用，短命 |
 | LiudiDownloader-Setup-<版本>.exe | 安装 · 升级 · 卸载（Inno Setup 6 安装包，见 [10 §9](10-DISTRIBUTION.md)） | 独立单文件 |
 
 ### 1.1 为什么捕获代理是独立进程
@@ -24,9 +23,9 @@
 
 **关键区别**：父进程不持有"租约文件"，也不需要判定"代理是不是我写的"。父子进程关系本身就是身份——**子进程一死父进程立刻知道**。
 
-### 1.2 为什么 hook 不做成"微型下载器"
+### 1.2 不存在的组件
 
-hook 不碰数据库、不开 API、不做协议。它只：①把收到的文件路径写进 `inbox/<时间戳>-<随机>.json`；②发送命名事件 `Local\LiudiWake`；③退出。主程序监听 inbox 目录并消费——hook 的复杂度与可靠性风险由此降到最低。
+程序只做两件事：下载与 Eagle 导入。
 
 ---
 
@@ -38,7 +37,6 @@ hook 不碰数据库、不开 API、不做协议。它只：①把收到的文�
 | C2 | 扩展 ↔ Go | 回环 HTTP | **仅 Origin 白名单** | 无登录、无配对 |
 | C3 | Go ↔ 捕获子进程 | **管道 JSON-RPC** | 父子关系 | 不开端口，EOF 即感知 |
 | C4 | 网页 bridge → 捕获 | 代理拦截 `/__liudi/report` | 无 | 代理本就看得到该请求 |
-| C5 | hook → Go | inbox 文件 + 命名事件 | 本地目录 | 极简 |
 
 ### 2.1 C2：Origin 白名单
 
@@ -95,13 +93,13 @@ download_refactor/
 ├── main.go / app.go / wails.json    Wails 入口（**main.go 必须在仓库根**）、装配接线、项目配置
 ├── docs/（含 adr/）· design/        规范文档 · 界面设计稿（静态 HTML，不参与构建）
 ├── adapters/                       站点适配器（唯一事实源，见 docs/14）
-├── cmd/                            liudi-capture/ 捕获代理子进程 · liudi-hook/ IDM 接收器 · liudi-installer/ 安装器
+├── cmd/                            liudi-capture/ 捕获代理子进程 · liudi-installer/ 安装器
 ├── internal/
 │   ├── app/ 装配、生命周期、优雅关闭 · ui/ Wails 绑定层 · service/ 业务入口（Wails 与 HTTP 共用，唯一业务逻辑所在）
 │   ├── api/ 本地回环 API · store/ SQLite、查询、指纹 · media/ 下载引擎（计划、下载、合并、校验）
 │   ├── adapter/ 适配器加载与内置处理器 · capture/ 视频号捕获（含代理与 bridge）· cert/ 证书签发、安装、移除
 │   ├── proxy/ 系统代理改写与恢复 · logging/ 结构化日志（按大小轮转、敏感值兜底过滤，[12 §4]）
-│   ├── eagle/ Eagle 官方 API 客户端 · idm/ inbox 消费、入库、Eagle 导入 · cache/ 缓存统计与清理
+│   ├── eagle/ Eagle 官方 API 客户端 · cache/ 缓存统计与清理
 │   └── updater/ GitHub Release 检查与安装 · platform/ Windows 封装（路径、单实例、事件、提权）
 ├── frontend/ · extension/          Web 前端 · 浏览器扩展（复用旧项目，做适配）
 ├── media-tools/ · licenses/        FFmpeg / FFprobe / yt-dlp / Deno · 许可证文本（均复用）
@@ -143,8 +141,7 @@ download_refactor/
 1. 单实例互斥体检查：已有实例 → 发唤醒事件并退出；无实例 → 继续
 2. 【最高优先级】检查代理残留：存在恢复凭据 → 恢复系统代理后再继续（不依赖数据库、配置或 UI）
 3. 打开数据库（初始化或版本校验）→ 4. 读取配置（唯一权威源是数据库 settings 表）
-5. 启动本地 API（回环）→ 6. 消费 inbox/ 残留（上次未处理的 IDM 文件）
-7. 启动后台循环 → 8. 启动 Wails UI
+5. 启动本地 API（回环）→ 6. 启动后台循环（Eagle 补导、缓存维护）→ 7. 启动 Wails UI
 ```
 
 **第 2 步必须最先执行**：数据库损坏或版本过新都可能让后续步骤终止，那时用户会带着一个失效的系统代理断网。
@@ -252,7 +249,6 @@ download_refactor/
 ├── debug\                       开发者调试采集（JSONL，2026-10-17 增补；见 [04 §2.7](04-INTERFACES.md)）
 ├── proxy-restore.json           代理恢复凭据（存在即表示程序可能改写过代理）
 ├── certs\                       捕获根证书与私钥（权限收紧到当前用户）
-└── inbox\                       IDM hook 投递目录
 
 <系统 Downloads>\留底下载器\       见下方说明
 ├── 临时\<plan_id>\              程序临时文件（有任务归属）

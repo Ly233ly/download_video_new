@@ -18,13 +18,8 @@
  */
 
 const EAGLE_BRIDGE_DEFAULT_PORT = 47652;
-// `/api/source` 在桌面端仍是 501 stub。第一次被吞掉时提示一次，避免用户以为
-// 点击上报"没反应"却查不到任何线索（日志只打一次，不随每条事件刷屏）。
-let eagleBridgeSourceUnsupportedLogged = false;
 const EAGLE_BRIDGE_STATE_KEY = "downloadTransferStation";
-const EAGLE_BRIDGE_RETRY_ALARM = "downloadTransferStationRetry";
 const EAGLE_BRIDGE_VERSION_ALARM = "eagleBridgeVersionCheck";
-const EAGLE_BRIDGE_MAX_PENDING_EVENTS = 200;
 const EAGLE_BRIDGE_SITE_CACHE_TTL = 30 * 1000;
 const EAGLE_BRIDGE_API_TIMEOUT_MS = 8000;
 const EAGLE_BRIDGE_HEALTH_TIMEOUT_MS = 2500;
@@ -45,7 +40,6 @@ const EAGLE_BRIDGE_UPLOAD_TRACK_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 const EAGLE_BRIDGE_UPLOAD_STREAM_FALLBACK_BYTES = 64 * 1024 * 1024;
 const EAGLE_BRIDGE_UPLOAD_TRACKS = ["main", "video", "audio"];
 
-let eagleBridgeFlushPromise = null;
 let eagleBridgeStateWriter = null;
 const eagleBridgeSiteCache = new Map();
 // 内存态：`planId:track` → 媒体地址。绝不写入任何 storage 区域（B-223）。
@@ -61,7 +55,6 @@ function eagleBridgeDefaultState() {
         apiProtocol: null,
         eagleAvailable: null,
         mediaToolsReady: null,
-        pendingEvents: [],
         uploads: {},
         lastPlanId: "",
         lastPlanStatus: ""
@@ -195,7 +188,6 @@ async function eagleBridgeRefreshConnection(options = {}) {
         eagleAvailable: capabilities.eagleAvailable ?? null,
         mediaToolsReady: capabilities.mediaToolsReady ?? null
     });
-    eagleBridgeScheduleRetry();
     return {
         connection: discovery.connection,
         port: discovery.port,
@@ -285,26 +277,6 @@ function eagleBridgeGet(path, query = {}) {
     return eagleBridgeApi(suffix ? `${path}?${suffix}` : path, { method: "GET" });
 }
 
-function eagleBridgeSanitizeEvent(event) {
-    // `eventType` 必须落在 04 §2.3.2 的全集内；未知取值**不得**按默认值处理
-    // （桌面端会 400 拒绝）。这里主动收敛，避免把未知类型发出去。
-    const requestedType = String(event.eventType || "media");
-    const eventType = SOURCE_EVENT_TYPES.has(requestedType) ? requestedType : "media";
-    const clean = {
-        pageUrl: String(event.pageUrl || ""),
-        pageTitle: String(event.pageTitle || "").slice(0, 500),
-        mediaUrl: String(event.mediaUrl || ""),
-        eventType,
-        tabId: Number.isInteger(event.tabId) ? event.tabId : undefined,
-        // 毫秒（`Date.now()` 口径）——04 §2.3.2 唯一的毫秒字段。
-        capturedAt: Number(event.capturedAt || Date.now())
-    };
-    if (event.deferSiteCheck) clean.deferSiteCheck = true;
-    return clean;
-}
-
-const SOURCE_EVENT_TYPES = new Set(["media", "page_download_click", "manual", "ignore", "site_disabled"]);
-
 async function eagleBridgeCurrentTab() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.url?.startsWith("http")) throw new Error("当前页面不是普通网页");
@@ -320,110 +292,6 @@ async function eagleBridgeEnsureDiscovery(tabId) {
     return EagleBridgeCandidateLogic.ensureContentDiscovery(chrome, tab);
 }
 
-async function eagleBridgeExplicitSource(eventType) {
-    const tab = await eagleBridgeCurrentTab();
-    return eagleBridgeQueueSourceEvent({
-        pageUrl: tab.url,
-        pageTitle: tab.title || "",
-        mediaUrl: "",
-        eventType,
-        tabId: tab.id,
-        capturedAt: Date.now()
-    });
-}
-
-async function eagleBridgeSourceClick(event, senderTab) {
-    const clean = eagleBridgeSanitizeEvent({
-        ...(event || {}),
-        pageUrl: event?.pageUrl || senderTab?.url || "",
-        pageTitle: event?.pageTitle || senderTab?.title || "",
-        tabId: senderTab?.id,
-        capturedAt: event?.capturedAt || Date.now()
-    });
-    let domain = "";
-    try {
-        domain = new URL(clean.pageUrl).hostname;
-    } catch (_error) {
-        throw new Error("页面来源地址无效");
-    }
-    try {
-        const site = await eagleBridgeSiteStatus(domain);
-        if (!site?.enabled) clean.eventType = "site_disabled";
-    } catch (_error) {
-        clean.deferSiteCheck = true;
-    }
-    return eagleBridgeQueueSourceEvent(clean);
-}
-
-async function eagleBridgeQueueSourceEvent(event) {
-    const clean = eagleBridgeSanitizeEvent(event);
-    await eagleBridgeUpdateState(current => ({
-        pendingEvents: [...(Array.isArray(current.pendingEvents) ? current.pendingEvents : []), clean]
-            .slice(-EAGLE_BRIDGE_MAX_PENDING_EVENTS)
-    }));
-    eagleBridgeScheduleRetry();
-    return eagleBridgeFlushEvents();
-}
-
-async function eagleBridgeFlushEvents() {
-    if (eagleBridgeFlushPromise) return eagleBridgeFlushPromise;
-    eagleBridgeFlushPromise = (async () => {
-        let state = await eagleBridgeGetState();
-        if (state.connection !== EagleBridgeAuthLogic.CONNECTION_STATES.CONNECTED
-            && !(await eagleBridgeDesktopAvailable())) {
-            return false;
-        }
-        state = await eagleBridgeGetState();
-        const pending = Array.isArray(state.pendingEvents) ? [...state.pendingEvents] : [];
-        let consumed = 0;
-        for (const queuedEvent of pending) {
-            const event = { ...queuedEvent };
-            try {
-                if (event.deferSiteCheck) {
-                    const domain = new URL(event.pageUrl).hostname;
-                    const site = await eagleBridgeSiteStatus(domain);
-                    delete event.deferSiteCheck;
-                    if (!site?.enabled) event.eventType = "site_disabled";
-                }
-                await eagleBridgeApi("/api/source", {
-                    method: "POST",
-                    body: JSON.stringify(event)
-                });
-                consumed += 1;
-            } catch (error) {
-                // 桌面端明确回 `not_implemented`（`internal/api/handlers.go` 的
-                // `handleSource` 仍是 stub）说明这个接口还没接线：重试不会变好，
-                // 只会让待发队列和桌面端日志无限增长（2026-12-09 实测：抖音页面
-                // 每分钟几十条 501）。按"已消费"处理，接口接线后自然恢复。
-                const failureCode = String(error?.code || "");
-                if (failureCode === "not_implemented" && !eagleBridgeSourceUnsupportedLogged) {
-                    eagleBridgeSourceUnsupportedLogged = true;
-                    console.info("[eagle-bridge] 桌面端 /api/source 尚未实现（501），点击类来源事件暂不上报；接口接线后自动恢复。");
-                }
-                if (/未开启自动导入/.test(String(error?.message || "")) || failureCode === "not_implemented") {
-                    consumed += 1;
-                    continue;
-                }
-                break;
-            }
-        }
-        if (consumed) {
-            await eagleBridgeUpdateState(current => ({
-                pendingEvents: (Array.isArray(current.pendingEvents) ? current.pendingEvents : []).slice(consumed)
-            }));
-        }
-        return consumed === pending.length;
-    })().finally(() => {
-        eagleBridgeFlushPromise = null;
-    });
-    return eagleBridgeFlushPromise;
-}
-
-function eagleBridgeScheduleRetry() {
-    chrome.alarms.create(EAGLE_BRIDGE_RETRY_ALARM, { delayInMinutes: 0.5 });
-    setTimeout(() => eagleBridgeFlushEvents(), 1000);
-    setTimeout(() => eagleBridgeFlushEvents(), 5000);
-}
 
 function eagleBridgeIsNewerVersion(candidate, current) {
     const left = String(candidate || "").split(".").map(value => Number.parseInt(value, 10) || 0);
@@ -472,11 +340,6 @@ async function eagleBridgeSiteStatus(domain) {
 
 async function eagleBridgeCandidate(info) {
     if (!info?.webUrl || !String(info.webUrl).startsWith("http")) return;
-    // 来源事件（`POST /api/source`）在桌面端仍是 stub：`internal/api/handlers.go`
-    // 的 `handleSource` 直接回 501，事件类型的全集也还没定（`04 I4`）。
-    // 旧实现每捕获一条媒体就在这里排一条 source 事件，抖音页面实测每分钟几十条
-    // 501，日志被刷满、待发队列反复重试。接线之前这里保持只读、不发请求。
-    // 接线时：在这里按 `eventType: "media"` 上报，并把 `mediaUrl` 一并带上。
 }
 
 function eagleBridgeSafeExtension(value, fallback = "bin") {
@@ -820,7 +683,6 @@ async function eagleBridgeWriteMode(enabled) {
 }
 
 chrome.alarms.onAlarm.addListener(alarm => {
-    if (alarm.name === EAGLE_BRIDGE_RETRY_ALARM) eagleBridgeFlushEvents();
     if (alarm.name === EAGLE_BRIDGE_VERSION_ALARM) eagleBridgeCheckDesktopVersion();
 });
 
@@ -849,7 +711,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     apiProtocol: state.apiProtocol ?? null,
                     eagleAvailable: state.eagleAvailable,
                     mediaToolsReady: state.mediaToolsReady ?? null,
-                    pendingEvents: (state.pendingEvents || []).length,
                     lastPlanId: state.lastPlanId
                 };
             }
@@ -861,7 +722,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     // `/api/mode` 的权威在桌面端；弹窗打开时读一次即可（04 §2.5）。
                     browserDownloadMode = await eagleBridgeReadMode().catch(() => null);
                 }
-                return { ...refreshed, browserDownloadMode, pendingEvents: (state.pendingEvents || []).length };
+                return { ...refreshed, browserDownloadMode };
             }
             case "health": {
                 const state = await eagleBridgeGetState();
@@ -894,14 +755,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 return eagleBridgeCurrentTab();
             case "ensureDiscovery":
                 return eagleBridgeEnsureDiscovery(message.tabId);
-            case "sourceClick":
-                return eagleBridgeSourceClick(message.event || {}, sender.tab);
-            case "manualSource":
-                return eagleBridgeExplicitSource("manual");
-            case "ignoreNext":
-                return eagleBridgeExplicitSource("ignore");
-            case "source":
-                return eagleBridgeQueueSourceEvent(message.event || {});
             case "createPlan":
                 return eagleBridgeCreatePlan(message.items || [], message.options || {});
             case "plan":
@@ -911,10 +764,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 // **不静默截断**（04 §2.3.2）。弹窗是连续滚动列表（B-310），
                 // 这里按上限取一页并按 `items.length === limit` 判"还有更多"。
                 return eagleBridgeGet("/api/plans", { offset: 0, limit: EAGLE_BRIDGE_PLANS_LIMIT });
-            case "jobs":
-                return eagleBridgeGet("/api/jobs", { offset: 0, limit: EAGLE_BRIDGE_PLANS_LIMIT });
-            case "planPreview":
-                return eagleBridgeGet("/api/preview", { id: String(message.planId || "") });
             case "openPlanOutput":
                 return eagleBridgeApi("/api/plan/open", {
                     method: "POST",

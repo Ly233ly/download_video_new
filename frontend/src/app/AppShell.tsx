@@ -14,7 +14,6 @@ import { TopBar } from './TopBar';
  */
 const PAGE_STAGE: Record<Exclude<PageKey, 'media' | 'settings'>, string> = {
   wechat: '阶段 5',
-  idm: '阶段 4',
   diagnostics: '阶段 6',
 };
 

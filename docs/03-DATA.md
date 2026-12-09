@@ -37,9 +37,9 @@
 
 | 关系 | 含义 |
 | --- | --- |
-| `plan_id` 非空 | 该导入任务来自某个下载计划（Eagle 补导）；为空则来自 IDM hook 的独立导入 |
+| `plan_id` 非空 | 该导入任务来自某个下载计划（Eagle 补导）；为空表示没有来源计划 |
 
-**方向是刻意的**：`plans` 只管下载，**完全不知道 `jobs` 的存在**；`jobs` 单向引用 `plans`。这使删除计划、删除任务、IDM 导入与补导的逻辑都更自然。
+**方向是刻意的**：`plans` 只管下载，**完全不知道 `jobs` 的存在**；`jobs` 单向引用 `plans`。这使删除计划、删除任务与 Eagle 补导的逻辑都更自然。
 
 ### 2.1 `plans` — 下载计划
 
@@ -203,7 +203,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 
 ### 3.2 `jobs.status`（只有 6 个）
 
-`jobs` 只负责 Eagle / IDM 导入，不掺下载状态。
+`jobs` 只负责 Eagle 导入，不掺下载状态。
 
 | 值 | 含义 | 终态 |
 | --- | --- | --- |
@@ -214,7 +214,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | `failed` | 重试耗尽或不可重试 | **是** |
 | `skipped` | 有意跳过 | **是** |
 
-`skipped` 的具体原因用 `error_code` 区分：`duplicate`（内容已存在）、`non_video`（非视频）、`by_user`（用户忽略）。
+`skipped` 的具体原因用 `error_code` 区分：`duplicate`（内容已存在）、`by_user`（用户忽略）。
 
 ### 3.3 其他枚举
 
@@ -235,7 +235,7 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | 归属 | 定义处 | 说明 |
 | --- | --- | --- |
 | `plans` 下载类 | [05 §7](05-DOWNLOAD.md) | 可重试 / 不可重试两张表 |
-| `jobs` 导入类 | [08 §9](08-EAGLE-IDM.md) | Eagle 与 IDM 的错误码表 |
+| `jobs` 导入类 | [08 §9](08-EAGLE-IDM.md) | Eagle 导入的错误码表 |
 | 计划与文件类 | [05 §7.3](05-DOWNLOAD.md) | `plan_not_found`、`plan_file_missing` 等 |
 
 | 规则 | 说明 |

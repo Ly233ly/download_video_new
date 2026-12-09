@@ -33,6 +33,11 @@ type serviceAPI interface {
 	// 归属、存在性与状态判定都在 Service（Handler 只解析与转发）。
 	PlanOpen(ctx context.Context, id, target string) (string, error)
 
+	// RetryEagleImport 是 `/api/plan/import`（补导 Eagle，[04 §2.3]）：把已完成
+	// 计划重新入队并立即跑一轮。是否已完成、Eagle 是否可用、是否已导入都在
+	// Service 判定（与桌面端「导入 Eagle」按钮共用同一方法）。
+	RetryEagleImport(ctx context.Context, id string) error
+
 	// Setting 只在**装配期**用一次：读 `settings.extension_origin` 这个
 	// 开发调试覆盖值（[04 §2.2]）。请求路径上不读它——Origin 判定因此不依赖
 	// 数据库，数据库暂时不可用时也不会把已放行的调用方踢出去。
@@ -281,14 +286,22 @@ func (s *Server) handlePlanOpen(w http.ResponseWriter, r *http.Request) {
 	writeData(w, map[string]any{"opened": true, "target": opened})
 }
 
-// handleSource 是 `POST /api/source`：上报来源事件（[04 §2.3]）。
+// handlePlanImport 是 `POST /api/plan/import`：补导 Eagle（[04 §2.3]、A4）。
 //
-// **尚未接线**，理由同 `handlePlanOpen`：来源事件的类型全集是待确认项 `04 I4`，
-// `internal/service` 也还没有对应方法。事件的语义与去重规则属业务，必须落在 Service。
-//
-// 接线时的一条硬约束：`sourceUrl` 只用于来源展示与站点规则判定，**不得进日志**
-// （[04 §2.5] 的注解、B-303）。本包的日志不记请求体，天然满足这一条——
-// 接线时不要为了排错把它加进来。
-func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
-	s.writeNotImplemented(w, r)
+// 只做参数解析与转发：计划是否存在、是否已完成、Eagle 是否可用、是否已导入
+// 都由 Service 判定（G5），与桌面端「导入 Eagle」按钮走同一个 `RetryEagleImport`。
+func (s *Server) handlePlanImport(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.withPlanID(w, r)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
+	defer cancel()
+
+	if err := s.service.RetryEagleImport(ctx, id); err != nil {
+		s.writeServiceError(w, r, err)
+		return
+	}
+	writeData(w, map[string]any{"queued": true})
 }

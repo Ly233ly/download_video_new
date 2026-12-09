@@ -92,6 +92,8 @@ type stubService struct {
 	// openTarget / openErr 供 `/api/plan/open` 回放：空 target 视为 folder。
 	openTarget string
 	openErr    error
+	// importErr 供 `/api/plan/import`（补导 Eagle）回放失败路径。
+	importErr error
 
 	// 浏览器中转（P6，[04 §2.5]）的预置返回：本包只验证"请求被正确解析、
 	// 结果被正确序列化、错误被正确转发"，会话/上限/校验的规则由
@@ -230,6 +232,11 @@ func (s *stubService) PlanOpen(context.Context, string, string) (string, error) 
 		return service.OpenTargetFolder, nil
 	}
 	return s.openTarget, nil
+}
+
+// RetryEagleImport 回放 `/api/plan/import` 的预置结果（补导 Eagle）。
+func (s *stubService) RetryEagleImport(context.Context, string) error {
+	return s.importErr
 }
 
 // 浏览器中转（P6，[04 §2.5]）：三个方法只回放预置结果。

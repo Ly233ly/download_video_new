@@ -423,7 +423,7 @@ queued ──► running：phase（downloading → merging → validating）随�
 
 `invalid_url` · `blocked_local_target` · `blob_not_downloadable` · `fixed_range_fragment` · `invalid_merge_mode` · `invalid_container` · `missing_media` · `manifest_invalid` · `manifest_no_matching_stream` · `merge_failed` · `headers_too_large` · `subtitle_too_large` · `page_media_unavailable` · `invalid_setting` · `wechat_spec_invalid` · `wechat_key_invalid` · `wechat_original_unverifiable` · `output_no_streams` · `output_no_video` · `output_no_audio` · `output_duration_mismatch` · `wechat_original_resolution_mismatch` · `wechat_quality_resolution_mismatch` · `wechat_size_mismatch` · `wechat_incomplete` · `disk_full` · `download_redirect_cross_origin` · `upload_incomplete` · `upload_aborted` · `upload_abandoned` · `browser_mode_size_exceeded` · `upload_offset_mismatch` · `context_expired`
 
-> `autostart_unavailable` 是设置页「开机自启」写系统启动项失败（注册表被组策略/安全软件拦截、或读不到程序路径）。它不落 `settings` 表，失败时同一补丁里的其他键也不写（[09 §3.4](09-UI.md)）。
+> `autostart_unavailable` 是设置页「开机自启」写系统启动项失败（注册表被组策略/安全软件拦截、或读不到程序路径）。它不落 `settings` 表，失败时同一补丁里的其他键也不写（[09 §3.3](09-UI.md)）。
 >
 > `invalid_setting` 用于设置写入的输入校验（[04 §3.3.5](04-INTERFACES.md)）：补丁里有非法取值、未知键，或与库中现值合并后不成立（例如 `proxy_mode = manual` 却没有地址）时，**整批拒绝、一个键都不写**。它不属于下载过程，登记在此只是为了让"不可重试的输入类错误"只有一个清单（B-407 相关的缓存清理方式取值非法同样报它）。
 
@@ -497,7 +497,7 @@ queued ──► running：phase（downloading → merging → validating）随�
 | 归属 | `临时` 与 `预览` 由程序管理；`已完成` 不被缓存清理触碰（B-405） |
 | 同名 | 必须原子创建；不允许"先判断不存在再覆盖写"。冲突时生成唯一名，过多则报 `output_name_exhausted` |
 | 空目录 | 计划结束后清理自己创建的空目录 |
-| 原文件 | 用户与 IDM 文件**永不**移动、删除或修改（B-401） |
+| 原文件 | 用户原文件**永不**移动、删除或修改（B-401） |
 | **中转文件** | P6 的字节由扩展上传、由**程序自己**写入 `临时`，因此满足 B-404 的归属要求；用户下载目录**不受影响** |
 
 ---

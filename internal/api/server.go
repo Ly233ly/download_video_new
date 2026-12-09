@@ -20,8 +20,8 @@ import (
 
 // 编译期断言：本包依赖的 Service 方法集（接口定义与断言说明见 handlers.go）。
 //
-// 方法签名逐条来自交付说明里的清单；`PlanOpen` / `SourceReport` 尚不在清单中，
-// 因此 `handlePlanOpen` 与 `handleSource` 目前返回 501（见 handlers.go）。
+// 方法签名逐条来自交付说明里的清单；`PlanOpen` 已实现（K19），
+// `SourceReport` 已随 IDM 移除删除，不再有返回 501 的占位端点。
 //
 // Options 是本地 API 的装配参数。
 type Options struct {

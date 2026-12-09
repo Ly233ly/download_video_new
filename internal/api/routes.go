@@ -25,10 +25,7 @@ const (
 	PathPlanRetry  = "/api/plan/retry"
 	PathPlanOpen   = "/api/plan/open"
 	PathPlanImport = "/api/plan/import"
-	PathSource     = "/api/source"
-	PathJobs       = "/api/jobs"
 	PathSites      = "/api/sites"
-	PathPreview    = "/api/preview"
 	PathMode       = "/api/mode"
 	PathUpload     = "/api/upload"
 
@@ -80,20 +77,17 @@ func (s *Server) routeTable() []route {
 		{http.MethodPost, PathPlanRetry, http.HandlerFunc(s.handlePlanRetry), true},
 		{http.MethodPost, PathPlanRemove, http.HandlerFunc(s.handlePlanRemove), true},
 		{http.MethodPost, PathPlanOpen, http.HandlerFunc(s.handlePlanOpen), true},
-		{http.MethodPost, PathSource, http.HandlerFunc(s.handleSource), true},
+		// 补导 Eagle（A4）：已完成计划重新入队，与桌面端「导入 Eagle」按钮同一套 Service。
+		{http.MethodPost, PathPlanImport, http.HandlerFunc(s.handlePlanImport), true},
 
-		// —— 阶段 2 之外的端点：注册并返回 501（[04 §2.3] 的表已定义它们的用途）——
+		// —— 阶段 3 的端点（[04 §2.6]、§2.5.1）——
 		//
-		// 这些端点属阶段 2.5/3/4（[13 §5.1]、[13 §6]）。注册它们而不是留空，
-		// 是为了让扩展拿到"尚未实现"而不是"地址不对"——后者会触发
-		// 端口重发现之类的无用动作（B-214 的低频重探会被误导）。
-		{http.MethodGet, PathJobs, http.HandlerFunc(s.notImplemented), true},
+		// 站点状态是"扩展能不能上报候选"的唯一开关，模式开关是浏览器下载模式的读写
+		// 路径：两者都必须在候选链路之前可用，否则扩展会静默中断（[13 §6]）。
 		{http.MethodGet, PathSites, http.HandlerFunc(s.handleSitesGet), true},
 		{http.MethodPost, PathSites, http.HandlerFunc(s.handleSitesPost), true},
-		{http.MethodGet, PathPreview, http.HandlerFunc(s.notImplemented), true},
 		{http.MethodGet, PathMode, http.HandlerFunc(s.handleModeGet), true},
 		{http.MethodPost, PathMode, http.HandlerFunc(s.handleModePost), true},
-		{http.MethodPost, PathPlanImport, http.HandlerFunc(s.notImplemented), true},
 
 		// —— 浏览器中转（P6，[04 §2.5]、[05 §4.4]）——
 		//
@@ -275,11 +269,6 @@ func jsonStatus(next http.Handler, s *Server) http.Handler {
 	})
 }
 
-// notImplemented 把阶段 2 之外的端点统一挂成 501（见 routeTable 的说明）。
-func (s *Server) notImplemented(w http.ResponseWriter, r *http.Request) {
-	s.writeNotImplemented(w, r)
-}
-
 // writeServiceError 把 Service 的错误翻译成响应（[04 §1.2] 的 G5：只转发）。
 //
 // 码与消息都来自 Service，本包**不改写语义**；状态码由 statusForServiceCode
@@ -401,18 +390,6 @@ func decodeJSON(r *http.Request, dst any) error {
 		return &jsonDecodeError{cause: err}
 	}
 	return nil
-}
-
-// writeNotImplemented 是阶段 2 之外的端点的统一占位（[13 §5] 的交付物范围）。
-//
-// 用 501 + `not_implemented` 而不是 404：路径确实存在（[04 §2.3] 已定义），
-// 返回 404 会让扩展把"还没做"误判成"地址写错了"，从而去做端口重发现之类的
-// 无用功。未实现的端点**不接受请求体**，也就不触发任何业务路径。
-func (s *Server) writeNotImplemented(w http.ResponseWriter, r *http.Request) {
-	markCode(r, CodeNotImplemented)
-	logEvent(r.Context(), slogLevelFor(http.StatusNotImplemented), "not_implemented",
-		r.Method, s.routeOf(r), http.StatusNotImplemented, CodeNotImplemented)
-	writeError(w, http.StatusNotImplemented, CodeNotImplemented, "")
 }
 
 // listQuery 是列表端点的解析结果（[04 §2.3] 的 `{status[], offset, limit}`）。

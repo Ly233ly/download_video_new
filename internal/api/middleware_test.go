@@ -144,16 +144,12 @@ func TestOriginGate_CoversAllEndpointsExceptHealth(t *testing.T) {
 		{http.MethodPost, PathPlanRetry},
 		{http.MethodPost, PathPlanRemove},
 		{http.MethodPost, PathPlanOpen},
-		{http.MethodPost, PathSource},
-		// 阶段 2 之外、当前返回 501 的端点同样要有闸门：
-		// "尚未实现"不等于"可以匿名访问"。
-		{http.MethodGet, PathJobs},
+		{http.MethodPost, PathPlanImport},
+		// 阶段 3 端点与浏览器中转同样要有闸门：只放行白名单 Origin。
 		{http.MethodGet, PathSites},
 		{http.MethodPost, PathSites},
-		{http.MethodGet, PathPreview},
 		{http.MethodGet, PathMode},
 		{http.MethodPost, PathMode},
-		{http.MethodPost, PathPlanImport},
 		{http.MethodPut, PathUpload},
 		{http.MethodPost, PathUpload},
 		{http.MethodDelete, PathUpload},

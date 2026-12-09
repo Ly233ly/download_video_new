@@ -68,8 +68,10 @@ func TestLoad_RealAdapters(t *testing.T) {
 	// 2026-12-01：抖音视频页的直链只出现在页面自己的 `aweme/v1/web/aweme/detail`
 	// 响应里（带 a_bogus 签名，纯 HTTP 复现 403），因此新增「页面 hook 通道」声明
 	// （[14 §5.5] 的扩展；A-119：写了就起作用）。
-	if douyin.PageData == nil || len(douyin.PageData.Hooks) != 4 {
-		t.Fatalf("douyin.pageData.hooks 期望 4 条（详情 + 信息流/主页/搜索三个容器）：%+v", douyin.PageData)
+	// 2026-12-09（K36）：新增两条 `module/feed` hook（v1/v2 两种容器形态），
+	// 与详情 + tab/feed + 主页 + 搜索合计 6 条。
+	if douyin.PageData == nil || len(douyin.PageData.Hooks) != 6 {
+		t.Fatalf("douyin.pageData.hooks 期望 6 条（详情 + module/feed ×2 + 信息流/主页/搜索）：%+v", douyin.PageData)
 	}
 	hook := douyin.PageData.Hooks[0]
 	if !strings.Contains(hook.URLPattern, "aweme/v1/web/aweme/detail") {
@@ -78,15 +80,23 @@ func TestLoad_RealAdapters(t *testing.T) {
 	// 2026-12-05：信息流（推荐/关注/主页/搜索）用的是分页 JSON，条目在 `aweme_list[]`
 	// （搜索在 `data[].aweme_info`）里；只声明详情接口时，用户往下滑一次都不会有新候选
 	// （[14 §5.5] 的 `itemsPath` 容器语义）。
-	feedHook := douyin.PageData.Hooks[1]
-	if !strings.Contains(feedHook.URLPattern, "aweme/v1/web/tab/feed") {
-		t.Errorf("douyin.pageData.hooks[1].urlPattern = %q，期望匹配推荐/关注信息流接口", feedHook.URLPattern)
+	// tab/feed 不再固定在下标 1（module/feed 的两条声明排在它前面）；按
+	// URLPattern 查找，未来再插一条 hook 也不会让契约测试假失败。
+	var feedHook *PageDataHook
+	for i := range douyin.PageData.Hooks {
+		if strings.Contains(douyin.PageData.Hooks[i].URLPattern, "aweme/v1/web/tab/feed") {
+			feedHook = &douyin.PageData.Hooks[i]
+			break
+		}
+	}
+	if feedHook == nil {
+		t.Fatal("douyin.pageData.hooks 里找不到 tab/feed 信息流接口")
 	}
 	if feedHook.ItemsPath != "aweme_list[]" {
-		t.Errorf("douyin.pageData.hooks[1].itemsPath = %q，期望 aweme_list[]（响应是条目容器）", feedHook.ItemsPath)
+		t.Errorf("tab/feed hook.itemsPath = %q，期望 aweme_list[]（响应是条目容器）", feedHook.ItemsPath)
 	}
-	if feedHook.GroupKeyPaths[0] != "aweme_id" {
-		t.Errorf("douyin.pageData.hooks[1].groupKeyPaths[0] = %q，期望 aweme_id（每条独立成组）", feedHook.GroupKeyPaths[0])
+	if len(feedHook.GroupKeyPaths) == 0 || feedHook.GroupKeyPaths[0] != "aweme_id" {
+		t.Errorf("tab/feed hook.groupKeyPaths = %v，期望首项 aweme_id（每条独立成组）", feedHook.GroupKeyPaths)
 	}
 	if hook.DurationDivisor != 1000 {
 		t.Errorf("douyin.pageData.hooks[0].durationDivisor = %v，期望 1000（响应里的时长是毫秒）", hook.DurationDivisor)

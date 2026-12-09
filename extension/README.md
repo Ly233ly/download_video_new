@@ -25,7 +25,6 @@ chrome://extensions → 打开「开发者模式」→「加载已解压的扩�
 | --- | --- |
 | `manifest.json` | 清单（第一版唯一的清单） |
 | `popup.html` | 入口只含空壳 `#eagleBridgeRoot`；界面全部由 `js/eagle-bridge-ui.js` 用 DOM API 构建 |
-| `content.js` | 页面内下载动作的点击来源记录 |
 | `js/background.js` | Service Worker：导航边界、代次、发现、保活 |
 | `js/content-script.js` | 页面内发现与上报（站点无关：只按下发到的声明数据决定行为） |
 | `js/page-hook.js` | **页面 hook 通道**（MAIN world、`document_start`）：按声明 `pageData.hooks[].urlPattern` 只读拦截页面自身 XHR/fetch 响应，postMessage 交给 content-script |

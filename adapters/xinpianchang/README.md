@@ -21,7 +21,7 @@
 
 ## 2. 抓取方法
 
-**关键实测（2026-10-17）**：新片场视频页 `https://www.xinpianchang.com/a13825133` 的 `<video src>` 是**真实 MP4 直链**（`us-xpc5-l2.xpccdn.com/.../*.mp4?e=…&j=…`，响应头 `application/octet-stream`、ISO MP4、19,542,706 字节、时长 94.64 秒、`readyState=4`）。**请求必须带 `Range` 头**（如 `Range: bytes=0-`）才返回 206 分段；不带 Range 的裸请求会被 CDN 当成非播放器/非媒体请求回 **403**（浏览器 `<video>` 发媒体请求时总带 Range，所以浏览器能播、旧版 IDM 能下；桌面端已由通用 `internal/media/downloader.go` 的 `openMedia` 补 Range 重试覆盖，见 [05 §4.1](../../docs/05-DOWNLOAD.md)）。因此媒体直链本身不需要 Referer/Origin/Cookie。
+**关键实测（2026-10-17）**：新片场视频页 `https://www.xinpianchang.com/a13825133` 的 `<video src>` 是**真实 MP4 直链**（`us-xpc5-l2.xpccdn.com/.../*.mp4?e=…&j=…`，响应头 `application/octet-stream`、ISO MP4、19,542,706 字节、时长 94.64 秒、`readyState=4`）。**请求必须带 `Range` 头**（如 `Range: bytes=0-`）才返回 206 分段；不带 Range 的裸请求会被 CDN 当成非播放器/非媒体请求回 **403**（浏览器 `<video>` 发媒体请求时总带 Range，所以浏览器能播、旧版客户端能下；桌面端已由通用 `internal/media/downloader.go` 的 `openMedia` 补 Range 重试覆盖，见 [05 §4.1](../../docs/05-DOWNLOAD.md)）。因此媒体直链本身不需要 Referer/Origin/Cookie。
 
 这与旧结论并不矛盾：**页面地址**（`https://www.xinpianchang.com/a<id>`）对非浏览器请求回 403（⻅ [handover §3.3](../../docs/handover.md)），但**媒体直链**可以直接下载。因此：
 
