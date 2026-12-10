@@ -57,7 +57,7 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 
 ### 4.2 弹窗皮肤剩余项
 
-单列布局（方案 B，动 `eagle-bridge-ui.js` 结构并核对 DOM ≤60）、`.bridge-info` 的 ⓘ 字体字符（[09-UI](09-UI.md) §4.7 禁止）、tooltip 缺滚动关闭、候选行缩略图单独圆角、`P-105`「12 行」在 574px 下物理不可达、次级文字对比度低于 WCAG AA。另有**改动前就存在**的越界 bug：`eagle-bridge-ui-logic.js:1066` 查询的 `.bridge-group-item` 类从未被添加 ⇒ `closest()` 恒 null，批量勾选同步是空操作。
+单列布局（方案 B，动 `eagle-bridge-ui.js` 结构并核对 DOM ≤60）、`.bridge-info` 的 ⓘ 字体字符（[09-UI](09-UI.md) §4.7 禁止）、tooltip 缺滚动关闭、候选行缩略图单独圆角、`P-105`「12 行」在 574px 下物理不可达、次级文字对比度低于 WCAG AA。
 
 ### 4.3 测试残留
 

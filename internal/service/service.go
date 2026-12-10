@@ -55,6 +55,9 @@ type Deps struct {
 	// Autostart 管理「登录后自启」（[09 §3.5]）。为 nil 时用 platform 的实现
 	// （非 Windows 上该实现明确返回"不支持"，界面据此禁用开关，不静默成功）。
 	Autostart platform.Autostart
+	// Notifier 弹一条系统通知（标题 / 正文 / 点击后打开的文件夹）。为 nil 时完成通知整套关闭：
+	// 计划照常完成，只是不弹通知。
+	Notifier func(title, message, folder string) error
 	// Now 注入时钟，供测试固定时间（[12 §5.2] 的 T4）。为 nil 时用 time.Now。
 	Now func() time.Time
 	// Version 是产品版本，供健康接口展示。由装配层注入——版本常量的权威位置在 app 包，
@@ -71,6 +74,9 @@ type Service struct {
 	proxyURL string
 	// openTarget 打开产物或所在文件夹（B-309），见 [Deps.OpenTarget]。
 	openTarget func(path string, openFile bool) error
+	// notifier 是计划终态的系统通知聚合器（[02 B-810]），见 [Deps.Notifier]。
+	// 为 nil 表示整套通知关闭：计划照常完成，只是不弹通知。
+	notifier *planNotifier
 	// plan 是计划业务与调度的运行时状态（[05]）。集中成一个结构，
 	// 让本骨架在后续阶段加入能力时不必反复改动字段。
 	plan *planRuntime
@@ -125,6 +131,7 @@ func New(deps Deps) (*Service, error) {
 		tools:       deps.Tools,
 		proxyURL:    strings.TrimSpace(deps.ProxyURL),
 		openTarget:  openTarget,
+		notifier:    newPlanNotifier(deps.Notifier),
 		plan:        newPlanRuntime(deps),
 		uploads:     newUploadRegistry(),
 		eagleImport: newEagleImportRuntime(deps.EagleImport),

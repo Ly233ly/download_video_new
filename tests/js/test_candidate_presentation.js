@@ -468,47 +468,6 @@ if (crossCdn[0].videos.length !== 1 || crossCdn[0].audios.length !== 1) {
     throw new Error(`Cross-CDN duplicates must collapse: videos=${crossCdn[0].videos.length}, audios=${crossCdn[0].audios.length}`);
 }
 
-if (typeof ui.patchSidebarSelection !== "function") {
-    throw new Error("Selecting a sidebar item must patch selection in place instead of rebuilding the scroll container");
-}
-const sidebarRows = ["first", "middle", "last"].map(id => ({
-    dataset: { groupId: id },
-    attributes: {},
-    checkbox: { checked: false },
-    setAttribute(name, value) { this.attributes[name] = String(value); }
-}));
-for (const row of sidebarRows) {
-    row.closest = selector => selector === ".bridge-group-item"
-        ? { querySelector: query => query === "[data-batch-group]" ? row.checkbox : null }
-        : null;
-}
-const sidebarList = {
-    scrollTop: 4820,
-    querySelectorAll(selector) {
-        if (selector !== "[data-group-id]") throw new Error(`Unexpected selector: ${selector}`);
-        return sidebarRows;
-    }
-};
-ui.patchSidebarSelection(sidebarList, "last");
-if (sidebarList.scrollTop !== 4820) {
-    throw new Error("Selecting the last sidebar item must not move the current scroll position");
-}
-if (sidebarRows[2].attributes["aria-current"] !== "true"
-    || sidebarRows[2].attributes["aria-selected"] !== "true"
-    || sidebarRows[0].attributes["aria-current"] !== "false") {
-    throw new Error("In-place sidebar selection must update only the row accessibility state");
-}
-ui.patchSidebarSelection(sidebarList, "middle", {
-    batchMode: true,
-    selectedGroupIds: new Set(["first", "last"])
-});
-if (sidebarList.scrollTop !== 4820
-    || sidebarRows[0].attributes["aria-selected"] !== "true"
-    || sidebarRows[1].attributes["aria-selected"] !== "false"
-    || !sidebarRows[2].checkbox.checked) {
-    throw new Error("Batch selection must also update in place without rebuilding or scrolling the list");
-}
-
 (async () => {
     await Promise.all([recoveredDiscoveryPromise, alreadyReadyDiscoveryPromise, restrictedDiscoveryPromise]);
     let ready = false;

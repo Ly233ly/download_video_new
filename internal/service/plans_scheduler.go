@@ -459,6 +459,15 @@ func (s *Service) StartPlans(ctx context.Context) error {
 		s.runScheduleLoop(loopCtx)
 	}()
 
+	// 退出保护（[02 B-810]）：调度循环的 ctx 一结束（用户退出程序），
+	// 通知聚合器立即关闭——在飞的计划随后可能以"失败"收尾，
+	// 但退出过程不该再弹系统通知。
+	// 这个 goroutine 与调度循环同生共死（ctx 结束即退出），不泄漏。
+	go func() {
+		<-loopCtx.Done()
+		s.notifier.close()
+	}()
+
 	// 缓存自动清理跟着调度循环一起起停：它读的是保留期设置，
 	// 与下载用的都是同一份 runtime context，退出时由 StopPlans 的 wg.Wait 收尾。
 	s.startCacheAutoClean(loopCtx)
@@ -646,6 +655,9 @@ func (s *Service) runPlan(ctx context.Context, plan store.Plan) {
 			"plan_id", plan.ID, "err", err)
 		return
 	}
+	// 系统通知（[02 B-810]）：写库成功 = 这条计划**刚刚第一次**进入终态，
+	// 所以这里正是"每个计划只通知一次"的唯一入口。
+	s.notifyPlanCompleted(plan, result.FinalPath)
 	// 终态**立即**推送，不受 200 ms 节流限制（[04 §4.2]）。
 	// 完成后不再需要地址与会话凭据：文件已经交付，秘密没有继续驻留内存的理由（[03 §6]）。
 	s.plan.forgetSource(plan.ID)
@@ -815,6 +827,8 @@ func (s *Service) failPlan(ctx context.Context, plan store.Plan, code, message s
 			"plan_id", plan.ID, "code", code, "err", err)
 		return
 	}
+	// 系统通知（[02 B-810]）：同上，写库成功 = 刚刚第一次进入失败终态。
+	s.notifyPlanFailed(plan)
 	s.publishPlanByID(ctx, plan.ID)
 }
 

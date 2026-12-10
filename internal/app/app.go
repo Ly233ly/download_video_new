@@ -196,6 +196,9 @@ func Bootstrap(opts Options) (*Core, error) {
 		// 版本必须注入：`/health` 的 `version` 与前端显示都取自这里，
 		// 而 [12 §8.1] 规定产品版本只有一个来源（本包的 Version 常量）。
 		Version: Version,
+		// 完成通知（B-810~B-812）：Windows 原生 toast，点击打开产物所在文件夹。
+		// 签名与 service.Deps.Notifier 一致；平台层自己保证不抢焦点、不阻塞。
+		Notifier: platform.Notify,
 	})
 	if err != nil {
 		core.closeResources()
@@ -284,23 +287,6 @@ func (c *Core) ShowWindow() {
 func (c *Core) HideWindow() {
 	if ctx := c.ui(); ctx != nil {
 		runtime.WindowHide(ctx)
-	}
-}
-
-// NotifyPlanTerminal 在计划到达终态时弹一次托盘气泡（B-810、B-811）。
-//
-// **"每个计划只通知一次终态"由调用方（Service）保证**——它才是知道状态转换
-// 次数的地方；这里只负责送达。通知走托盘而不是 in-app 提示，因为下载完成时
-// 窗口多半是隐藏的（B-813：关闭窗口即隐藏，进程留在托盘）。
-//
-// 通知失败不报错、不阻塞：用户可能关闭了系统通知（B-812）。
-func (c *Core) NotifyPlanTerminal(outputName string, succeeded bool) {
-	message := "已完成：" + outputName
-	if !succeeded {
-		message = "下载失败：" + outputName
-	}
-	if c.tray != nil {
-		c.tray.notify(ProductName, message)
 	}
 }
 

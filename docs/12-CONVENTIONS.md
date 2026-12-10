@@ -216,6 +216,7 @@
 | 工具链 | Go 版本在 `go.mod` 的 `toolchain` 指令中声明 |
 | 审查 | 新增依赖必须在提交信息中说明理由 |
 | 禁止 | 引入与既有能力重复的大型框架 |
+| 已登记的直接依赖 | `git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3`——**用途**：Windows 原生 toast 系统通知（B-810 ~ B-812，实现见 [09 §3.6](09-UI.md)）；**许可证**：**Unlicense OR MIT** 双许可（Copyright (c) 2023 Jack Mordaunt）；2026-12-10 由 indirect（Wails 带入）**提为直接依赖**，本轮**未新增任何其它第三方库**（登记见 [15 §4.3](15-UPSTREAM.md)） |
 
 > `go.sum` 只记录校验和，**不是**依赖选择清单；依赖版本与工具链版本以 `go.mod` 为准。
 >

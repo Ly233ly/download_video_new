@@ -1688,23 +1688,6 @@ const MEDIA_URL_EXTENSIONS = new Set([
         return remaining <= Math.max(0, number(threshold));
     }
 
-    function patchSidebarSelection(element, activeGroupId, options = {}) {
-        if (!element) return;
-        const batchMode = Boolean(options.batchMode);
-        const selectedGroupIds = options.selectedGroupIds instanceof Set
-            ? options.selectedGroupIds
-            : new Set(options.selectedGroupIds || []);
-        for (const row of element.querySelectorAll("[data-group-id]")) {
-            const groupId = String(row.dataset?.groupId || "");
-            const active = groupId === String(activeGroupId || "");
-            const selected = batchMode ? selectedGroupIds.has(groupId) : active;
-            row.setAttribute("aria-current", String(active));
-            row.setAttribute("aria-selected", String(selected));
-            const checkbox = row.closest?.(".bridge-group-item")?.querySelector?.("[data-batch-group]");
-            if (checkbox) checkbox.checked = selected;
-        }
-    }
-
     return {
         MANIFEST_EXTENSIONS,
         ACTIVE_TASK_STATUSES,
@@ -1766,7 +1749,6 @@ const MEDIA_URL_EXTENSIONS = new Set([
         createLatestRequestGate,
         startValidatedTask,
         restoreScrollPosition,
-        isNearScrollEnd,
-        patchSidebarSelection
+        isNearScrollEnd
     };
 });
