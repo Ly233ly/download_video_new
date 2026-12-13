@@ -116,6 +116,9 @@ func buildEngineRequest(req DownloadRequest, tempDir string) media.Request {
 		Subtitles: req.MergeMode == store.PlanMergeSubtitles,
 		// P6（[05 §4.4]）：引擎不取字节，只合并/校验/交付盘上的轨道。
 		BrowserMode: req.BrowserMode,
+		// 视频号（[06 §8]）：解密键、档位声明与其他签名地址**只在内存**，
+		// 映射见 [toEngineWechat]。
+		Wechat: toEngineWechat(req.Wechat),
 	}
 	engineReq.Tracks = toEngineTracks(req, tempDir)
 	return engineReq
@@ -189,6 +192,28 @@ func toEngineTracks(req DownloadRequest, tempDir string) []media.Track {
 		return nil
 	}
 	return tracks
+}
+
+// toEngineWechat 把视频号上下文映射成引擎的形状（[06 §8]、[04 §1.2] 的 G5）。
+//
+// 两侧类型各定义一份：service 侧还带 SessionID 这类计划域字段（捕获会话归属），
+// 引擎只认识“解密键 + 档位声明 + 声明大小 + 其他签名地址”，多给它一个 SessionID
+// 只会让媒体层开始关心它不该知道的计划语义。这里只搬引擎确实要用的字段，
+// 且**不做任何转换**——任何“顺手修正”都会变成解密失败或验真误判。
+//
+// 切片必须复制：引擎在本次执行里持有它，而调用方之后可能复用同一个捕获快照。
+func toEngineWechat(ctx *WechatContext) *media.WechatContext {
+	if ctx == nil {
+		return nil
+	}
+	return &media.WechatContext{
+		DecodeKey:       ctx.DecodeKey,
+		Spec:            ctx.Spec,
+		DeclaredSize:    ctx.DeclaredSize,
+		DeclaredWidth:   ctx.DeclaredWidth,
+		DeclaredHeight:  ctx.DeclaredHeight,
+		AlternativeURLs: append([]string(nil), ctx.AlternativeURLs...),
+	}
 }
 
 // toHTTPHeader 把会话上下文交给引擎。它只在本次请求内使用，

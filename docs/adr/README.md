@@ -8,6 +8,8 @@
 | [ADR-002](ADR-002-go-wails.md) | 桌面端采用 Go + Wails + WebView2 | 已接受 |
 | [ADR-003](ADR-003-simplified-security.md) | 安全模型简化为「防自己出错」 | 已接受 |
 | [ADR-004](ADR-004-no-migration.md) | 数据不迁移，新库从 v1 开始 | 已接受 |
+| [ADR-005](ADR-005-wechat-capture.md) | 视频号捕获：独立子进程、复用 bridge 与反向 ISAAC64 | 已接受 |
+| [ADR-006](ADR-006-diagnostics-export.md) | 诊断导出：单文件 JSON、绑定 only、默认含脱敏日志尾部 | 已接受 |
 
 ## 何时需要新增 ADR
 

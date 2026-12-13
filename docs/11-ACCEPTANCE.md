@@ -1,6 +1,6 @@
 # 11 · 验收规格
 
-本文定义验证层次、回归矩阵、性能与稳定性验收，以及人工复验边界。**契约来源**：[02 · 行为契约](02-BEHAVIOR.md) 的 `B-101 ~ B-1007`、[07 · 扩展](07-EXTENSION.md) 的 `P-101 ~ P-110`、[14 · 站点适配器](14-SITE-ADAPTERS.md) 的 `A-101 ~ A-122`。
+本文定义验证层次、回归矩阵、性能与稳定性验收，以及人工复验边界。**契约来源**：[02 · 行为契约](02-BEHAVIOR.md) 的 `B-101 ~ B-1007`、[07 · 扩展](07-EXTENSION.md) 的 `P-101 ~ P-110`、[14 · 站点适配器](14-SITE-ADAPTERS.md) 的 `A-101 ~ A-123`。
 
 ## 1. 验证层次
 
@@ -93,7 +93,12 @@
 | T-WX-11 / T-WX-12 | B-715、B-716/717 | A | 原画凭据同响应配对；不读 CDN 请求头；不合成地址；回退严格验真；明确档 FFprobe 校验 |
 | T-WX-13 / T-WX-14 | B-718/719、B-720 | A | 停止恢复快照；不覆盖他人设置；Eagle 不可用时页内下载降级为本机保留 |
 | T-WX-15 / T-WX-16 | B-721/722、B-723 | A | 停止清空上下文；秘密不落盘；无原画时如实交付最高明确转码 |
-| T-WX-17 / T-WX-18 | 解密向量、回归集 | A | ISAAC64 前 131072 字节解密结果与公共领域测试向量一致；回归集：相同路径不同 `encfilekey`、token 轮换、缺 `encfilekey` 拒绝、`blob:` 生命周期、A→B 切换失效、地址栏与卡片冲突、卡片含 A/B 时拒绝、推荐列表不抢占 |
+| T-WX-17 / T-WX-18 | 解密向量、回归集 | A | **解密密钥流与本项目登记的字节级测试向量一致**：`Isaac64(1)` 前三个 u64 = `0xE19ED5D2CA98AF2D` / `0xA7A18D07CAB39B52` / `0xA0AB0232D180AF14`（来源为 1.6.3 参考实现的向量及其真机下载佐证）；并断言**分块无关性**（同一密文按 1 KB / 64 KB / 131072 B 三种分块解密，结果逐字节相同）、**尾部保明文**（超过 131072 B 的部分原样保留）、**错误密钥不复原**（首 131072 B 与正确明文不同）。**诚实性要求**：该变体的读出顺序是 `rsl[255]→rsl[0]`，与 Bob Jenkins 公布的 ISAAC64 标准测试向量**不同**——不得声称与公共领域标准测试向量一致。回归集：相同路径不同 `encfilekey`、token 轮换、缺 `encfilekey` 拒绝、`blob:` 生命周期、A→B 切换失效、地址栏与卡片冲突、卡片含 A/B 时拒绝、推荐列表不抢占 |
+| T-WX-19 | B-705、B-723、[06 §4.1](06-WECHAT.md) | A | bridge 应答契约与字段：四种 `action` 各返回规定应答体（非 2xx 视为失败）；候选视图含 `variants[].id` / `quality` / `isOriginal` / `deliverySpec` / `width` / `height` / `fileSize`，断言 `quality` 缺失时菜单文案降级为「自动质量」；`variants` 按 §6.2 偏好降序；应答里的 `variants[].id` 与 `candidate` 事件逐字一致；`sourceUpgradeRequired` 成立时页内默认点击被拒、显式选档与桌面候选页不受影响（自动：离线夹具 + bridge 测试；**真机观察归 M4**） |
+| T-WX-20 | B-705、B-721/722、[04 §5.7](04-INTERFACES.md) | A | `download` 往返：`downloadRequest` 参数只有 `objectId` 与 `variantId`（断言整条消息不含 `http`、`decode_key`、`token`、`encfilekey`、签名参数与绝对路径）；父进程回执 `delivery` 按实际结果给（Eagle 不可用即 `local`）；同一 `objectId` 并发只建一个计划；回执超时（> 10 s）或捕获停止时给 bridge 失败应答且不悬挂；页内与桌面走同一创建逻辑（自动：管道级用例 + 绑定层用例） |
+| T-WX-21 | B-718/719、B-724 | A+M | **捕获期间被抢占**：捕获运行中由外部把系统代理改成另一组值（夹具：`ProxyEnable=1` + 另一个端点 + 不含绕过条目的 `ProxyOverride`）→ 下一次状态视图与推送内 `proxyLost=true`、`proxyNotice` 非空且与 [06 §7.6](06-WECHAT.md) 的文案**逐字一致**，`proxyApplied` 仍为 `true`（凭据未变）。同轮断言「只告知不自动抢」：检测到被改写后的一个轮询周期内注册表逐字段不变。调用 `CaptureReacquire()` 后 `proxyLost=false`、`ProxyEnable=1` 且 `ProxyServer` 等于本次会话写入的端点；随后 `CaptureStop()`，系统代理等于**抢占者的值**（重新接管把 `original` 记成了抢占者的值），恢复文件被删除。真机项（M）：在装有 VPN/代理类软件的机器上复现一次，确认界面从「已应用」翻成「已被其他软件改写」 |
+| T-WX-22 | B-724 | A | `set_upstream` 形状校验与热替换：合法 `{"upstream":"http://127.0.0.1:8080"}` → `ok:true`、`result` 为 `{}`；空串 → 直连且 `ok:true`；非法形状（非 `http:` 协议、缺端口或端口 0、缺 `upstream` 键、`params` 非对象）→ `ok:false` 且 `error.code = capture_upstream_unresolvable`，同时**系统代理注册表逐字段未变**、凭据文件未新建也未改写。热替换生效：替换后**新建**的连接走上游（本地假上游收到新连接的请求），替换前已建立的连接不被强制断开。子进程未运行时调用返回 `capture_bad_request` |
+| T-WX-23 | B-722、B-724 | A | `proxyStats` 只含计数：十键齐全（`connectionsHandled` / `activeConnections` / `peakConnections` / `rejectedConnections` / `tlsIntercepted` / `tlsFailed` / `bridgeServed` / `htmlInjected` / `scriptsInstrumented` / `upstreamFailures`，缺一即失败）且全为整数；序列化后的 `CaptureState` 与 `state.result` 对 `://`、`ProxyServer` 的地址字面量、用户目录片段与盘符型绝对路径**零命中**；未运行时十项全 **0**。刷新规则：以可注入时钟断言轮询周期为 **2 秒**；`state` 调用超时为 **1 秒**——假子进程延迟 1.2 秒回应时本轮被跳过、上一轮计数保留、`phase` 不变、不产生 `fatal`、不触发崩溃恢复 |
 
 ### 2.8 界面（B-8xx）
 
@@ -106,12 +111,17 @@
 | T-UI-06 | B-808 | A | 大量任务下不线性恶化，按下列机械判据（规模固定为 **1000** 条，与 PF-A2 同口径）：① 单条状态更新的 DOM 变更节点数 ≤ **20**；② 单次更新的 DOM 变更总数（500 ms 窗口累计）≤ **25** 个节点；③ **1000 条**与 **100 条**的 p95 单次更新耗时之比 ≤ **2.0**；④ 列表容器 DOM 节点总数 ≤ **60**。①②④为布尔断言，③为同一运行内两规模实测之比；四项全部通过才算通过，并保留两规模的 p50/p95 数值 |
 | T-UI-07 / T-UI-08 | B-809、B-220 | A | 顶部状态正确说明 Eagle 可用性；桌面端设置页**不存在**浏览器下载模式开关，扩展弹窗的「设置」标签页是它唯一的存在位置（对照 T-EXT-20） |
 | T-UI-09 / T-UI-10 | B-810/811、B-812/813 | A+M | 完成时弹出系统通知（Windows 原生 toast），点击可打开所在文件夹；每个计划只通知一次终态，重试不刷屏；通知不抢焦点；关闭主窗口后程序仍在托盘，退出只由托盘菜单或界面动作触发。**自动部分已覆盖**（`internal/service` 11 个用例 + `internal/platform` 真机门控用例 `TestNotifyE2E`）；**人工部分（目视确认 toast 可见性与点击打开文件夹）待用户复核** |
+| T-UI-11 | B-701/702 | A | 视频号页渲染四态：`phase=stopped` 时主按钮文案为「开始捕获」且候选区**不渲染任何候选行**（只渲染空状态说明）；`starting` / `waiting_wechat` / `capturing` 时主按钮为「停止捕获」；`stopping` 时主按钮 disabled 且文案含「正在停止」；`certInstalled=false` 时证书区存在「安装证书」按钮且正文含「Windows 会弹出证书确认框，需你亲自确认」（自动：四组 `CaptureState` fixture + `CertStatus` fixture 渲染断言，文案逐字比对） |
+| T-UI-12 | B-714/722/723 | A | 候选行字段与禁止项：3 档位候选 fixture 渲染后，页面出现标题、作者、`mm:ss` 时长、每档的 `qualityLabel`、`width`×`height`、`fileSize`、`format` 与 `encrypted` 徽标；`isOriginal=false` 的档位**不出现**「原画」字样；页面 DOM 文本零命中 `http://`、`https://`、`decode_key`、`encfilekey`、`sign=`；候选区**无** `<img>` 节点（自动：元素与文本双断言） |
+| T-UI-13 | B-705、B-707 | A | 绑定与提交：`activeObjectId` 非空时仅该候选显示「当前视频」徽标且「下载」可点，点击后绑定调用参数**只有** `candidateId` 与 `variantId`（断言参数 JSON 中不含 `http`）；`activeObjectId` 为空或证据冲突时显示「未能确认当前视频」与三步处置文案，且全部候选「下载」为 disabled（自动：mock 绑定断言参数与 disabled 属性） |
+| T-UI-14 | B-226、06 §4.2 | A | 提示与无开关：页面常驻「脚本升级后必须重新进入本页」提示节点；`browserModeNotice` 非空时提示条文本与后端值逐字一致、为空时该节点不存在；本页 `role="switch"` 与 `input[type=checkbox]` 节点数均为 **0**（自动：断言节点数与文案） |
+| T-UI-15 | B-703、B-724 | A | 视频号页现场状态：`proxyLost=true` + `proxyNotice` fixture → 系统代理卡显示「已被其他软件改写」，卡内文案与后端值**逐字一致**，「重新接管流量」次按钮存在且与「停止捕获」在同一按钮组；点击后 `CaptureReacquire` 恰被调用 **1** 次（断言无入参），以返回的 fixture 覆盖后卡片转「已应用」且按钮消失。`proxyLost=false` 时该按钮节点数为 **0**。提示规则（**仅 `phase` 为 `waiting_wechat` / `capturing` 时**；`stopped` / `starting` / `stopping` / `failed` 时两条提示节点数均为 **0**）：`proxyStats.bridgeServed=0` 且 `candidateCount=0` → 出现「页面尚未加载识别脚本」提示；`bridgeServed=3` 且 `candidateCount=0` → 出现「识别脚本已加载」提示。代理诊断区：十项计数全部渲染，`button` / `role="switch"` / `input[type=checkbox]` 节点数均为 **0**，页面 DOM 文本零命中 `http://`、`https://` |
 
 ### 2.9 发行（B-9xx）
 
 | 测试 ID | 覆盖 | 类型 | 判据 |
 | --- | --- | --- | --- |
-| T-REL-01 / T-REL-02 | B-901/902、B-903 | A | 用户 ZIP 内容合规；不暴露源码与构建配置；四个外部工具、扩展运行文件、许可证齐全 |
+| T-REL-01 / T-REL-02 | B-901/902、B-903 | A | 用户 ZIP 内容合规；不暴露源码与构建配置；四个外部工具、扩展运行文件、许可证齐全；安装目录含 `liudi-capture.exe` 且**与主 exe 同目录** |
 | T-REL-03 / T-REL-04 | B-904/905、B-906 | A | 只认固定仓库；元数据无跳转；资产跳转受限；大小与 SHA-256 校验 |
 | T-REL-05 / T-REL-06 | B-907、B-908 | A | 更新只下载 exe 并校验大小与 SHA-256；构建脚本产出的 ZIP 无路径穿越条目；失败清理临时文件 |
 | T-REL-07 | B-909 | A+M | 升级走 Inno 覆盖安装分支（自动：重复运行 Setup 沿用 `InstallDirectory`、非 0 退出可控）；升级失败后按 §2.2 重跑安装包恢复（不再有 `*.bak-*` 备份，K32） |
@@ -139,6 +149,21 @@
 | T-ADP-07 / T-ADP-08 | A-110/111、A-112/113 | A | 每个适配器有 README 且七个小节齐全，无秘密内容；夹具离线可跑，站点断言已归位且**原断言数量未减少** |
 | T-ADP-09 | A-114/115/116/117/118/119 | A | `id` 与目录名一致；同域名同优先级冲突时报错；解析失败时报错且不静默跳过；**声明"写了就起作用"**（`errors[].code/message` 非空、`canonical` 含 `{id}` 且主机在 `match.hosts` 之内）；**没有任何适配器能声明或自动切换浏览器下载模式**，也不能声明或影响下载路径 |
 | T-ADP-10 | A-120/121/122 | A | `metadata`/`pageData` 只影响发现与展示（不改输入校验、下载路径与删除保护）；MAIN world 采集**只读取值**（不 `eval`、不执行页面字符串、超限整体放弃）且结果不长期驻留；声明缺失、为空或解析失败时静默降级（标题回 `title.fallback`、封面回通用封面链、`streams` 为空即不出候选） |
+| T-ADP-11 | A-123 | A | `surface: "capture"` 的适配器**不进** `extension/site-adapters.json`：`& '.\build\gen-site-adapters.ps1' -Check` 退出码为 **0**，且生成物全文不含 `wechat-channels`（也不含任何 `surface: "capture"` 适配器的 `id`） |
+| T-ADP-12 | A-123、A-102 | A | 捕获域名**只来自声明**：`adapters/wechat-channels/adapter.json` 的 `capture.tlsHosts`（`channels.weixin.qq.com`、`res.wx.qq.com`，含子域）与 `capture.bypassHosts`（`finder.video.qq.com`，含子域）是唯一来源；对 `internal/capture/` 与 `internal/proxy/` 下全部 `.go` 文件做离线断言，上述三个主机名出现次数均为 **0**；声明缺失时捕获启动返回错误且不使用任何默认域名（夹具：移除该声明后断言报错、代理绕过列表为空） |
+
+### 2.12 诊断导出（绑定层）
+
+本节不属于 `B-*` / `P-*` / `A-*` 契约族：被验证对象是 [04 §3.2](04-INTERFACES.md) 的绑定方法 `DiagnosticsExport` / `DiagnosticsOpenDir`、[12 §4.6](12-CONVENTIONS.md) 的脱敏规则与 [09 §3.5](09-UI.md) 的页面；设计取舍见 [ADR-006](adr/ADR-006-diagnostics-export.md)。
+
+| 测试 ID | 覆盖 | 类型 | 判据 |
+| --- | --- | --- | --- |
+| T-DIAG-01 | 结构与落盘 | A | `DiagnosticsExport()` 返回 `{fileName, createdAt, bytes}`（**不含绝对路径**）；文件存在于导出目录，`fileName` 匹配 `diagnostics-<版本>-<YYYYMMDD-HHMMSS>.json`，`bytes` 与实际文件字节相等；内容为可解析 UTF-8 JSON；顶层 `schema == 1`、`generatedAt` 为带时区偏移的 ISO8601，且组键集合**逐项齐全**：`app`、`process`、`mediaTools`、`adapters`、`proxy`、`storage`、`plans`、`errors`、`logs`、`cache`、`debugCapture`、`eagle`、`capture`、`frontend`（缺一即失败） |
+| T-DIAG-02 | 禁止项 | A | 夹具（计划带 `sourceUrl`、日志行带签名 URL 与绝对路径、媒体工具带安装路径、代理带地址与 PAC、候选带 `encfilekey`、调试采集目录有文件）导出后，全文对下列模式零命中：`Set-Cookie`、`Authorization`、`sign=`、`token=`、`encfilekey`、`decode_key`、`sourceUrl`、`C:\`、`\\Users\`、`AutoConfigURL`、PAC URL 字面量；且 `plans` 数组的每个元素**不含** `sourceUrl` 键、`mediaTools` 元素**不含**路径型键 |
+| T-DIAG-03 | 体积上限与截断 | A | 构造超限夹具（超长日志尾部 + 200 条终态计划 + 大错误分布）：文件字节 ≤ **2097152**；`truncated == true`；`truncations[]` 非空且每项含组名与保留字节数；整体仍可 `JSON.parse`（截断不产生半个字符串） |
+| T-DIAG-04 | 失败与清理 | A | 令导出目录不可写：返回错误码 `diagnostics_export_failed`；消息不含盘符、路径分隔符与 `http`；导出目录内 `*.tmp` 残留数为 **0**，且不产生任何新文件；同一失败不自动重试（调用计数为 1） |
+| T-DIAG-05 | 单飞 | A | 并发发起两次 `DiagnosticsExport()`：导出目录新增文件恰好 **1** 个；两次返回的 `fileName` 相同；第二次调用不产生第二个 `.tmp` |
+| T-DIAG-06 | 日志尾部脱敏 | A | 夹具日志含绝对路径行（数据目录 / 下载目录）、带 query 的签名 URL 行、`Authorization` 行与正常行：导出 `logs` 尾部中绝对路径零命中，且出现 `<数据目录>` / `<下载目录>` / `<日志目录>` 之一；签名行与凭据行整行为 `[已过滤]` 且行号保留；正常行逐字保留；尾部行数 ≤ **1000**（当前文件 500 + 最近 1 个备份 500） |
 
 ## 3. 性能验收
 
@@ -215,7 +240,7 @@
 | 3（下载路径与适配器，含收尾的字幕与缓存管理） | 全部 T-DL-*、T-FS-01~07、**全部 T-ADP-*** |
 | 4（Eagle 导入） | 全部 T-EG-* |
 | 5（视频号） | 全部 T-WX-*、ST-1、ST-2 |
-| 6（界面） | 全部 T-UI-*、PF-A1、PF-A2、PF-A5、PF-A6 |
+| 6（界面） | 全部 T-UI-*、全部 T-DIAG-*、PF-A1、PF-A2、PF-A5、PF-A6 |
 | 7（安装与发布） | 全部 T-REL-*、T-STB-* |
 | 8（发布验证） | 全部自动化项 + M1~M13 逐项记录 |
 

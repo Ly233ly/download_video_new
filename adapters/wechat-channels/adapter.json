@@ -1,0 +1,34 @@
+{
+  "id": "wechat-channels",
+  "name": "微信视频号",
+  "version": 1,
+  "updatedFor": null,
+  "surface": "capture",
+  "match": {
+    "hosts": [
+      "channels.weixin.qq.com",
+      "*.channels.weixin.qq.com",
+      "res.wx.qq.com",
+      "*.res.wx.qq.com",
+      "finder.video.qq.com",
+      "*.finder.video.qq.com"
+    ],
+    "priority": 100
+  },
+  "capture": {
+    "tlsHosts": [
+      "channels.weixin.qq.com",
+      "*.channels.weixin.qq.com",
+      "res.wx.qq.com",
+      "*.res.wx.qq.com"
+    ],
+    "bypassHosts": [
+      "finder.video.qq.com",
+      "*.finder.video.qq.com"
+    ]
+  },
+  "resolve": {
+    "engine": "builtin",
+    "builtin": "wechat_channels"
+  }
+}

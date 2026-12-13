@@ -4,12 +4,17 @@
 #   1) verify the version in internal/app/version.go, wails.json and
 #      frontend/package.json (all three must agree);
 #   2) build the app exe with wails unless -SkipBuild, then pick the single
-#      exe under build\bin;
-#   3) check that extension/site-adapters.json is up to date
+#      app exe under build\bin;
+#   3) build the liudi-capture child exe (build\build-capture.ps1) into build\bin
+#      so it sits next to the app exe: the host spawns it from its own directory
+#      and a missing child is capture_spawn_failed (docs/04 IF-4). Built with
+#      -SkipBuild too -- a release without it cannot capture, so reusing the old
+#      exe must not skip it;
+#   4) check that extension/site-adapters.json is up to date
 #      (build\gen-site-adapters.ps1 -Check);
-#   4) stage the payload in a fresh temp directory;
-#   5) compile installer\setup.iss with ISCC.exe (Inno Setup 6);
-#   6) verify dist\release\LiudiDownloader-Setup-<ver>.exe, write
+#   5) stage the payload in a fresh temp directory (app exe + capture exe + ...);
+#   6) compile installer\setup.iss with ISCC.exe (Inno Setup 6);
+#   7) verify dist\release\LiudiDownloader-Setup-<ver>.exe, write
 #      dist\release\SHA256SUMS-<ver>.txt and print the RESULT line.
 #
 # Usage:
@@ -38,6 +43,8 @@ $binDir = Join-Path $repoRoot 'build\bin'
 $setupIss = Join-Path $repoRoot 'installer\setup.iss'
 $releaseRoot = Join-Path $repoRoot 'dist\release'
 $outDirAbs = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
+# The capture child exe is the only other exe allowed next to the app exe.
+$captureName = 'liudi-capture.exe'
 
 function Write-Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
 function Write-Info([string]$Text) { Write-Host "    $Text" }
@@ -113,8 +120,10 @@ if ($DryRun) {
     $setupPreview = Join-Path $outDirAbs ('LiudiDownloader-Setup-' + $effectiveVersion + '.exe')
     $sumsPreview = Join-Path $outDirAbs ('SHA256SUMS-' + $effectiveVersion + '.txt')
     Write-Info ('build app (wails build -clean -trimpath -ldflags "-s -w"): ' + (-not $SkipBuild))
+    Write-Info ('build capture child (build\build-capture.ps1 -> ' + $binDir + '\' + $captureName + '): always, also with -SkipBuild')
     if ($SkipBuild) {
-        $exePreview = @(Get-ChildItem -LiteralPath $binDir -Filter '*.exe' -File -ErrorAction SilentlyContinue)
+        $exePreview = @(Get-ChildItem -LiteralPath $binDir -Filter '*.exe' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne $captureName })
         if ($exePreview.Count -eq 1) {
             Write-Info ('app exe: ' + $exePreview[0].FullName)
         } elseif ($exePreview.Count -eq 0) {
@@ -127,7 +136,7 @@ if ($DryRun) {
     }
     Write-Info ("adapter check: & '.\build\gen-site-adapters.ps1' -Check")
     Write-Info ('staging dir: ' + $stagePreview)
-    Write-Info 'stage items: app exe, media-tools, adapters, extension, licenses, LICENSE, SOURCE.txt, RELEASE-NOTES.md, usage readme'
+    Write-Info 'stage items: app exe, liudi-capture.exe (same folder as the app exe), media-tools, adapters, extension, licenses, LICENSE, SOURCE.txt, RELEASE-NOTES.md, usage readme'
     if ($usagePreview) {
         Write-Info ('usage readme: ' + $usagePreview.FullName)
     } else {
@@ -159,9 +168,22 @@ if ($SkipBuild) {
         if ($LASTEXITCODE -ne 0) { Fail ('wails build failed (exit ' + $LASTEXITCODE + ')') }
     } finally { Pop-Location }
 }
-$exeFiles = @(Get-ChildItem -LiteralPath $binDir -Filter '*.exe' -File -ErrorAction SilentlyContinue)
-if ($exeFiles.Count -eq 0) { Fail ('no exe under ' + $binDir + '; run wails build first or drop -SkipBuild') }
-if ($exeFiles.Count -gt 1) { Fail ('expected exactly one exe under ' + $binDir + ', found ' + $exeFiles.Count + '; clean that folder first') }
+# ---------- 2b. capture child exe ----------
+# Same-folder requirement: the host spawns the child from the directory of its
+# own exe (docs/01 s.1.1). wails.json already builds it through postBuildHooks,
+# but a -SkipBuild run (and any wails build without hooks) must not ship a
+# package that cannot capture, so it is built here unconditionally. This is one
+# package compiled by go build, measured in seconds.
+Write-Step 'Build capture child exe (same folder as the app exe)'
+& (Join-Path $repoRoot 'build\build-capture.ps1') -OutDir 'build\bin'
+if ($LASTEXITCODE -ne 0) { Fail ('capture child exe build failed (exit ' + $LASTEXITCODE + ')') }
+$captureExe = Get-ChildItem -LiteralPath $binDir -Filter $captureName -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $captureExe) { Fail ('missing ' + $captureName + ' under ' + $binDir + '; the host would report capture_spawn_failed') }
+Write-Info ('capture exe: ' + $captureExe.FullName + ' (' + [math]::Round($captureExe.Length / 1MB, 1) + ' MB)')
+
+$exeFiles = @(Get-ChildItem -LiteralPath $binDir -Filter '*.exe' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne $captureName })
+if ($exeFiles.Count -eq 0) { Fail ('no app exe under ' + $binDir + '; run wails build first or drop -SkipBuild') }
+if ($exeFiles.Count -gt 1) { Fail ('expected exactly one app exe under ' + $binDir + ' (plus ' + $captureName + '), found ' + $exeFiles.Count + '; clean that folder first') }
 $appExe = $exeFiles[0]
 Write-Info ('app exe: ' + $appExe.FullName + ' (' + [math]::Round($appExe.Length / 1MB, 1) + ' MB)')
 
@@ -219,6 +241,8 @@ function Copy-StageDocument([string]$Name) {
 
 Copy-Item -LiteralPath $appExe.FullName -Destination (Join-Path $stage $appExe.Name) -Force
 Write-Info ($appExe.Name + ' <- ' + $appExe.DirectoryName)
+Copy-Item -LiteralPath $captureExe.FullName -Destination (Join-Path $stage $captureExe.Name) -Force
+Write-Info ($captureExe.Name + ' <- ' + $captureExe.DirectoryName + ' (same folder as the app exe)')
 foreach ($dirName in @('media-tools', 'adapters', 'extension', 'licenses')) { Copy-StageDirectory $dirName }
 foreach ($docName in @('LICENSE', 'SOURCE.txt', 'RELEASE-NOTES.md')) { Copy-StageDocument $docName }
 

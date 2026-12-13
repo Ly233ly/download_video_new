@@ -12,7 +12,9 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/Ly233ly/download_video_new/internal/adapter"
 	"github.com/Ly233ly/download_video_new/internal/api"
+	"github.com/Ly233ly/download_video_new/internal/capture"
 	"github.com/Ly233ly/download_video_new/internal/eagle"
 	"github.com/Ly233ly/download_video_new/internal/logging"
 	"github.com/Ly233ly/download_video_new/internal/media"
@@ -55,6 +57,15 @@ type Core struct {
 	opts     Options
 	closeLog func() error
 
+	// startedAt 是进程启动时刻，诊断导出用它算 uptime（[09 §3.5] 的 B 组）。
+	startedAt time.Time
+	// adapterSet 是启动时加载到的站点适配器集合（[14 §5.3]）：捕获主机、核对状态与
+	// 页面提示都从这一份来，不各加载一次。
+	adapterSet *adapter.Set
+	// capture 是视频号捕获协调者（[06 §2]）。为 nil 表示本机没装配上捕获能力
+	// （适配器没声明捕获主机，或构造失败），相关绑定明确报错而不是假装可用。
+	capture capture.Coordinator
+
 	// warnings 是启动期的可读警告（[01 §6.3] 的 P2 要求恢复失败对用户可见）。
 	// 只在 Bootstrap 内写入，之后只读，因此不需要加锁。
 	warnings []string
@@ -92,7 +103,7 @@ func Bootstrap(opts Options) (*Core, error) {
 		return nil, nil
 	}
 
-	core := &Core{instance: inst, opts: opts}
+	core := &Core{instance: inst, opts: opts, startedAt: time.Now()}
 
 	// 日志（D5）：横切能力，早于代理恢复——恢复结果必须能落盘。
 	logDir, err := platform.LogDir()
@@ -173,7 +184,7 @@ func Bootstrap(opts Options) (*Core, error) {
 	// 代理地址同时交给 service：创建期 DNS 预检在代理启用时放行解析失败
 	// （[03 §4.3]），用的是与引擎**同一个**解析结果，避免两处各读一次注册表而
 	// 在启动期间代理被改动时给出互相矛盾的判断。
-	runner, proxyURL, err := newPlanRunner(core.tools, db, pageHints)
+	runner, wiring, err := newPlanRunner(core.tools, db, pageHints)
 	if err != nil {
 		core.closeResources()
 		return nil, err
@@ -183,12 +194,36 @@ func Bootstrap(opts Options) (*Core, error) {
 	// false、导入返回可重试错误，不影响启动（[02 B-211]）。
 	eagleClient := eagle.New()
 
+	// 捕获与诊断的装配（[04 §5]、[09 §3.5]）。
+	//
+	// 两者都**不阻塞启动**：适配器没声明捕获主机、或构造失败时，只留一条可见警告并把
+	// 对应依赖留成 nil——绑定层会明确报错（[12 §3.3] 的不静默降级），而不是让整个
+	// 程序起不来。代理恢复（第 2 步）已经保证用户不会带着失效的系统代理断网。
+	//
+	// svcRef 解开一个环：协调者要调 Service 建计划，Service 又要持有协调者。入口只在
+	// **运行期**被调用（用户点了页内下载），那时 Service 早已装配完成。
+	var svcRef atomic.Pointer[service.Service]
+
+	if core.adapterSet == nil {
+		core.warnings = append(core.warnings, "站点适配器不可用，视频号捕获未装配")
+		slog.Warn("捕获未装配", "component", "capture", "event", "capture_unwired",
+			"reason", "adapters_unavailable")
+	} else if coordinator, captureErr := core.newCapture(events, &svcRef); captureErr != nil {
+		core.warnings = append(core.warnings, "视频号捕获未装配："+captureErr.Error())
+		slog.Warn("捕获未装配", "component", "capture", "event", "capture_unwired", "err", captureErr)
+	} else {
+		core.capture = coordinator
+	}
+
+	// 导出器在捕获之后构造：它的 M 组要读协调者的现场状态。
+	exporter := core.newDiagnostics(db, wiring, eagleClient, &svcRef)
+
 	svc, err := service.New(service.Deps{
 		Store:     db,
 		Tools:     core.tools,
 		Publisher: events,
 		Runner:    runner,
-		ProxyURL:  proxyURL,
+		ProxyURL:  wiring.ProxyURL,
 		// Eagle 探测与导入共用同一个本机客户端（A1/A2）：探测只看 `/app/info`，
 		// 导入走 `/item/add`；两者都不出回环（[08]）。
 		Eagle:       eagleClient,
@@ -199,6 +234,20 @@ func Bootstrap(opts Options) (*Core, error) {
 		// 完成通知（B-810~B-812）：Windows 原生 toast，点击打开产物所在文件夹。
 		// 签名与 service.Deps.Notifier 一致；平台层自己保证不抢焦点、不阻塞。
 		Notifier: platform.Notify,
+		// 捕获与诊断（[04 §5]、[09 §3.5]）：可为 nil，缺装配时对应绑定明确报错。
+		Capture:     core.capture,
+		Diagnostics: exporter,
+		// 取字节路径的现场（[04 §3.2] 的 MediaHealth、[09 §3.5] 的系统代理卡片）：
+		// 是否启用系统代理**现读现报**，proxy_mode 与 redirect_policy 是引擎装配期的观测值。
+		FetchPath: func() service.FetchPathInfo {
+			return service.FetchPathInfo{
+				SystemProxyEnabled: systemProxyEnabled(),
+				ProxyMode:          wiring.ProxyMode,
+				RedirectPolicy:     media.RedirectPolicySameOrigin,
+			}
+		},
+		// 站点适配器集合（[04 §3.2] 的 SitesList）。
+		Adapters: core.adapterSet,
 	})
 	if err != nil {
 		core.closeResources()
@@ -206,6 +255,8 @@ func Bootstrap(opts Options) (*Core, error) {
 	}
 	core.svc = svc
 	core.events = events
+	// 装配完成后再放行：捕获的建计划入口与诊断的现场读取都从这里开始拿得到 Service。
+	svcRef.Store(svc)
 
 	// 【启动第 5 步】本地 API（回环，[01 §5.1]）。
 	//
@@ -337,8 +388,9 @@ func (c *Core) Shutdown(_ context.Context) {
 		slog.Warn("后台任务未在预算内结束", "component", "app", "event", "shutdown_timeout")
 	}
 
-	// TODO(阶段 5)：先停止捕获子进程，再恢复代理。
-	// [01 §6.3] 的 P5：退出也必须执行恢复；无凭据文件时为无操作。
+	// 【关闭第 3 步】先停捕获子进程（它负责恢复自己写下的代理，[06 §7.4]），
+	// 再做一次全局恢复检查——[01 §6.3] 的 P5：退出也必须执行恢复；无凭据文件时为无操作。
+	c.stopCapture()
 	if err := c.restoreProxy(); err != nil {
 		slog.Warn("退出时代理恢复失败", "component", "proxy", "event", "restore_failed", "err", err)
 	}
@@ -360,6 +412,9 @@ func (c *Core) Shutdown(_ context.Context) {
 
 // Close 释放进程级句柄。由 main 在 wails.Run 返回后调用。
 func (c *Core) Close() {
+	// 兜底：正常路径下 Shutdown 已经停过捕获（幂等，重复调用安全）；这里再停一次是为了
+	// 「Shutdown 没跑到」的退出路径也不留下子进程与失效的系统代理。
+	c.stopCapture()
 	c.closeResources()
 	if c.instance != nil {
 		c.instance.Close()

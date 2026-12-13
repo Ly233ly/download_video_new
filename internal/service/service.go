@@ -13,6 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Ly233ly/download_video_new/internal/adapter"
+	"github.com/Ly233ly/download_video_new/internal/capture"
+	"github.com/Ly233ly/download_video_new/internal/diagnostics"
 	"github.com/Ly233ly/download_video_new/internal/media"
 	"github.com/Ly233ly/download_video_new/internal/platform"
 	"github.com/Ly233ly/download_video_new/internal/store"
@@ -52,7 +55,7 @@ type Deps struct {
 	// 抽出这一层是为了让单元测试能断言"该开的路径被开到了"，而不会真的在测试机上
 	// 弹出资源管理器窗口（[12 §5.2] 要求测试不产生外部副作用）。
 	OpenTarget func(path string, openFile bool) error
-	// Autostart 管理「登录后自启」（[09 §3.5]）。为 nil 时用 platform 的实现
+	// Autostart 管理「登录后自启」（[09 §3.3]）。为 nil 时用 platform 的实现
 	// （非 Windows 上该实现明确返回"不支持"，界面据此禁用开关，不静默成功）。
 	Autostart platform.Autostart
 	// Notifier 弹一条系统通知（标题 / 正文 / 点击后打开的文件夹）。为 nil 时完成通知整套关闭：
@@ -63,6 +66,21 @@ type Deps struct {
 	// Version 是产品版本，供健康接口展示。由装配层注入——版本常量的权威位置在 app 包，
 	// service 不能反向依赖它（[12 §1.3] 禁止循环依赖）。
 	Version string
+
+	// Capture 是视频号捕获协调者（[06]、[04 §5]）。为 nil 时与捕获相关的绑定
+	// （CaptureState / CaptureStart / CaptureStop / CaptureCandidates /
+	// CaptureCertStatus / CaptureCertInstall）**返回明确错误**，不静默降级成
+	// 「恒为 stopped 的假状态」（[12 §3.3] 的不静默降级）。
+	Capture capture.Coordinator
+	// Diagnostics 是诊断导出器（[09 §3.5]、[12 §4.6]）。为 nil 时
+	// DiagnosticsExport / DiagnosticsOpenDir 返回明确错误，不静默成功。
+	Diagnostics diagnostics.Exporter
+	// FetchPath 返回本次取字节路径的现场（系统代理是否启用、proxy_mode、redirect_policy）。
+	// 为 nil 时 [MediaHealthView] 的这三项为空，界面据此写「未接入」而不是编造。
+	FetchPath func() FetchPathInfo
+	// Adapters 是站点适配器集合（[14]）。为 nil 时 `SitesList` 明确报错，
+	// 不返回空列表冒充「一个适配器都没有」。
+	Adapters *adapter.Set
 }
 
 // Service 持有全部业务规则。
@@ -87,8 +105,22 @@ type Service struct {
 	uploads *uploadRegistry
 	// eagleImport 是 Eagle 自动导入的运行时（A2）：客户端 + 唤醒通道 + 串行闸门。
 	eagleImport *eagleImportRuntime
-	// autostart 管理登录自启（[09 §3.5]），见 [Deps.Autostart]。
+	// autostart 管理登录自启（[09 §3.3]），见 [Deps.Autostart]。
 	autostart platform.Autostart
+	// capture 是视频号捕获协调者（[06]、[04 §5]），见 [Deps.Capture]。
+	// 为 nil 时捕获相关的绑定方法返回明确错误（不静默降级，[12 §3.3]）。
+	capture capture.Coordinator
+	// diagnostics 是诊断导出器（[09 §3.5]），见 [Deps.Diagnostics]。
+	// 为 nil 时导出接口明确报错，而不是给一个空文件。
+	diagnostics diagnostics.Exporter
+	// fetchPath 取本次取字节路径的现场，见 [Deps.FetchPath]。
+	fetchPath func() FetchPathInfo
+	// adapters 是站点适配器集合，见 [Deps.Adapters]。
+	adapters *adapter.Set
+	// now 是判定适配器核对状态用的时钟（[12 §5.2] 的 T4）；缺省 time.Now。
+	now func() time.Time
+	// mediaHealth 让并发的 MediaHealth 调用共用同一轮结果（[04 §3.2] 的 single-flight）。
+	mediaHealth mediaHealthFlight
 }
 
 // New 装配 Service。缺少 Store 属于装配错误：启动期直接失败，不留半成品（[12 §3.2]）。
@@ -126,6 +158,10 @@ func New(deps Deps) (*Service, error) {
 			autostart = impl
 		}
 	}
+	now := deps.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Service{
 		store:       deps.Store,
 		tools:       deps.Tools,
@@ -136,6 +172,11 @@ func New(deps Deps) (*Service, error) {
 		uploads:     newUploadRegistry(),
 		eagleImport: newEagleImportRuntime(deps.EagleImport),
 		autostart:   autostart,
+		capture:     deps.Capture,
+		diagnostics: deps.Diagnostics,
+		fetchPath:   deps.FetchPath,
+		adapters:    deps.Adapters,
+		now:         now,
 	}, nil
 }
 

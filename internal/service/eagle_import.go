@@ -20,6 +20,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ly233ly/download_video_new/internal/store"
@@ -59,7 +60,31 @@ type eagleImportRuntime struct {
 	trigger chan struct{}
 	// drainMu 保证同一时刻只有一个 drain 在跑：定时器与"补导"可能同时触发。
 	drainMu sync.Mutex
+	// lastFailureCode 是最近一条**终态**导入失败码（进程内，[09 §3.5] 的 L 组）；
+	// 无失败为空串。它只被诊断导出读取，不参与任何业务判断。
+	lastFailureCode atomic.Value
 }
+
+// recordFailure 记下最近一条终态失败码。
+func (r *eagleImportRuntime) recordFailure(code string) {
+	if r == nil || code == "" {
+		return
+	}
+	r.lastFailureCode.Store(code)
+}
+
+// lastFailure 读最近一条终态失败码（nil 运行时返回空串）。
+func (r *eagleImportRuntime) lastFailure() string {
+	if r == nil {
+		return ""
+	}
+	value, _ := r.lastFailureCode.Load().(string)
+	return value
+}
+
+// EagleLastFailureCode 返回最近一条 Eagle 导入失败码（进程内，重启即清空）；
+// 无失败或能力未装配时为空串。诊断导出 L 组用（[09 §3.5]）。
+func (s *Service) EagleLastFailureCode() string { return s.eagleImport.lastFailure() }
 
 // newEagleImportRuntime 按注入的客户端构造；nil 表示整套能力关闭。
 func newEagleImportRuntime(client EagleClient) *eagleImportRuntime {
@@ -169,6 +194,7 @@ func (s *Service) importOneJob(ctx context.Context, job store.Job) bool {
 	if err != nil || info.IsDir() {
 		slog.Warn("Eagle 导入的文件已不存在", "component", "service", "event", "eagle_file_missing",
 			"job_id", job.ID, "path", job.FilePath)
+		s.eagleImport.recordFailure(store.JobCodeFileMissing)
 		_ = s.store.MarkJobFailed(ctx, job.ID, store.JobCodeFileMissing, "文件已不在原位置", nowSeconds())
 		s.publishPlanByID(ctx, job.PlanID)
 		return true
@@ -201,6 +227,7 @@ func (s *Service) importOneJob(ctx context.Context, job store.Job) bool {
 	if retryableEagleError(importErr) {
 		code = store.JobCodeEagleUnavailable
 	}
+	s.eagleImport.recordFailure(code)
 	if err := s.store.MarkJobFailed(ctx, job.ID, code, importErr.Error(), nowSeconds()); err != nil {
 		slog.Warn("记录 Eagle 导入失败状态失败", "component", "service", "event", "eagle_mark_failed_failed",
 			"job_id", job.ID, "err", err)

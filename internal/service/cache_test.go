@@ -12,7 +12,7 @@ import (
 	"github.com/Ly233ly/download_video_new/internal/store"
 )
 
-// 缓存管理的测试（[09 §3.4]、[05 §11]、B-405）。
+// 缓存管理的测试（[09 §3.3]、[05 §11]、B-405）。
 //
 // 全部在 `t.TempDir()` 里造目录（[12 §5.2] 的 T2：测试不得污染用户目录），
 // 时间用注入时钟（T4），不依赖真实运行过下载。
@@ -236,7 +236,7 @@ func TestCacheClear_AutoOnlyRemovesExpiredDropsWhenRetentionZero(t *testing.T) {
 		t.Errorf("保留期 0 时过期目录也必须保留: %v", err)
 	}
 
-	// 但手动清理不受保留期影响（[09 §3.4]）。
+	// 但手动清理不受保留期影响（[09 §3.3]）。
 	result, err = env.svc.CacheClear(ctx, CacheClearModeManual)
 	if err != nil {
 		t.Fatalf("CacheClear(manual, 保留期 0) 失败: %v", err)

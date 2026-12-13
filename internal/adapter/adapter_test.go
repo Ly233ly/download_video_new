@@ -18,12 +18,15 @@ func TestLoad_RealAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("加载 %s 失败：%v", repoAdapters, err)
 	}
-	if set.Len() != 8 {
-		t.Fatalf("适配器数量 = %d，期望 8（behance、bilibili、ccv、douyin、generic、instagram、vimeo、xinpianchang）", set.Len())
+	// 9 份声明：8 份服务扩展侧（`surface` 缺省 = extension），1 份只服务桌面端捕获子系统
+	// （`wechat-channels`，[14 §5.7] 契约 A-123）。它是**加载集合**的一员——捕获侧要读它的
+	// 两组主机；它只是不参与匹配、也不进扩展生成物（后者由 wechat_channels_test.go 断言）。
+	if set.Len() != 9 {
+		t.Fatalf("适配器数量 = %d，期望 9（behance、bilibili、ccv、douyin、generic、instagram、vimeo、wechat-channels、xinpianchang）", set.Len())
 	}
 	// 顺序按目录名排序，是稳定的。
 	all := set.All()
-	wantOrder := []string{"behance", "bilibili", "ccv", "douyin", GenericID, "instagram", "vimeo", "xinpianchang"}
+	wantOrder := []string{"behance", "bilibili", "ccv", "douyin", GenericID, "instagram", "vimeo", "wechat-channels", "xinpianchang"}
 	for i, want := range wantOrder {
 		if all[i].ID != want {
 			t.Fatalf("加载顺序第 %d 个 = %q，期望 %q", i, all[i].ID, want)

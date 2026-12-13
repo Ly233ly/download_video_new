@@ -118,6 +118,7 @@ Release 同时发布两个资产：
 | FFmpeg / FFprobe | `media-tools/` |
 | yt-dlp / Deno | `media-tools/` |
 | 扩展运行文件（JS/HTML/CSS/图标） | `extension/` |
+| `liudi-capture.exe`（捕获子进程；**与主 exe 同目录**，缺失时主进程报 `capture_spawn_failed`，[04 §5.5](04-INTERFACES.md)） | `build/build-capture.ps1` |
 | 许可证文本 | `licenses/` |
 
 ### 5.3 禁止暴露
@@ -171,9 +172,9 @@ Release 同时发布两个资产：
 | 项 | 规定 |
 | --- | --- |
 | 产物 | `dist\release\LiudiDownloader-Setup-<版本>.exe`（当前为 `LiudiDownloader-Setup-2.0.0.exe`；输出目录由脚本 `-OutDir` 决定） |
-| 构建入口 | `tools/Build-Installer.ps1`：三处版本号一致（`internal/app/version.go` / `wails.json` / `frontend/package.json`）→ `wails build -clean -trimpath -ldflags "-s -w"`（`-SkipBuild` 可复用 `build\bin` 里现有 exe）→ 组装 staging（`$env:TEMP\liudi-installer-stage-<时间戳>`）→ 调用 `ISCC.exe /DStageDir=… /DAppVersion=… /DOutputDir=… installer\setup.iss` → 产物 + `SHA256SUMS-<版本>.txt` |
+| 构建入口 | `tools/Build-Installer.ps1`：三处版本号一致（`internal/app/version.go` / `wails.json` / `frontend/package.json`）→ `wails build -clean -trimpath -ldflags "-s -w"`（`-SkipBuild` 可复用 `build\bin` 里现有 exe）→ **构建捕获子进程** `build\build-capture.ps1 -OutDir build\bin`（**`-SkipBuild` 也执行**：少它的话装完就没有捕获能力，主进程直接报 `capture_spawn_failed`）→ 组装 staging（`$env:TEMP\liudi-installer-stage-<时间戳>`）→ 调用 `ISCC.exe /DStageDir=… /DAppVersion=… /DOutputDir=… installer\setup.iss` → 产物 + `SHA256SUMS-<版本>.txt` |
 | 编译前提 | 本机安装 Inno Setup 6（脚本依次探测 `$env:INNO_SETUP_DIR`、`C:\Program Files (x86)\Inno Setup 6\ISCC.exe`、`C:\Program Files\Inno Setup 6\ISCC.exe`，找不到直接失败并提示）；官方安装包**不带**简体中文，语言文件 `installer/ChineseSimplified.isl`（官方 issrc 的 6.5.0+ 版本）随仓库提供 |
-| 载荷内容 | 主 exe、`media-tools/`（7 个）、`adapters/`、`extension/`、`licenses/`、`LICENSE`、`使用说明.txt`、`SOURCE.txt`、`RELEASE-NOTES.md`；2.0.0 共 **75 个载荷文件**（≈327 MB），不得含开发源码、站点规则源码、构建配置（§5.3）。Inno 用 `lzma2/ultra64` + `SolidCompression=yes` 压缩，2.0.0 安装包约 **102 MB** |
+| 载荷内容 | 主 exe + `liudi-capture.exe`（同在载荷根，落到 `{app}` 根）、`media-tools/`（7 个）、`adapters/`、`extension/`、`licenses/`、`LICENSE`、`使用说明.txt`、`SOURCE.txt`、`RELEASE-NOTES.md`；2.0.0 共 **77 个载荷文件**（334.7 MB），不得含开发源码、站点规则源码、构建配置（§5.3）。Inno 用 `lzma2/ultra64` + `SolidCompression=yes` 压缩，2.0.0 安装包 **102.6 MB**（107,543,734 B）。两个数字是 **2026-12-13 实测**，会随 `media-tools/` 与 `adapters/` 的内容变化，**不构成承诺** |
 | 完整性 | 由 Inno 安装包内建的校验（压缩流校验/解压校验）保证；**不再有** `manifest.json` 逐文件 SHA-256 清单与 `SHA256SUMS.txt` 载荷清单（随旧 Go 安装器移除）。发布物仍提供安装包自身的 `SHA256SUMS-<版本>.txt` |
 | 默认安装目录 | 用户级默认 `%LOCALAPPDATA%\Programs\LiudiDownloader`（权威定义见 §8 V1；用户可在向导中修改）。数据目录固定为 `%LOCALAPPDATA%\LiudiDownloader\`，**不随安装目录变化** |
 | 权限与安装范围 | 默认 `PrivilegesRequired=lowest` + `PrivilegesRequiredOverridesAllowed=dialog`：普通用户双击时，第一个界面就是 Inno 的「选择安装模式」——「仅为我安装（推荐，免管理员）」或「为所有用户安装」（自动 UAC 提权，程序装到 `C:\Program Files\LiudiDownloader`、注册表与卸载项落 HKLM）。静默安装规则见 §9.2：**已安装机器**沿用上次安装模式（不弹对话框）；**干净机器**必须显式传 `/CURRENTUSER` 或 `/ALLUSERS`（Inno 认为模式已明确时不弹框） |

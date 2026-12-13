@@ -721,6 +721,10 @@ const PAGE_DATA = {
         const file = path.join(repoRoot, "adapters", directory, "adapter.json");
         if (!fs.existsSync(file)) continue;
         const source = JSON.parse(fs.readFileSync(file, "utf8"));
+        // `surface: "capture"` 的适配器整个不进生成物（[14 §5.7] 契约 A-123），
+        // 因此它没有"源文件 ↔ 生成物"的可比对象：本组跳过它们。视频号那侧由
+        // tests/js/test_adapter_wechat_channels.js 反向断言"不在生成物里"。
+        if (source.surface === "capture") continue;
         const entry = generated.adapters.find(adapter => adapter.id === source.id);
         assert.ok(entry, `生成物里应有 ${source.id}`);
         for (const key of ["metadata", "pageData"]) {

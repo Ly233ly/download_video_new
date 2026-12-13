@@ -37,6 +37,32 @@ func LogDir() (string, error) {
 	return filepath.Join(dir, "logs"), nil
 }
 
+// CertsDir 返回视频号捕获的证书目录：%LOCALAPPDATA%\LiudiDownloader\certs（[06 §3] 的「存放」行）。
+//
+// 根证书、私钥与叶证书都落在这里，私钥只允许当前用户读取（[06 §3] 的「私钥权限」行）。
+// 与其余路径函数一致，**只给布局位置、不创建目录**：目录由首次捕获时的证书生成流程
+// 建立（[06 §3] 的「生成」行），没开过捕获的用户不该凭空多出一个空目录。
+func CertsDir() (string, error) {
+	dir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "certs"), nil
+}
+
+// ExportsDir 返回诊断导出的落盘目录：%LOCALAPPDATA%\LiudiDownloader\exports（[09 §3.5] 的导出操作行）。
+//
+// 导出文件名形如 diagnostics-<版本>-<YYYYMMDD-HHMMSS>.json，先写 .tmp 再 rename；
+// 不创建目录（写入方负责），且刻意与 logs/ 分开：清日志与清缓存都不该顺手删掉
+// 用户为排错导出的文件（[12 §4.5] 的保留量只约束 logs/）。
+func ExportsDir() (string, error) {
+	dir, err := DataDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "exports"), nil
+}
+
 // DebugCaptureDir 返回开发者调试模式的采集落盘目录：%LOCALAPPDATA%\LiudiDownloader\debug。
 //
 // 它只在用户**显式打开**扩展设置里的"开发者调试"开关后才有写入（见

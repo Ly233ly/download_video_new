@@ -132,6 +132,21 @@ type Request struct {
 	// "字幕模式"这个概念，它只认"要不要去找文本轨"这一个布尔量。
 	// 来源只有清单内的文本轨与 P4 的解析结果——创建入参里没有任何字幕地址。
 	Subtitles bool
+
+	// Wechat 是视频号的一次下载上下文（[06 §8]）；nil 表示本次不是视频号。
+	//
+	// 它与 [Request.URL]、[Request.Headers] 同级敏感：解码键、档位声明与签名地址
+	// **只在内存**（[03 §6]、B-722），本包不记录、不持久化任何一项。
+	// 该类型自带 String()，全部字段都被遮蔽，`%v` 打不出秘密；
+	// `json:"-"` 是第二道闸：任何序列化都不得把秘密写出去（B-722）。
+	Wechat *WechatContext `json:"-"`
+
+	// forceRange 让本次请求**从一开始**就带 `Range: bytes=0-`（**包内使用**）。
+	//
+	// 只服务 [06 §8.2] 第 1 行：首次 400 后对同一地址补一次 Range 重试。
+	// 做成字段而不是新形参，是为了不给三条既有调用路径（P1、P3、416 回退）
+	// 都加一个恒为 false 的参数。
+	forceRange bool
 }
 
 // Track 是 P3 的一条分离轨道。
@@ -574,9 +589,14 @@ func (d *Downloader) acquire(
 		// 每次尝试都以一帧零进度开场：调用方按进度写库（节流见 [03 §2.4] 的
 		// `progress_throttle_ms`），不给它这一帧的话，上一轮尝试的旧值会一直挂着。
 		reportProgress(onProgress, Progress{Total: req.TotalBytes, Phase: PhaseDownloading})
-		if err := d.downloadDirect(ctx, req, dirs, existing, onProgress); err != nil {
+		if err := d.fetchBytes(ctx, req, dirs, existing, onProgress); err != nil {
 			return ProbeInfo{}, err
 		}
+	}
+
+	// 视频号的字节数前置校验（[06 §8.3]）：先比字节数，再花钱探测。
+	if err := d.checkWechatBytes(req, dirs); err != nil {
+		return ProbeInfo{}, err
 	}
 
 	probe, err := d.validate(ctx, req, dirs, onProgress)
@@ -584,6 +604,19 @@ func (d *Downloader) acquire(
 		return ProbeInfo{}, err
 	}
 	return probe, nil
+}
+
+// fetchBytes 选“怎么取字节”：视频号走 [06 §8.2] 的有界重试，其余仍是 P1 主流程。
+//
+// 视频号的 400/403 需要“换 Range / 换同一资产的其他内存地址”才有意义，
+// 而那段判定只属于视频号——放进 P1 会让别的站点也莫名其妙地重试同一地址。
+func (d *Downloader) fetchBytes(
+	ctx context.Context, req Request, dirs workDirs, existing int64, onProgress func(Progress),
+) error {
+	if req.Wechat != nil {
+		return d.downloadWechat(ctx, req, dirs, existing, onProgress)
+	}
+	return d.downloadDirect(ctx, req, dirs, existing, onProgress)
 }
 
 // downloadDirect 是 [05 §4.1] 的 P1 主流程。
@@ -595,6 +628,13 @@ func (d *Downloader) downloadDirect(
 	resumeAt := int64(0)
 	if d.rangeOn && existing > 0 && (req.TotalBytes <= 0 || existing < req.TotalBytes) {
 		resumeAt = existing
+	}
+
+	// 视频号的解密种子（[06 §8.1] 的 D1）：**发请求之前**解析，
+	// 键非法就不必浪费一次取字节（那可是一条一次性签名地址）。
+	seed, encrypted, keyErr := wechatSeed(req.Wechat)
+	if keyErr != nil {
+		return d.fail(req, CodeWechatKeyInvalid, keyErr)
 	}
 
 	resp, rangeSent, err := d.openMedia(ctx, req, resumeAt)
@@ -655,6 +695,11 @@ func (d *Downloader) downloadDirect(
 		slog.Warn("直链请求被拒绝",
 			"component", "download", "event", "direct_rejected", "plan_id", req.PlanID,
 			"status", resp.StatusCode, "target_host", host, "target_path", path)
+		// 视频号的 400/403 按 [06 §8.2] 有界重试（补 Range / 换同一资产的其他内存地址）：
+		// 这里只回报“这个地址被拒绝”，要不要再试由 [Downloader.downloadWechat] 决定。
+		if req.Wechat != nil && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden) {
+			return &wechatAddressRejected{status: resp.StatusCode}
+		}
 		return d.fail(req, CodeDownloadFailed, statusCause(resp.StatusCode))
 	}
 
@@ -692,7 +737,13 @@ func (d *Downloader) downloadDirect(
 		return d.fail(req, CodeDownloadFailed, fmt.Errorf("打开临时文件失败: %w", err))
 	}
 
-	written, copyErr := streamTo(resp.Body, file, resumeAt, total, d.progress, onProgress)
+	body := io.Reader(resp.Body)
+	if encrypted {
+		// 流式解密器包在响应体外面（[06 §8.1] 的 D7）：按块读、按块 XOR、按块写，
+		// 整文件不进内存；`resumeAt` 让它跳过已经落盘的密钥流字节（D8）。
+		body = newWechatDecryptReader(resp.Body, seed, resumeAt)
+	}
+	written, copyErr := streamTo(body, file, resumeAt, total, d.progress, onProgress)
 	closeErr := file.Close()
 	if copyErr != nil {
 		return d.mapWriteError(req, copyErr)
@@ -708,7 +759,13 @@ func (d *Downloader) downloadDirect(
 	// 那时 `Content-Length` 说的是压缩后长度，"读多了"是正常的。
 	// 反向的要求（必须读满 `Content-Length`）不成立——服务端本来就允许发更少。
 	if resp.ContentLength >= 0 && written < resp.ContentLength {
-		return d.fail(req, CodeDownloadFailed,
+		// 视频号读短了就是“下载不完整”（[05 §6] 的 `wechat_incomplete`）：
+		// 它与“字节数与 feed 声明不符”是两件事，分开记才知道该重试还是该换地址。
+		code := CodeDownloadFailed
+		if req.Wechat != nil {
+			code = CodeWechatIncomplete
+		}
+		return d.fail(req, code,
 			fmt.Errorf("响应体长度不足：声明 %d 字节，实得 %d 字节", resp.ContentLength, written))
 	}
 
@@ -796,12 +853,14 @@ func (d *Downloader) send(ctx context.Context, req Request, resumeAt int64, forc
 func (d *Downloader) openMedia(
 	ctx context.Context, req Request, resumeAt int64,
 ) (resp *http.Response, rangeSent bool, err error) {
-	resp, err = d.send(ctx, req, resumeAt, false)
+	// `req.forceRange` 是 [06 §8.2] 第 1 行的“从一开始就带 Range”重试（**包内使用**）；
+	// 已经带了 Range 却仍是 403 时**不再**重复一次同样的请求。
+	resp, err = d.send(ctx, req, resumeAt, req.forceRange)
 	if err != nil {
 		return nil, false, err
 	}
-	if resp.StatusCode != http.StatusForbidden || resumeAt > 0 {
-		return resp, resumeAt > 0, nil
+	if resp.StatusCode != http.StatusForbidden || resumeAt > 0 || req.forceRange {
+		return resp, resumeAt > 0 || req.forceRange, nil
 	}
 	// 把 403 的响应体读完再关，避免占用连接（响应很小，加个上限防御）。
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
@@ -872,6 +931,12 @@ func (d *Downloader) validate(
 
 	// 时长校验：接口已就位，阈值等 `N1`（[05 §6.1]）。
 	if err := d.validateDuration(req, info); err != nil {
+		return ProbeInfo{}, err
+	}
+
+	// 视频号的分辨率验真（[05 §6.2]、[06 §8.3]）：判据只来自**真实 FFprobe**，
+	// 不符即在这里拦下——校验是交付的唯一门槛，所以文件不会进「已完成」。
+	if err := d.checkWechatResolution(req, info); err != nil {
 		return ProbeInfo{}, err
 	}
 	return info, nil

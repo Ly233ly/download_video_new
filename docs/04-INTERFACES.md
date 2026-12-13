@@ -90,7 +90,7 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 
 > **本表是端点清单的唯一出处**：新增端点必须先改本表，并同步 [07 AD-3](07-EXTENSION.md)——不得只改实现。完整 schema 按上表的「schema 落点」在对应阶段回填。
 >
-> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：本表全部端点均已实现，无 `501` 占位；`/api/plan/import` 为补导 Eagle。
+> **当前实现状态**（真值以 [`internal/api/routes.go`](../internal/api/routes.go) 的 `routeTable()` 为准）：**本表列出的端点**均已实现，无 `501` 占位；**表外没有端点**——视频号捕获与诊断导出**均无 HTTP 端点**，只走 Wails 绑定（§3.2），前端与扩展都不得期望它们出现在本表；`/api/plan/import` 为补导 Eagle。
 **两条边界**：
 
 | 项 | 规定 |
@@ -393,7 +393,7 @@ type Result<T> =
 | 计划 | `PlanOpenOutput` | `id` | — |
 | 计划 | `PlanImport` | `id` | `PlanView` |
 | 计划 | `PlanImportEagle` | `id` | —（错误 `eagle_unavailable` / `eagle_rejected` / `eagle_already_imported`；A-04，2026-12-05） |
-| 计划 | `PlanCreateFromCandidate` | `{candidateId, qualityLabel, importToEagle, deleteAfterImport}` | `PlanView` |
+| 计划 | `PlanCreateFromCandidate` | `{candidateId, variantId, importToEagle, deleteAfterImport}` | `PlanView`（`variantId` 为空串时按 [06 §6.2](06-WECHAT.md) 规则选默认档；媒体地址与解密上下文由后端从内存会话取，不经前端。字段名 2026-12-13 由 `qualityLabel` 改为 `variantId`） |
 | 任务 | `JobsList` | `{status[], offset, limit}` | `Paged<JobView>` |
 | 任务 | `JobRetry` | `id` | `JobView` |
 | 任务 | `JobOpenFile` | `id` | — |
@@ -411,15 +411,18 @@ type Result<T> =
 | 视频号捕获 | `CaptureState` | — | `CaptureState` |
 | 视频号捕获 | `CaptureStart` | — | `CaptureState` |
 | 视频号捕获 | `CaptureStop` | — | `CaptureState` |
+| 视频号捕获 | `CaptureReacquire` | — | `CaptureState`（现场核对系统代理后**重新接管**：`proxyLost` 时由用户点击触发，七步顺序见 [06 §7.6](06-WECHAT.md)；检测本身**不得**自动调用它。未运行时返回 `capture_bad_request`，上游无法安全解析时返回 `capture_upstream_unresolvable` 且不改系统代理） |
 | 视频号捕获 | `CaptureCandidates` | — | `[]CaptureCandidateView`（**不含 URL 与解密信息**） |
 | 视频号捕获 | `CaptureCertStatus` | — | `CertStatus` |
 | 视频号捕获 | `CaptureCertInstall` | — | `CertStatus` |
 | Eagle 与更新 | `EagleStatus` | — | `EagleStatus` |
 | Eagle 与更新 | `UpdateCheck` | — | `UpdateInfo` |
 | Eagle 与更新 | `UpdateApply` | — | — |
-| 诊断 | `DiagnosticsExport` | — | 导出路径（**经秘密过滤**） |
+| 诊断 | `DiagnosticsExport` | — | `DiagnosticsExportResult`（§3.3.9；**不返回绝对路径**） |
+| 诊断 | `DiagnosticsOpenDir` | — | —（打开导出目录） |
 
-**`PlanCreateFromCandidate` 是视频号的提交入口**：候选列表不返回媒体 URL（避免泄露签名与解密信息），用户选中后只提交 `candidateId`，由后端从**当前内存会话**取出地址、轨道与解密上下文。页内按钮与桌面候选页走**同一条**创建逻辑。
+**`PlanCreateFromCandidate` 是视频号的提交入口**：候选列表不返回媒体 URL（避免泄露签名与解密信息），用户选中后只提交 `candidateId` 与 `variantId`（`variantId` 为空串时由后端按 [06 §6.2](06-WECHAT.md) 选默认档），由后端从**当前内存会话**取出地址、轨道与解密上下文。页内按钮与桌面候选页走**同一条**创建逻辑——页内按钮经 §5.7 的往返通道调用同一个方法。入参里的 `importToEagle` / `deleteAfterImport` 是**可选**的：界面只传两个 ID，缺省按零值 `false` 处理（Eagle 导入发生在下载完成之后，见 §5.7），后端签名不变。
+**捕获与诊断的绑定契约**：`CaptureState` / `CaptureCandidates` / `CaptureCertStatus` / `CaptureCertInstall` / `DiagnosticsExport` / `DiagnosticsOpenDir` **只经 Wails 绑定暴露**（§2.3 已明确无 HTTP 端点）。`DiagnosticsExport() (DiagnosticsExportResult, error)` 返回 `{fileName, createdAt, bytes, truncated, truncations}`（后两项见 §3.3.9），**不返回绝对路径**——路径会泄露用户名，且 [03 §6](03-DATA.md) 与 [12 §4.3](12-CONVENTIONS.md) 禁止路径进入诊断导出；用户需要定位文件时用 `DiagnosticsOpenDir()`（无参）。
 **幂等性**：只对**真正需要**的操作做幂等——`PlanImport` 复用同一 `jobs` 记录（B-505）、inbox 按 `file_path` 去重、`Retry` 按当前状态判断。**不引入通用幂等键**（作用域、保留期、响应缓存）；`PlanCreate` 的重复提交由前端禁止重复点击避免。
 
 ### 3.3 视图与请求类型
@@ -545,6 +548,137 @@ type Result<T> =
 | 保存失败 | 必须返回 §3.1 的错误结果；界面留在当前页并保留用户输入（[09 §3.3](09-UI.md)） |
 | 不含秘密 | 本视图不含任何秘密（B2、[03 §6](03-DATA.md)） |
 
+#### 3.3.6 `CaptureState`
+
+共 **14** 个字段（2026-12-13 起；此前 11 个，新增 `proxyLost` / `proxyNotice` / `proxyStats`）。`phase` 与 §5.2 的 `state.result.phase` 是**同一套取值**；`lastErrorMessage` 必须可直接展示。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `phase` | string | `stopped` · `starting` · `waiting_wechat` · `capturing` · `stopping` · `failed` |
+| `candidateCount` | int | 当前会话登记过的候选数 |
+| `observationCount` | int | 页面内部观察计数（诊断用，见 [06 §10](06-WECHAT.md)） |
+| `activeObjectId` | string \| null | 当前绑定的内容；无 active 时为 `null`（**不得**用空串冒充） |
+| `activeTitle` | string \| null | 当前标题，便于界面显示 |
+| `certInstalled` | bool | 根证书是否已安装且指纹匹配 |
+| `certFingerprint` | string \| null | 已安装根证书的 SHA-1（大写十六进制） |
+| `proxyApplied` | bool | 本程序当前是否持有并写入了系统代理（[01 §6](01-ARCHITECTURE.md)）——**凭据仍在**，不等于现场仍是本程序的值（见下） |
+| `proxyLost` | bool | 捕获**运行期**现场核对系统代理，发现已不是本程序写入的值（[06 §7.6](06-WECHAT.md)）。仅在 `proxyApplied = true` **且**子进程在运行时可能为 `true`；未运行时**恒 `false`** |
+| `proxyNotice` | string \| null | `proxyLost = true` 时后端给出的**固定文案**，界面**逐字显示**；否则为 `null`。文案见 [06 §7.6](06-WECHAT.md)，**不含地址、路径、URL 与秘密** |
+| `proxyStats` | object | 代理侧计数，类型见 §3.3.6.1；与 §5.2 子进程 `state.result.proxyStats` 是**同一个类型**；未运行时十项全 **0** |
+| `lastErrorCode` | string \| null | 稳定机器码；`phase = failed` 时必须非空；证据冲突时为 `current_video_ambiguous`（[06 §5.2](06-WECHAT.md)，此时 `phase` **不变**、全部候选不可提交） |
+| `lastErrorMessage` | string \| null | 可直接展示的中文短文案；**不含路径、URL 或秘密** |
+| `browserModeNotice` | string \| null | 浏览器下载模式下的提示文案（[06 §1](06-WECHAT.md)）；其他情况为 `null` |
+
+**`proxyApplied` 与 `proxyLost` 的关系（两者不互斥，必须分开读）**：
+
+| 字段 | 含义 |
+| --- | --- |
+| `proxyApplied` | 「本程序写过，且凭据仍归我们」——**写入事实** |
+| `proxyLost` | 「运行期现场发现已被别人改写」——**现场事实** |
+| 同时为 `true` | **持有凭据但现场已被改写**：这是需要用户处理的唯一状态，界面给「重新接管流量」入口 |
+
+界面三态判定（顺序固定，不自行推断）：`proxyLost = true` → **已被其他软件改写**；否则 `proxyApplied = true` → **已应用**；否则 → **未应用**。
+
+#### 3.3.6.1 `CaptureProxyStats`
+
+`CaptureState.proxyStats` 与 §5.2 `state.result.proxyStats` 的**同一个类型**：代理侧**只计数**，**不含主机名、地址、URL、路径与秘密**。十项全部为整数，未运行时全 **0**。
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `connectionsHandled` | int | 已处理的代理请求数 |
+| `activeConnections` | int | 当前活动连接数 |
+| `peakConnections` | int | 峰值连接数 |
+| `rejectedConnections` | int | 因为超过连接上限被拒的连接数 |
+| `tlsIntercepted` | int | 成功终止 TLS 并解析出请求的次数 |
+| `tlsFailed` | int | 终止 TLS 握手失败的次数 |
+| `bridgeServed` | int | `bridge.js` 投递次数 |
+| `htmlInjected` | int | 已注入 bridge 的 HTML 响应数 |
+| `scriptsInstrumented` | int | 已插桩的 JS 响应数 |
+| `upstreamFailures` | int | 上游或隧道建立失败次数 |
+
+**不用 stderr 传代理层事实**：子进程 stderr 只写日志、不参与协议与计数（§5.6 与 [12 §4.3](12-CONVENTIONS.md) 的 E3 口径），父进程不解析其内容；因此代理层可观测性只走本类型的计数。刷新时机见 [06 §7.6](06-WECHAT.md)（运行期 **2 秒**轮询、`state` 调用 **1 秒**超时）。
+
+#### 3.3.7 `CaptureCandidateView`
+
+**不含任何 URL（含封面）、`decodeKey`、`token`、`encfilekey`**——媒体地址与解密上下文只驻内存（B-721、B-722），提交时只传 `candidateId` + `variantId`。封面本轮**不展示**，前端用占位图。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 候选 ID（会话内唯一；提交时用它） |
+| `objectId` | string | 内容 ID |
+| `title` | string | 标题 |
+| `author` | string | 作者名 |
+| `authorId` | string | 作者 ID |
+| `durationMs` | int | 时长（毫秒） |
+| `createdAt` / `updatedAt` | string | RFC 3339 |
+| `variantCount` | int | `variants` 长度（列表页用，避免前端再算） |
+| `variants` | Variant[] | 见下表 |
+
+`Variant` 项：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 档位 ID（提交时作 `variantId`） |
+| `qualityLabel` | string | 可读档位标签，**必须如实**（B-723） |
+| `width` / `height` | int | 声明分辨率（不是验真结果） |
+| `fileSize` | int | 声明字节数 |
+| `format` | string | `spec[].fileFormat` 原样字符串 |
+| `deliverySpec` | string | 明确档的 `X-snsvideoflag` 值；原画候选为空串 |
+| `isOriginal` | bool | 是否走原画路径；**默认 false**，feature-gate 关闭时不出现 true（[06 §6.7](06-WECHAT.md)） |
+| `bitrate` | int | 声明码率（b/s），未知为 0 |
+| `encrypted` | bool | 是否需要前缀解密（`decodeKey` 非 0） |
+
+#### 3.3.8 `CertStatus`
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `installed` | bool | 是否已安装且指纹匹配 |
+| `fingerprint` | string \| null | 根证书 DER 的 SHA-1（大写十六进制） |
+| `subject` | string | 证书主体名（CN） |
+| `notAfter` | string \| null | 到期时间（RFC 3339） |
+| `needsUserConfirm` | bool | 安装时是否还需要用户亲自确认 Windows 警告（B-702、M2） |
+
+#### 3.3.9 `DiagnosticsExportResult`
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `fileName` | string | 导出文件名（不含目录） |
+| `createdAt` | string | 生成时间（RFC 3339） |
+| `bytes` | int | 文件字节数 |
+| `truncated` | bool | 导出内容是否因 2 MiB 硬上限被截断（[09 §3.5](09-UI.md)） |
+| `truncations` | `{group, bytes}[]` | 被截断的分组与各自**保留**的字节数；未截断时为空数组 |
+
+**不含绝对路径**：路径会泄露用户名，且 [03 §6](03-DATA.md) 禁止路径进入诊断导出；打开目录用 `DiagnosticsOpenDir()`。分组与脱敏口径见 [09 §3.5](09-UI.md)；捕获分组（`capture`）包含 `proxyLost` 与 `proxyStats`（**只计数**，见 §3.3.6.1），其余脱敏规则不变。截断事实由后端**如实回报**——界面不得自行判断文件是否被截断，也不得读文件。
+
+#### 3.3.10 `MediaHealth`
+
+`MediaHealth()` 的返回（[09 §3.5](09-UI.md) 的「媒体工具」与「系统代理」两张卡片共用）。**不含任何路径**。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ready` | bool | 四个工具**全部**就绪（与 `Health.mediaToolsReady` 同义） |
+| `tools` | `MediaToolHealth[]` | 按固定顺序给出四项：名称、版本、是否就绪（**无 Path**） |
+| `systemProxyEnabled` | bool | Windows 系统代理是否启用（现场读数，**不含地址与 PAC URL**） |
+| `fetchProxyMode` | string | 本次取字节的代理路径：`system` / `direct`（[17 §4.3](17-VERIFICATION.md) 的 `proxy_mode`） |
+| `fetchRedirectPolicy` | string | 本次取字节的重定向策略，当前只有 `same_origin_only` |
+
+`systemProxyEnabled` 是**现场读数**；`fetchProxyMode` 与 `fetchRedirectPolicy` 是引擎**装配期的观测值**（客户端那时构造，之后不再重读）——用户中途改代理时两者会不同，界面按后端给的值显示，不自行推断。
+
+#### 3.3.11 `SiteRuleView`
+
+`SitesList()` 的元素（[09 §3.5](09-UI.md) 的「站点适配器」卡片）。**不含声明文件路径与主机清单本身**。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 适配器 id（等于它的目录名） |
+| `name` | string | 界面展示名 |
+| `updatedFor` | string \| null | 最后按真实页面核对的时间（`YYYY-MM`）；从未核对为 `null` |
+| `isGeneric` | bool | 是否通用兜底声明 |
+| `hostRuleCount` | int | `match.hosts` 的条数 |
+| `reviewStatus` | string | `reviewed` / `unreviewed` / `maybe_stale`；阈值由后端按 [14](14-SITE-ADAPTERS.md) 判定，界面不另定 |
+
+适配器集合未装配时 `SitesList()` **明确报错**，不返回空列表冒充「一个适配器都没有」。
+
 ---
 
 ## 4. IF-3 事件推送
@@ -600,32 +734,46 @@ type Result<T> =
 
 ## 5. IF-4 捕获进程协议
 
+传输是 [01 §2.2](01-ARCHITECTURE.md) 的 C3 管道；**本节是协议的唯一权威定义**——消息形状、事件载荷、错误码与上限都在这里，其他文档只引用。
+
 ### 5.1 启动
 
 | 项 | 规定 |
 | --- | --- |
 | 启动者 | 主进程，仅在用户明确开始捕获时 |
 | 参数 | `--capture-port`、`--cert-dir`、`--parent-pid` |
-| 通信 · 就绪 | **stdin/stdout 行分隔 JSON**，stderr 仅日志；子进程输出 `{"event":"ready"}` 后父进程才开始改代理 |
-| 失败 | 超时未就绪 → 父进程终止子进程并中止，**不改代理** |
+| 通信 · 就绪 | **stdin/stdout 行分隔 JSON**，stderr 仅日志；子进程输出 `{"event":"ready","data":{…}}` 后父进程才开始改代理 |
+| 就绪超时 | 具体秒数见 §7 的 `I8`（本轮登记，**不在本节另造数值**；口径与 [01 §5.3](01-ARCHITECTURE.md) 的既有预算一致） |
+| 失败 | 超时未就绪或 `ready` 之前任何失败 → 父进程终止子进程并中止，**不改代理**（[06 §7.2](06-WECHAT.md)） |
 
 ### 5.2 方法（父 → 子）
 
-| 方法 | 说明 |
-| --- | --- |
-| `start` | 装载证书、监听端口，就绪后输出 `ready`。**不改写系统代理**——代理由父进程在收到 `ready` 后设置 |
-| `stop` | 停止捕获并恢复代理 |
-| `state` · `shutdown` | 查询状态；优雅退出 |
+| 方法 | `params` | `result` |
+| --- | --- | --- |
+| `start` | `{"tlsHosts":[…],"bypassHosts":[…],"upstream":"<http://host:port 或空串>"}`——**主机清单来自适配器**（[14 §5.7](14-SITE-ADAPTERS.md)，A-102 禁止在捕获代码里写死域名），上游由主进程按 [06 §7.1](06-WECHAT.md) 解析并已在 spawn 前校验（[06 §7.5](06-WECHAT.md) 第 2 步）；端口、证书目录与父 PID 仍**只经 §5.1 的启动参数**，不进 `params` | `{"listenAddr":"127.0.0.1:<port>","certFingerprint":"<SHA-1 大写十六进制>"}`；随后另行输出 `ready` 事件 |
+| `stop` | `{}` | `{"phase":"stopped"}`。只停监听、释放端口，**不碰系统代理**（[06 §7.5](06-WECHAT.md)） |
+| `state` | `{}` | `state` 结果：`phase`（六个取值见 §3.3.6）、`candidateCount`、`observationCount`、`activeObjectId`（可空）、`lastError`（`code` + `message`，可为 `null`） |
+| `set_upstream` | `{"upstream":"<http://host:port 或空串>"}` | `{}`。热替换上游，**只影响替换之后新建的连接**，已有连接不重连。仅由重新接管流程调用（[06 §7.6](06-WECHAT.md)）；子进程未运行 → `capture_bad_request`；形状非法（非 `http://host:port` 且非空串）→ `capture_upstream_unresolvable`，**两种情况都不改系统代理** |
+| `shutdown` | `{}` | `{}`；优雅退出（等价于 `stop` 后结束进程） |
+
+**父 → 子只有这五个方法**（`start` / `stop` / `state` / `set_upstream` / `shutdown`）。子 → 父的请求只有 `downloadRequest`（§5.7）；其余子 → 父消息都是不带 `id` 的单向事件（§5.3）。
+
+子进程在收到 `start` 之前**不得监听、不得输出 `ready`**：主机清单与上游是监听行为的前提，缺失时按 `capture_bad_request` 失败（此时系统代理未被改动）。
 
 ### 5.3 事件（子 → 父）
 
-| 事件 | 说明 |
-| --- | --- |
-| `ready` | 就绪 |
-| `state` | 状态变化 |
-| `candidate` | 候选上报（**允许携带内存中的媒体信息**，父进程不得落盘） |
-| `feed` | 当前绑定上报 |
-| `diagnostic` · `fatal` | 计数与错误（**无秘密**）；不可恢复错误 |
+| 事件 | `data` | 说明 |
+| --- | --- | --- |
+| `ready` | `{"listenAddr":"127.0.0.1:<port>","certFingerprint":"<SHA-1 大写十六进制>"}` | 就绪；父进程收到后才写系统代理 |
+| `state` | 同 `state.result`（含 `proxyStats` 十项计数，见 §3.3.6.1） | 状态变化 |
+| `candidate` | 候选对象：`objectId`、`title`、`author`、`authorId`、`durationMs`、`variants[]`（字段同 §3.3.7 的 Variant），外加**内存媒体信息**（媒体 URL、`decodeKey`、`encfilekey`、`token` 等） | 父进程**不得落盘**媒体信息（B-721、B-722）；对外视图见 §3.3.7 |
+| `feed` | `{"objectId","version","bound":<bool>,"reason":"<active_confirmed\|stale_version\|unknown_candidate>"}` | 当前绑定上报；绑定证据与冲突规则见 [06 §5](06-WECHAT.md)。`reason` 是**闭集三值**：`active_confirmed`（已确认当前内容）· `stale_version`（版本过期，拒绝）· `unknown_candidate`（候选未知）；新增取值必须先改本节 |
+| `diagnostic` | `{"reason":"<枚举>","count":<int>}` | 计数（无秘密）；`reason` 全集见下 |
+| `fatal` | `{"code","message"}` | 不可恢复错误；随后进程退出。**就绪之后监听死亡**也走这里（码为 `capture_listen_failed`，此时**不可重试**） |
+
+`diagnostic.reason` **全集固定**（沿用参考实现）：`internal_api_observed` · `original_issuer_ready` · `original_issuer_failed` · `original_page_session_ready` · `original_page_session_failed` · `original_refresh_ready` · `original_refresh_failed` · `current_video_ambiguous` · `missing_object_id`。新增取值必须先改本节。
+
+`candidate` / `feed` / `diagnostic` 是**单向事件**：父进程不回执，子进程也不等父进程——它对 bridge 的 HTTP 应答由**本地登记表**立即给出（[06 §4.1](06-WECHAT.md)）。只有 `download` 需要往返（§5.7）。
 
 ### 5.4 生命周期
 
@@ -639,12 +787,65 @@ type Result<T> =
 
 | 时机 | 负责方 | 动作 |
 | --- | --- | --- |
-| 正常启动 | 主进程 | 收到子进程 `ready` 后，保存快照并写入系统代理 |
-| 正常停止 | 主进程 | 收到 UI/托盘停止指令后，通知子进程退出，由主进程恢复代理并删除恢复文件 |
+| 正常启动 | 主进程 | **spawn 之前**原子写 `proxy-restore.json`（快照 original）；收到 `ready` 后写入系统代理并记录 applied |
+| 正常停止 | 主进程 | 收到 UI/托盘停止指令后先 `stop`（子进程只停监听并退出），再由主进程恢复代理并删除恢复文件 |
 | 子进程崩溃 | 主进程 | read 失败即触发恢复 |
 | **父进程消失** | **子进程（兜底）** | 检测 stdin EOF 后自行恢复代理，再退出 |
 
 子进程兜底时读取与父进程**同一份** `proxy-restore.json`，沿用同样的值比对规则。恢复文件的删除由**最后一个持有者**执行：正常情况下是主进程；兜底情况下是子进程。
+
+**兜底与主协调者的关系**：兜底只在主进程**已经不存在**（被强杀、崩溃）时发生，目的是不让用户断网；它复用主进程写下的同一份快照与归属规则，**不是第二套协调逻辑**。常规路径下子进程从不读写系统代理——`stop` / `shutdown` 也不例外。
+
+### 5.5 错误码
+
+协议错误码的**唯一登记处**（与 [05 §7](05-DOWNLOAD.md) 的下载错误码是两套，不得混用）；`ok:false` 的 `error.code` 与 `fatal` 事件的 `code` 都取本表。"可重试"指父进程可对同一 `id` 重发一次；**不可重试**码必须中止捕获并向用户呈现。
+
+| 码 | 可重试 | 处置 |
+| --- | --- | --- |
+| `capture_cert_invalid` | 否 | 证书或私钥损坏、指纹不符；提示重新安装证书。此时**代理未改** |
+| `capture_cert_install_failed` | 是 | 用户取消了 Windows 确认框或安装失败；保留原状并提示（B-702——**不得**绕过确认） |
+| `capture_listen_failed` | 是 | 回环端口不可用；允许重试并回退临时端口（[06 §1](06-WECHAT.md)） |
+| `capture_upstream_unresolvable` | 是 | 上游 PAC/WPAD 无法安全解析；**必须在写代理之前**失败（[06 §7.2](06-WECHAT.md)） |
+| `capture_bad_request` | 是 | 请求不是合法单行 JSON、`method` 未知，或 `params` 不是对象（`set_upstream` 除外：它的入参不成形按 `capture_upstream_unresolvable` 处理，见 §5.2 与 [11 T-WX-22](11-ACCEPTANCE.md)） |
+| `capture_session_mismatch` | 是 | bridge 上报的 `token` 与会话不符（防重放，[06 §4.1](06-WECHAT.md)） |
+| `capture_payload_too_large` | 是 | 单行超过 1 MiB，或 bridge 请求体超过 256 KB |
+| `capture_internal_error` | 是 | 未归类错误；`message` 不得含路径、URL 或秘密（G2、G3） |
+| `capture_candidate_unavailable` | 否 | `downloadRequest` 指向的候选或档位不存在/已过期（会话已变、候选被淘汰）；提示重新进入视频号页面 |
+| `capture_plan_rejected` | 否 | 主进程拒绝建计划：不是当前绑定内容、画质校验不通过或建计划失败；`message` 必须可直接展示且不含路径/URL/秘密 |
+| `capture_download_timeout` | 是 | 子进程等 `downloadRequest` 回执超过 §5.7 的上限；bridge 侧按失败提示，可重试 |
+| `capture_spawn_failed` | 否 | **主进程侧**：`liudi-capture.exe` 缺失、不可执行或启动即失败；提示重新安装。此时**代理未改**（spawn 发生在写代理之前，[06 §7.5](06-WECHAT.md)） |
+
+### 5.6 消息格式与上限
+
+| 项 | 规定 |
+| --- | --- |
+| 编码 | UTF-8，一行一条 JSON，行分隔；**不得跨行** |
+| 单行上限 | **1 MiB**；超限即 `capture_payload_too_large`，**不截断、不拼接** |
+| 请求（父 → 子） | `{"id":<int>,"method":"start\|stop\|state\|shutdown","params":{…}}` |
+| 请求（子 → 父） | `{"id":<int>,"method":"downloadRequest","params":{…}}`（§5.7） |
+| 响应 | `{"id":<int>,"ok":true,"result":{…}}` 或 `{"id":<int>,"ok":false,"error":{"code":"<稳定码>","message":"<中文，不含路径/URL/秘密>"}}` |
+| 事件 | `{"event":"ready\|state\|candidate\|feed\|diagnostic\|fatal","data":{…}}`，**不带** `id` |
+| 关联 | `id` 由**发起方**分配、单调递增，接收方原样回填；父 → 子与子 → 父是**两个互不干扰的 id 空间**；**无法解析出 `id` 时**（非法 JSON、单行超限）回 `0` |
+| stderr | 只写日志，不参与协议，也不得写入秘密（[01 §9](01-ARCHITECTURE.md) N5） |
+
+### 5.7 子 → 父的请求与回执（`download`）
+
+bridge 的「下载」按钮要求**同步拿到计划**（[06 §4.1](06-WECHAT.md) 的应答契约），而建计划只能由主进程做，因此这是协议里**唯一的往返通道**。
+
+| 方向 | 消息 | 说明 |
+| --- | --- | --- |
+| 子 → 父 | `{"id":<int>,"method":"downloadRequest","params":{"objectId":"<…>","variantId":"<…>"}}` | **只带两个 ID**：媒体地址、解密键与请求头一律不进协议（它们随 `candidate` 事件只驻内存，B-721、B-722） |
+| 父 → 子 | `{"id":<int>,"ok":true,"result":{"planId":"<…>","status":"<…>","title":"<…>","delivery":"local\|eagle"}}` | `delivery` 按**实际**结果给：Eagle 不可用或导入失败即 `local`，不得先承诺 `eagle` |
+| 父 → 子 | `{"id":<int>,"ok":false,"error":{"code":"<§5.5 的码>","message":"<中文>"}}` | 候选或档位不可用 → `capture_candidate_unavailable`；拒绝建计划 → `capture_plan_rejected` |
+
+| 规则 | 规定 |
+| --- | --- |
+| 创建逻辑 | 与桌面候选页**同一条** `PlanCreateFromCandidate`（§3.2）：同一个 Service 方法、同一套校验，含 [06 §5](06-WECHAT.md) 的「只有当前内容可提交」 |
+| 等待上限 | 子进程等回执 **10 s**；超时按 `capture_download_timeout` 给 bridge 失败应答（§7 `I9` 登记为待真机校核）。等待期间**持有** bridge 的 HTTP 请求，不得提前应答 |
+| 并发 | 同一 `objectId` 同时只允许一个在途 `downloadRequest`；重复请求直接拒绝（回 `capture_candidate_unavailable`，与「候选不可用」同义，不再另设码），不得并发建两个计划 |
+| 停止与崩溃 | 捕获停止、子进程退出或父进程管道断开时，在途请求一律按失败应答，不得悬挂 |
+| 秘密 | 两个方向都**不得**出现 URL、Cookie、`decodeKey`、`token`、`encfilekey`、签名参数与绝对路径（G2、G3） |
+| 回执取值 | 当前实现 `delivery` **恒为 `local`**：Eagle 导入发生在下载完成之后，回执发出时还没有导入结果，因此不得先承诺 `eagle` |
 
 ---
 
@@ -655,3 +856,5 @@ type Result<T> =
 | ~~I1~~ · ~~I2~~ | ~~每端点的请求/响应 schema~~ **已定**：阶段 2 端点的完整 schema 见 **§2.3.2**；其余端点按 §2.3 的「schema 落点」列在对应阶段回填；通用约定（响应外壳、时间、状态码）见 **§2.3.1**。**已回填的还有 §2.5（`/api/mode`）与 §2.6（`/api/sites`）**；`POST /api/plan` 的两套字段名见 §2.3.2 与 §3.3.3。~~`PlanView` / `JobView` / `SettingsView` 字段~~ **已定**：三者与 `Paged<T>`、`CreatePlanRequest` 见 **§3.3** | 已解决（阶段 2 开工前） |
 | ~~I3~~ · ~~I4~~ · ~~I5~~ | ~~端口发现与备用端口的具体机制~~ **已定**：主端口 `47652`；被占用时回退临时端口；实际端口写入 `%LOCALAPPDATA%\LiudiDownloader\api-port.json`（内容含 `port` 与 `pid`，扩展按 `pid` 校验进程仍在再用）——权威定义见 [01 §2.1.1](01-ARCHITECTURE.md) 的 `S4`，本文不复制。~~健康接口的能力字段全集~~ **已定**：`service` / `version` / `apiProtocol` / `eagleAvailable` / `mediaToolsReady` 的判据见 **§2.3.2** 的 `GET /health` | 已解决（阶段 1 提前 / 阶段 2 开工前） |
 | I7 | 预览资源的加载方式（路径还是流） | 阶段 6 |
+| I8 | 捕获子进程 `ready` 的**就绪超时**（协议要求是具体秒数）。**建议 10 s**：与 [01 §5.3](01-ARCHITECTURE.md) 的「关闭/退出总预算 10 s」同量级，覆盖证书装载 + 回环监听 + 上游探测；超时即终止子进程且**不改代理**（§5.1）。**本轮未写死**——真机测一次启动耗时后取整登记 | 阶段 5 开工前 |
+| I9 | 子进程等 `downloadRequest` 回执的上限（§5.7 暂取 **10 s**：建计划是本地操作，正常远小于 1 s）。真机测一次后取整登记 | 阶段 5 |

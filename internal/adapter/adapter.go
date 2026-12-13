@@ -94,6 +94,10 @@ type Adapter struct {
 	Version int `json:"version"`
 	// UpdatedFor 是最后按真实页面核对的时间（`YYYY-MM`）；从未核对为 null。
 	UpdatedFor *string `json:"updatedFor"`
+	// Surface 标记适配器服务哪一端（[14 §5.7] 契约 A-123）：空串与 `extension` 等价，
+	// 只服务扩展侧的声明式发现；`capture` 只服务桌面端捕获子系统——
+	// 不进 `extension/site-adapters.json`，也不参与下载路径选择。
+	Surface string `json:"surface"`
 	// Match 决定"这个适配器管哪些地址"。
 	Match Match `json:"match"`
 	// Identity 描述"页面上的视频身份怎么取"。
@@ -181,6 +185,14 @@ type Capture struct {
 	// CatalogContainer 是信息流卡片的容器选择器（配合 Catalog）。未声明表示
 	// 不强求容器，页面上所有可播放的播放器都参与上报。
 	CatalogContainer string `json:"catalogContainer"`
+	// TLSHosts / BypassHosts 是**只由捕获子系统读取**的两组主机（[14 §5.7]）：
+	// 前者要在本机代理上终止 TLS（注入 bridge / 插桩脚本），后者既不终止 TLS、
+	// 又要写入系统代理绕过列表（媒体 CDN 直连，B-704）。
+	// 只允许出现在 `surface: "capture"` 的适配器上（契约 A-123），形态与
+	// `match.hosts` 同一口径（支持 `*.` 前缀通配）；扩展不消费、生成器不抽取，
+	// 也不参与 P1~P6 的下载路径选择（契约 A-118）。
+	TLSHosts    []string `json:"tlsHosts"`
+	BypassHosts []string `json:"bypassHosts"`
 }
 
 // UnboundStreamRole 是裸流分轨声明里的一条（[14 §5.6]）。
@@ -520,12 +532,21 @@ func (a *Adapter) validate(dir, dirName string) error {
 	if err := a.validatePageData(); err != nil {
 		return err
 	}
+	// `surface` 与两组捕获主机（[14 §5.7] 契约 A-123）：取值非法、或把捕获主机写在
+	// 下载适配器上，都在加载期报错——那是"声明看起来有效、实际不生效"的形态。
+	if err := a.validateSurface(); err != nil {
+		return err
+	}
 	if a.Resolve != nil {
 		switch a.Resolve.Engine {
 		case "", "yt-dlp":
 		case "builtin":
 			if a.Resolve.Builtin == "" {
 				return fmt.Errorf("适配器 %s 的 resolve.engine 是 builtin，但没有写 resolve.builtin（[14 §5]）", a.ID)
+			}
+			// 契约 A-109：内置处理器必须已登记，且登记在本适配器目录下。
+			if err := checkBuiltinProcessor(a.ID, a.Resolve.Builtin); err != nil {
+				return err
 			}
 		default:
 			return fmt.Errorf("适配器 %s 的 resolve.engine 取值 %q 不在 yt-dlp / builtin 之内（[14 §5]）", a.ID, a.Resolve.Engine)
@@ -1242,7 +1263,14 @@ func checkHostPattern(id, host string) error {
 // 禁止静默取其一——那会让"某站点行为忽然变了"变成无法定位的问题。
 func checkHostConflicts(adapters []Adapter) error {
 	owner := make(map[string]string)
-	for _, a := range adapters {
+	for i := range adapters {
+		a := adapters[i]
+		// `surface: "capture"` 的适配器声明的域名不参与下载路径选择（A-118 / A-123），
+		// 因此也不该因为它们与下载适配器写了同一个域名就让启动失败——那会把
+		// "捕获侧记录负责哪些主机"变成下载侧的限制。
+		if a.IsCaptureOnly() {
+			continue
+		}
 		for _, host := range a.Match.Hosts {
 			key := strings.ToLower(strings.TrimSpace(host)) + "|" + strconv.Itoa(a.Match.Priority)
 			if previous, ok := owner[key]; ok && previous != a.ID {

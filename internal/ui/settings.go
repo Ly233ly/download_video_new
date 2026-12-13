@@ -29,14 +29,14 @@ func (u *UI) SettingsUpdate(patch service.SettingsPatch) (service.SettingsView, 
 	return u.svc.SettingsUpdate(context.Background(), patch)
 }
 
-// CacheStatus 返回三类缓存的占用与当前保留期（[04 §3.3]、[09 §3.4]）。
+// CacheStatus 返回三类缓存的占用与当前保留期（[04 §3.3]、[09 §3.3]）。
 func (u *UI) CacheStatus() (service.CacheStatus, error) {
 	return u.svc.CacheStatus(context.Background())
 }
 
 // CacheClear 清理缓存：`manual` 清全部程序缓存，`auto` 只清超过保留期的部分。
 //
-// 保留期为 0 时 `auto` 什么也不做（[09 §3.4]：0 关闭自动清理，不影响手动清理）。
+// 保留期为 0 时 `auto` 什么也不做（[09 §3.3]：0 关闭自动清理，不影响手动清理）。
 // 结果里的 `skippedActive` / `failed` 是**如实上报**，界面据此告诉用户
 // "有多少没清"而不是笼统的"清理完成"。
 func (u *UI) CacheClear(mode string) (service.CacheClearResult, error) {

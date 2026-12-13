@@ -17,7 +17,7 @@ import (
 	"github.com/Ly233ly/download_video_new/internal/store"
 )
 
-// 缓存管理（[05 §11]、[09 §3.4]、B-405）。
+// 缓存管理（[05 §11]、[09 §3.3]、B-405）。
 //
 // 本文件管三样东西，都是**由程序自己创建**的：
 //
@@ -30,7 +30,7 @@ import (
 // [12 §4.5] 的 Z4 决定——日志由"单文件 10 MB × 保留 5 个轮转文件"（总量上限约
 // 60 MB）**按大小**控制，全篇没有按时间的日志规则，[03 §2.4] 的
 // `cache_retention_days` 作用域只覆盖缓存目录。因此 `CacheStatus` 会报出日志的
-// 全部占用（含正在写的 `liudi.log`，[09 §3.4] 的"缓存统计"含日志），但清理动作
+// 全部占用（含正在写的 `liudi.log`，[09 §3.3] 的"缓存统计"含日志），但清理动作
 // 一根手指都不碰它：删掉轮转日志只会让排错可用的历史变短。
 //
 // 三条硬约束贯穿全文件：
@@ -56,7 +56,7 @@ const (
 	//
 	// 取 1 小时：保留期以"天"为单位，检查再密也没有意义，只会白白扫目录；
 	// 又不能让用户把保留期从 30 改成 1 之后等一整天 —— 一次设置保存后
-	// 界面上的"清理缓存"按钮可以立刻手动清一次（[09 §3.4] 的手动清理）。
+	// 界面上的"清理缓存"按钮可以立刻手动清一次（[09 §3.3] 的手动清理）。
 	defaultCacheAutoCleanInterval = time.Hour
 
 	// cacheAutoCleanFirstDelay 是启动后第一次自动清理的延迟。
@@ -95,7 +95,7 @@ type CacheStats struct {
 // CacheStatus 是 [04 §3.3] 里 `CacheStatus` 的对外投影。
 //
 // 字段名与前端 `CacheStatus` 逐字对应；`retentionDays` 一并给出，
-// 界面才能在同一屏里说清"当前保留期是多少、0 表示不自动清理"（[09 §3.4]）。
+// 界面才能在同一屏里说清"当前保留期是多少、0 表示不自动清理"（[09 §3.3]）。
 type CacheStatus struct {
 	TempBytes     int64 `json:"tempBytes"`
 	TempPlans     int   `json:"tempPlans"`
@@ -213,7 +213,7 @@ func (s *Service) CacheStats(ctx context.Context) (CacheStats, error) {
 // **作用域只有 `临时` 与 `预览`**（[05 §11] 的"由程序管理"+ B-405）：
 // `已完成` 一根手指都不碰，旧日志按 [12 §4.5] 的按大小轮转管理、同样不碰。
 //
-// 保留期为 0 时 `auto` **什么也不做**（[09 §3.4]：0 关闭自动清理，但不影响手动清理）——
+// 保留期为 0 时 `auto` **什么也不做**（[09 §3.3]：0 关闭自动清理，但不影响手动清理）——
 // 这里直接返回空结果，连目录都不扫。
 func (s *Service) CacheClear(ctx context.Context, mode string) (CacheClearResult, error) {
 	result := CacheClearResult{Mode: mode}

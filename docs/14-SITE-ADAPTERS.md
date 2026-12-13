@@ -100,11 +100,13 @@ adapters/
 | `resolve` | — | ✓ |
 | `errors` | — | ✓ |
 
+> 上面「扩展需要 ✓」只对**缺省 `surface`（= `extension`）**的适配器成立：`surface: "capture"` 的适配器整个不进生成物（A-123，§5.7）。
+
 **契约 A-105**：`extension/site-adapters.json` 是**生成物**，禁止手工编辑。文件头必须带 `"generated": true` 与 `"source": "adapters/"`，生成物规则见 [12 §6.3](12-CONVENTIONS.md)。
 
 ### 4.1 生成步骤（`SA2` 已定）
 
-由**一个独立脚本** `build/gen-site-adapters.ps1` 完成：读 `adapters/*/adapter.json`，按上表抽取扩展需要的 `match` / `identity` / `capture` / `title` 四组字段，写出 `extension/site-adapters.json`。
+由**一个独立脚本** `build/gen-site-adapters.ps1` 完成：读 `adapters/*/adapter.json`，按上表抽取扩展需要的 `match` / `identity` / `capture` / `title` 四组字段，写出 `extension/site-adapters.json`；**并跳过 `surface: "capture"` 的适配器**（A-123）——它们只服务桌面端捕获子系统，写进生成物会让扩展按捕获域名去采集。
 
 | 时机 | 用法 | 为什么必须跑 |
 | --- | --- | --- |
@@ -112,7 +114,7 @@ adapters/
 | 打包 / 分发扩展之前 | 生成 | 扩展包内必须带最新副本——桌面端未安装时扩展也要能发现候选（A-104） |
 | 提交门禁第 6 项（[12 §6.2](12-CONVENTIONS.md)） | 校验（`-Check`，**不写盘**） | 产物与 `adapters/` 不一致即失败。门禁**不得**靠静默重写来"通过"——那会把手工改动掩盖掉（T-ADP-03 的另一半"下次构建覆盖"仍由生成模式保证） |
 
-**为什么不并入既有脚本、也不挂到 `wails build`**：[12 §1.1](12-CONVENTIONS.md) 已把 `build/` 定义为**构建脚本**目录；`tools/` 现存的是只读检查脚本（如 `tools/Check-ContractCoverage.ps1`），不产出文件。`build/check-go.ps1` 的职责被 [12 §10](12-CONVENTIONS.md) 的 `Z1` 限定为「门禁第 1 项：Go 格式化与静态检查」，塞进适配器抽取会让一个脚本承担两项门禁、退出码语义（0/1/2）被两类失败共用。`wails.json` 的钩子只有 `frontend:*` 那几条前端 npm 命令（**实读**：`frontend:install` / `frontend:build` / `frontend:dev:*`），没有"构建后"钩子；挂上去会让**扩展**的产物依赖**桌面端**的前端构建。
+**为什么不并入既有脚本、也不挂到 `wails build`**：[12 §1.1](12-CONVENTIONS.md) 已把 `build/` 定义为**构建脚本**目录；`tools/` 现存的是只读检查脚本（如 `tools/Check-ContractCoverage.ps1`），不产出文件。`build/check-go.ps1` 的职责被 [12 §10](12-CONVENTIONS.md) 的 `Z1` 限定为「门禁第 1 项：Go 格式化与静态检查」，塞进适配器抽取会让一个脚本承担两项门禁、退出码语义（0/1/2）被两类失败共用。`wails.json` 现在除 `frontend:*` 那几条前端 npm 命令外，还有 `postBuildHooks`（`windows/*` → `build/build-capture.ps1`，构建期产出捕获子进程 `liudi-capture.exe` 并放到与主 exe 同目录；2026-12-13 加入，见 [01 §1.1](01-ARCHITECTURE.md)）。但那个钩子的动机是**主 exe 与捕获子进程必须同目录**（缺子进程时主进程报 `capture_spawn_failed`，[04 §5.5](04-INTERFACES.md)），与扩展产物无关；适配器抽取**仍然不得**挂上去——那会让**扩展**的产物依赖**桌面端**的构建，且钩子的 cwd 被 Wails 固定为 `build\bin`、只按平台键匹配，与 `adapters/` 的生成/校验语义没有交集。
 
 **阶段 2 不需要这一步**：消费这份产物的适配器加载与匹配（§5.3）在阶段 3 才落地——[13 §6](13-ROADMAP.md) 把「`extension/site-adapters.json` 构建生成」明确列在阶段 3，其判据 `T-ADP-03` 也归在阶段 3（[11 §6](11-ACCEPTANCE.md) 的阶段表把「全部 `T-ADP-*`」列在阶段 3）；阶段 2 的扩展只做通用发现与列表重写（[13 §5](13-ROADMAP.md) 的 `D2`），不读适配器数据。因此脚本与扩展侧的适配器加载一起在**阶段 3 第一次改动 `adapters/` 的那次提交**里落地，**不得**提前产出一个空或过期的生成物。这一步**不违反** [12 §9](12-CONVENTIONS.md) 的 `C9`（禁止引入构建步骤到浏览器扩展）：它只往 `extension/` 写一个数据文件，不参与扩展 JS 的转换或打包——扩展仍是"源码即产物，无打包器"（[07 §1](07-EXTENSION.md)、[07 §2](07-EXTENSION.md)）。
 
@@ -164,6 +166,7 @@ adapters/
 | `updatedFor` | ✓ | 最后按真实页面核对的时间（`YYYY-MM`）。**从未按真实页面核对过填 `null`**，界面显示「尚未核对」 |
 | `match.hosts` | ✓ | 支持 `*.` 前缀通配。**不写协议、不写路径** |
 | `match.priority` | ✓ | 越大越优先 |
+| `surface` | — | `"extension"`（缺省）或 `"capture"`。见 §5.7 与 A-123：`capture` 的适配器只服务桌面端捕获子系统、**不进** `extension/site-adapters.json` |
 | `identity` | — | 无则为纯通用发现 |
 | `identity.urlRules` | — | 三种形态与尝试顺序见 §5.4；正则必须是两端都能编译的方言 |
 | `identity.domSignals` | — | 页面上的身份信号选择器，取值的顺序见 §5.4 |
@@ -176,6 +179,8 @@ adapters/
 | `capture.ignoreUnboundStream` | — | 布尔，缺省 `false`。与 `allowUnboundStream` 相反：本站的裸媒体请求**一律不进候选**（抖音精选的同标签页 CDN 分片/音轨会淹没页面解析候选）。声明它必须同时声明 `allowUnboundStream: true`（A-119） |
 | `capture.catalog` | — | 布尔，缺省 `false`。`true` 表示本页是**信息流列表**：每张卡片容器里的播放器都是独立内容，扩展不按 `primarySelection` 只取主播放器，而是逐卡上报，滚动/切换视频可持续新增候选（§5.6） |
 | `capture.catalogContainer` | — | 配合 `catalog`：卡片容器选择器（如 `[data-e2e="feed-item"]`）。声明了 `catalogContainer` 却没声明 `catalog` 直接报错（A-119）；不声明表示不限容器 |
+| `capture.tlsHosts` | — | **只由捕获子系统读取**：需终止 TLS 的主机（支持 `*.` 通配）。扩展不消费、生成器不抽取（§5.7） |
+| `capture.bypassHosts` | — | **只由捕获子系统读取**：既不终止 TLS、也写入系统代理绕过列表的主机（B-704，§5.7） |
 | `title.template` / `title.fallback` | — | `{nickname}` / `{description}` / `{id}` 模板；渲染为空时落到 `fallback` |
 | `metadata.{nickname,description,cover}.selectors` | — | 取值选择器，按声明顺序取**第一个非空**结果；收集范围先是候选容器、取不到再退到整篇文档（与 `identity.domSignals` 同口径，§5.4） |
 | `metadata.*.attribute` | — | 取值属性，缺省 `text`（`textContent`）；`cover` 另支持 `src` / `href` / `content` / `data-src`，取到后按页面地址绝对化 |
@@ -376,11 +381,33 @@ q 码来自流文件名（`<avid>_<stream>-<qn>.m4s`）：`302xx` 是音频档�
 
 **不要往"放宽直链"的方向解决**：本轮曾试过把 generic 的 `capture.allowDirectStream` / `requireBlobSource` 翻成放宽直链，**已回滚**。两条测试钉住了现状：`tests/js/test_adapter_douyin.js` 第 **178** 行断言"通用路径必须没有直连源"，`tests/js/test_adapter_runtime.js` 第 **41** 行断言"生成物里应有一份 `requireId` 不为真、只认 blob 源的兜底声明"。generic 现在是 `allowDirectStream: false` + `requireBlobSource: true`；bilibili 是 `allowDirectStream: false` + `requireBlobSource: false` + `allowUnboundStream: true`——三个字段各管一件事。**验证**：把真实播放页存成 `fixtures/`，按 §8 写离线测试——B 站侧见 `tests/js/test_adapter_bilibili.js`（DASH 流目录 → 候选的逐条断言、`durl` 兜底走同一声明）。
 
+### 5.7 `surface` 与捕获侧声明（2026-12-13）
+
+**契约 A-123**：`surface: "capture"` 的适配器只服务桌面端捕获子系统；`build/gen-site-adapters.ps1` **不得**把它写入 `extension/site-adapters.json`，扩展侧因此永不按它采集；缺省 `surface` 等价于 `extension`，现有适配器行为不变；该声明不影响下载路径选择。
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `surface` | — | `"extension"`（缺省）或 `"capture"` |
+| `capture.tlsHosts` | — | **只由捕获子系统读取**：需终止 TLS 的主机（支持 `*.` 通配） |
+| `capture.bypassHosts` | — | **只由捕获子系统读取**：既不终止 TLS、也写入系统代理绕过列表的主机（B-704） |
+
+**视频号声明**：`adapters/wechat-channels/adapter.json` 用 `surface: "capture"` + `resolve.engine: "builtin"` + `resolve.builtin: "wechat_channels"`，`match.hosts` 为捕获域名；`capture.tlsHosts` 为 `channels.weixin.qq.com` 与 `res.wx.qq.com`（含子域），`capture.bypassHosts` 为 `finder.video.qq.com`（含子域）。处理器落 `internal/adapter/wechat_channels.go`（A-109）。
+
+**不得在捕获代码里硬编码域名**（A-102）：捕获子系统从适配器声明读取这两组主机；声明缺失时按「无捕获域名」处理并报错，**不猜默认值**。
+
+**不参与下载路径选择**：`capture.tlsHosts` / `capture.bypassHosts` 只影响代理行为，不参与 P1~P6 的选择，与 A-118 不冲突——A-118 说的是 `resolve.engine` 不得声明下载路径，这里连解析器都没换（视频号是 `builtin`）。
+
+**SA5 不因它落机制**：视频号是桌面侧 `builtin`（不是扩展侧 L2），§6 的「L2 代码如何进扩展包」本轮仍不解决。
+
+**加载器口径（2026-12-13 实现）**：`surface: "capture"` 的适配器**不参与页面匹配**——`Set.Match` 跳过它、A-115 的域名冲突检查也跳过它（它的 `match.hosts` 只是「本适配器负责哪些主机」的记录，不改变任何页面地址交给谁解析）；`resolve.builtin` 必须已注册且属于本适配器，否则加载期报错（A-109 的正面实现）；加载器**不要求** capture 适配器必须声明主机（§5.7 没有这条要求），声明缺失时按「无捕获域名」报错、不猜默认值。捕获子系统通过 `adapter.Set.CaptureHosts()` 读取这两组主机，**装配层不得自己读 JSON 或写默认值**。
+
+**已知例外：bridge 资产内部硬编码 `finder.video.qq.com`**。`internal/wechat/assets/wechat_channels_bridge.js`（[06 §4.3](06-WECHAT.md) 逐字节复用的资产）在页面内用它判断「当前地址是否是媒体 CDN」。这与适配器声明的 `capture.bypassHosts` 是**两件事**（前者是页面脚本如何识别媒体地址，后者是代理是否终止 TLS），且该资产由 `tests/js/test_wechat_channels_bridge.js` 逐字节钉住，**本轮不改**。若将来要改为声明驱动，必须同时改该测试并重新评估 §4.3 的复用决定。
+
 ## 6. 代码适配器（L2）
 
 **当前没有任何适配器是 L2**：抖音曾按旧实现登记为 L2，核对后改为 L1（原因见 §10）。按 **契约 A-101**，能用声明表达的一律不得写 L2，所以 L2 应当是稀缺形态，而不是默认形态。
 
-L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤只往 `extension/` 写一个数据文件，扩展保持"源码即产物、无打包器"（[12 §9](12-CONVENTIONS.md) 的 `C9`）；把 `adapters/<id>/extension.js` 拷进扩展包会给扩展引入 JS 构建步骤，与 `C9` 直接冲突。该问题登记为 §12 的 `SA5`，**在第一个确实需要 L2 的站点出现之前不落机制**——为不存在的东西造构建步骤违反功能优先。
+L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤只往 `extension/` 写一个数据文件，扩展保持"源码即产物、无打包器"（[12 §9](12-CONVENTIONS.md) 的 `C9`）；把 `adapters/<id>/extension.js` 拷进扩展包会给扩展引入 JS 构建步骤，与 `C9` 直接冲突。该问题登记为 §12 的 `SA5`，**在第一个确实需要 L2 的站点出现之前不落机制**——为不存在的东西造构建步骤违反功能优先。**2026-12-13 重申**：视频号走桌面侧 `builtin`（A-109），不会触发 SA5，因此 SA5 本轮仍保持待确认。
 
 ### 6.1 扩展侧 `extension.js`
 
@@ -509,7 +536,7 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 
 ### 10.1 阶段 3 后续落地的适配器（2026-10-08 起）
 
-真机首测暴露出「弹窗有候选但没有标题/封面」「DASH 站点只有裸分片」两类空白后，按 §11 的流程又陆续落了多个站点，**全部 L1（无 `extension.js`，A-101）**：
+真机首测暴露出「弹窗有候选但没有标题/封面」「DASH 站点只有裸分片」两类空白后，按 §11 的流程又陆续落了多个站点，**全部 L1（无 `extension.js`，A-101）**——唯一的例外是 2026-12-13 新增的**微信视频号**：它是桌面端 `builtin` + `surface: "capture"`，既不是 L1 也不是扩展侧 L2（§5.7）：
 
 | 站点 | 声明 | 层次 | 核对情况 | 离线测试 |
 | --- | --- | --- | --- | --- |
@@ -519,6 +546,7 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 | Behance | [`adapters/behance/adapter.json`](../adapters/behance/adapter.json) | L1 | 2026-12-04 核对：作品页 curl 直连/代理均 **403**（Cloudflare），Stealthy 浏览器 200（2.55 MB）——页面本身没有可下载地址，**视频是内嵌的播放器 iframe**（Vimeo `player.vimeo.com/video/<id>` 实测 2 个；自有视频是 Adobe CCV `www-ccv.adobe.io/v1/player/ccv/<ID>/embed`）。2026-12-05 **移除 `capture.allowUnboundStream`**：内嵌帧清单改由**子帧 `pageData` 通道**采集（Vimeo/CCV 各自的声明），本页裸分片按 B-205 默认隐藏；保留 `primarySelection: all` + `allowDirectStream`；封面/描述取 `og:image`/`og:title`（`pageData` 不声明） | `tests/js/test_adapter_behance.js` |
 | Adobe CCV | [`adapters/ccv/adapter.json`](../adapters/ccv/adapter.json) | L1 | 2026-12-05 核对（实测证据）：Behance 作品页自有视频是 CCV 播放器 iframe，iframe 内联全局 `window.ccv$serverData`（标识符带 `$`）直接给出 `m3u8URL`（master，576/720/1080 三档）与 `mp4URL`（完整文件，3,202,457 字节；ffprobe h264 1024x576 + aac / 15.07s），两者未带 Referer/Cookie 直接 GET 均 200；`posterframe`/`duration`/`ccvid` 同在该全局。只声明 `pageData`（globals + 两条流，`path` 指向对象、`urlPaths` 取 `m3u8URL`/`mp4URL`）与直链放宽，**不声明裸流放行**；未在本机复测（离线任务） | `tests/js/test_adapter_ccv.js` |
 | 新片场 | [`adapters/xinpianchang/adapter.json`](../adapters/xinpianchang/adapter.json) | L1 | **未人工核对**（`updatedFor: null`）：2026-10-17 依据调试采集（`debug/capture-20261017.jsonl`）——播放器 `<video src>` 是真实 MP4 直链；**该 CDN 只认带 `Range` 头的请求**（无 Range → 403，桌面端已由通用 `openMedia` 补 Range 重试覆盖，见 [05 §4.1](05-DOWNLOAD.md)），页面地址本身对非浏览器请求 403（页面解析不可行）；只覆盖 `capture`：允许直连流（主修复）、兜底放行裸媒体请求（仅对 MIME 为 `video/*`/`audio/*` 的无绑定裸请求生效）、**不声明裸流分轨**（单文件 MP4，拆轨会丢音轨，见 [adapter README](../adapters/xinpianchang/README.md) §2） | `tests/js/test_adapter_xinpianchang.js`（消费 `fixtures/identity.json`） |
+| 微信视频号 | [`adapters/wechat-channels/adapter.json`](../adapters/wechat-channels/adapter.json) | **桌面端 `builtin` + `surface: "capture"`**（不是 L1/L2） | **未人工核对**（`updatedFor: null`）：2026-12-13 按 §5.7 与 [ADR-005](adr/ADR-005-wechat-capture.md) 落声明——`match.hosts` 为三条捕获域名及子域，`capture.tlsHosts` = `channels.weixin.qq.com` / `res.wx.qq.com`（含子域），`capture.bypassHosts` = `finder.video.qq.com`（含子域），`resolve.builtin` = `wechat_channels`；**不声明**任何页面侧段（候选来自捕获会话），不进生成物（A-123） | `internal/adapter/wechat_channels_test.go`、`internal/adapter/surface_test.go`、`tests/js/test_adapter_wechat_channels.js` |
 
 表中前三个站点的**旧实现出处**不另开一节：它们的字段是从旧项目（`content-script.js` 的 Vimeo `playerConfig` 分支、`background.js` 的 Instagram `bytestart`/`efg` 处理、旧 `catch-script/bilibili.js` 的 `__playinfo__` 读取）还原后再按新架构重写的，逐项对照写在各站 `README.md` 的 §3「字段映射」与 §7「变更记录」里。新片场（2026-10-17）没有旧实现可移植——它是首个**纯为了放开通用约束**而建的声明（只覆盖 `capture`），依据是一次调试采集而不是人工核对，`updatedFor: null` 表示尚未按真实页面复核。**新站点不会自动获得这层覆盖**：每加一个适配器都要按 §11 第 9 步同步门禁。
 
@@ -546,6 +574,6 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 | ~~SA1~~ | ~~首批适配器清单（除抖音、视频号外还移植哪些）~~ **已定**：阶段 3 落地 **哔哩哔哩、Vimeo、Instagram**（§10.1，全部 L1）——判据是"通用路径确实抓不到"：前两者把播放清单放在页面内 JSON（`__playinfo__` / `playerConfig`），Instagram 靠通用网络层还原分段地址；新片场 / ZCOOL 等只需通用后缀与类型规则，**不建适配器**（A-101） | 已解决（2026-10-08） |
 | ~~SA2~~ | ~~`site-adapters.json` 由哪个构建步骤生成~~ **已定**：**新增独立脚本** `build/gen-site-adapters.ps1`（生成与 `-Check` 校验两用），**不并入** `build/check-go.ps1`、也不挂到 `wails build`；生成时机（改 `adapters/` 后、打包扩展前、提交门禁第 6 项）与「**阶段 2 不需要**、随阶段 3 的适配器体系首次落地」见 §4.1 | 已解决 |
 | ~~SA3~~ | ~~适配器 `version` 与产品版本是否需要绑定~~ **已定：不绑定**。适配器必须能独立于产品版本更新——站点改版不会等我们的发版节奏（见 [13 §8](13-ROADMAP.md) 的 `R10`）。`version` 只表示该适配器自身声明的修订号 | 已解决 |
-| SA4 | 诊断页的适配器状态：`updatedFor` 为 `null` 显示「尚未核对」，距今过久显示「可能过期」 | 阶段 7 |
-| SA5 | **L2 代码如何进入扩展包**：§4.1 只生成一个数据文件，而 `adapters/<id>/extension.js` 要被执行就必须进包（拷贝会引入 JS 构建步骤，与 [12 §9](12-CONVENTIONS.md) 的 `C9` 冲突）。见 §6 | 第一个确实需要 L2 的站点出现时 |
+| ~~SA4~~ | ~~诊断页的适配器状态：`updatedFor` 为 `null` 显示「尚未核对」，距今过久显示「可能过期」~~ **已定（2026-12-13）**：阈值定为 **12 个月**——`updatedFor` 缺失 = 「尚未核对」，距今**超过 12 个月** = 「可能过期」，其余 = 「已核对」；`YYYY-MM` 按**月末**算（否则本月刚核对会立刻变「可能过期」），写法不认识一律按「尚未核对」。判定在 service 层（`internal/service/sites.go`），界面与诊断导出共用同一处规则 | 已解决 |
+| SA5 | **L2 代码如何进入扩展包**：§4.1 只生成一个数据文件，而 `adapters/<id>/extension.js` 要被执行就必须进包（拷贝会引入 JS 构建步骤，与 [12 §9](12-CONVENTIONS.md) 的 `C9` 冲突）。见 §6。**2026-12-13：视频号是桌面侧 `builtin`，不触发本项；机制本轮不落** | 第一个确实需要 L2 的站点出现时 |
 | SA6 | **新片场 / ZCOOL 走通用声明，而通用声明只认 blob 源**：`generic` 的 `capture.requireBlobSource: true`（§5 字段表）在判据里一旦命中就即刻按"有无 blob 源"作答，**直链一律不放行**。用户点名的六个站点里这两站没有专用声明（`SA1` 已按"只需通用规则"裁决），若真机上它们给的是直链 / m3u8，就会出现"一个候选都没有"。可选出路：**或**放宽通用约束、**或**给这两站补一份只覆盖 `capture` 的声明。注意放宽会影响**所有**未声明站点，必须同时加尺寸/时长过滤以免抓到广告小文件（按 §11 的保守流程走） | **新片场已按"补一份只覆盖 `capture` 的声明"解决**（2026-10-17，§10.1）：`adapters/xinpianchang/adapter.json` 放开 `allowDirectStream`（主修复）与 `allowUnboundStream`（仅对 MIME 为 `video/*`/`audio/*` 的无绑定裸请求兜底），未动 `generic`；**ZCOOL 部分仍未决**（真机核对后） |

@@ -55,7 +55,7 @@ const (
 )
 
 const (
-	// CacheRetentionMaxDays 是自动保留期的上限（[09 §3.4]：`0–365`）。
+	// CacheRetentionMaxDays 是自动保留期的上限（[09 §3.3]：`0–365`）。
 	CacheRetentionMaxDays = 365
 	// defaultCacheRetentionDays 是保留期默认值（[03 §2.4]：3 天，0 表示关闭自动清理）。
 	//
@@ -106,7 +106,7 @@ type SettingsPatch struct {
 	ProgressThrottleMS  *int    `json:"progressThrottleMs,omitempty"`
 	UploadSessionLimit  *int    `json:"uploadSessionLimit,omitempty"`
 	OutputDir           *string `json:"outputDir,omitempty"`
-	// Autostart 只写系统启动项（HKCU Run），不落 `settings` 表（[09 §3.5]）。
+	// Autostart 只写系统启动项（HKCU Run），不落 `settings` 表（[09 §3.3]）。
 	Autostart *bool `json:"autostart,omitempty"`
 }
 

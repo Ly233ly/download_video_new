@@ -1,7 +1,8 @@
 ﻿# 从唯一事实源 adapters/ 生成扩展侧副本 extension/site-adapters.json。
 #
 # 依据：[14 §4] 契约 A-104（adapters/ 是唯一事实源）、A-105（产物禁止手工编辑）、
-# [14 §4.1]（本脚本与 -Check 两用的时机与理由）。
+# [14 §4.1]（本脚本与 -Check 两用的时机与理由）、[14 §5.7] 契约 A-123
+# （`surface: "capture"` 的适配器整个不进生成物）。
 #
 # 用法：
 #   pwsh -File build/gen-site-adapters.ps1           # 生成（写盘）
@@ -60,6 +61,18 @@ foreach ($dir in $dirs) {
     if ($adapter.id -ne $dir.Name) {
         Write-Result "FAIL - $file 的 id 是 '$($adapter.id)'，目录名是 '$($dir.Name)'（契约 A-114 要求两者一致）"
         exit 2
+    }
+
+    # 契约 A-123（[14 §5.7]）：`surface: "capture"` 的适配器只服务桌面端捕获子系统，
+    # **不得**写进生成物——写进去扩展就会按捕获域名去采集（视频号是代理捕获 + 专用解密，
+    # 扩展侧没有这条路）。缺省 surface 等价于 extension，既有适配器因此逐字节不变。
+    $surface = $adapter.surface
+    if (($null -ne $surface) -and ($surface -notin @('extension', 'capture'))) {
+        Write-Result "FAIL - $file 的 surface 是 '$surface'，只允许 extension / capture（[14 §5.7] 契约 A-123）"
+        exit 2
+    }
+    if ($surface -eq 'capture') {
+        continue
     }
 
     # 只抽取扩展需要的字段（[14 §4] 的字段分配表）：

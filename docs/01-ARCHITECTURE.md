@@ -11,7 +11,7 @@
 | 可执行文件 | 职责与组成 | 生命周期 |
 | --- | --- | --- |
 | 留底下载器.exe | UI 层（WebView2 渲染 frontend 构建产物）· 绑定层（前端 ↔ Go 方法与事件）· 本地 API（回环，供扩展）· 下载引擎（计划、下载、合并、校验）· 数据层（SQLite）· 后台循环（Eagle 补导、缓存维护）· 系统托盘与生命周期 · 捕获守护（子进程管理与代理恢复） | 常驻 |
-| liudi-capture.exe | HTTPS 中间人代理（仅回环监听）· 证书管理 · 页面 bridge 注入 · 候选上报 | 仅捕获时存在，按需启动 |
+| liudi-capture.exe | HTTPS 中间人代理（仅回环监听）· 证书管理 · 页面 bridge 注入 · 候选上报；**与主 exe 同目录**，由 `build/build-capture.ps1` 构建产出（`wails build` 的 `postBuildHooks` 与 `tools/Build-Installer.ps1` 都会构建它） | 仅捕获时存在，按需启动 |
 | LiudiDownloader-Setup-<版本>.exe | 安装 · 升级 · 卸载（Inno Setup 6 安装包，见 [10 §9](10-DISTRIBUTION.md)） | 独立单文件 |
 
 ### 1.1 为什么捕获代理是独立进程
@@ -36,7 +36,7 @@
 | C1 | UI ↔ Go | Wails 绑定 + 事件 | 同进程 | 无需认证 |
 | C2 | 扩展 ↔ Go | 回环 HTTP | **仅 Origin 白名单** | 无登录、无配对 |
 | C3 | Go ↔ 捕获子进程 | **管道 JSON-RPC** | 父子关系 | 不开端口，EOF 即感知 |
-| C4 | 网页 bridge → 捕获 | 代理拦截 `/__liudi/report` | 无 | 代理本就看得到该请求 |
+| C4 | 网页 bridge → 捕获 | 代理拦截 `/__download_station_wechat__/candidate`（旧名 `/__liudi/report` 已作废） | 无 | 代理本就看得到该请求 |
 
 ### 2.1 C2：Origin 白名单
 
@@ -73,16 +73,17 @@
 ### 2.2 C3：管道 JSON-RPC
 
 ```text
-父 → 子：{"id":1,"method":"start","params":{...}}\n
-子 → 父：{"id":1,"result":{...}}\n
+父 → 子：{"id":1,"method":"start|stop|state|shutdown","params":{...}}\n
+子 → 父：{"id":1,"ok":true,"result":{...}}\n
+          {"id":2,"ok":false,"error":{"code":"capture_internal_error","message":"…"}}\n
           {"event":"candidate","data":{...}}\n
 ```
 
-- 行分隔 JSON，一条一行；父进程写 stdin、读 stdout，子进程 stderr 只用于日志；**父进程退出 → 子进程 stdin EOF → 子进程自行退出**；**子进程崩溃 → 父进程 read 失败 → 立即恢复代理**
+- 行分隔 JSON，一条一行、**单行 ≤ 1 MiB**；父进程写 stdin、读 stdout，子进程 stderr 只用于日志；**父进程退出 → 子进程 stdin EOF → 子进程自行退出**；**子进程崩溃 → 父进程 read 失败 → 立即恢复代理**。完整消息形状、事件载荷与 `capture_*` 错误码见 [04 §5](04-INTERFACES.md)——**本节不复述**
 
 ### 2.3 C4：bridge 上报
 
-注入到微信内嵌页面的 bridge 向**同源路径** `POST /__liudi/report` 发送数据。捕获代理识别该路径后**不转发**给上游，直接解析并转成 C3 事件发给父进程——无需额外端口，也不存在"网页拿到内部令牌"的问题。
+注入到微信内嵌页面的 bridge 向**同源路径** `POST /__download_station_wechat__/candidate?token=<session>` 发送数据（bridge 资产由 `/__download_station_wechat__/bridge.js` 本地投递；`/__liudi/report` 是早期占位名，已作废）。捕获代理识别该路径后**不转发**给上游，校验会话、字段白名单与 256 KB 上限后转成 C3 事件发给父进程——无需额外端口，也不存在"网页拿到内部令牌"的问题（[06 §4.1](06-WECHAT.md)）。
 
 ---
 
@@ -167,6 +168,7 @@ download_refactor/
 | 关闭时的单个步骤 / 优雅终止后等待回收 | **2 s** | 跳过该步并记日志继续；等待回收超时则强杀 |
 | 代理恢复（含崩溃与兜底路径） | **3 s** | 报错并提示用户手动检查系统代理 |
 | `srv.Shutdown(ctx)`（本地 API） | **3 s** | 关闭连接，不阻塞退出 |
+| 捕获子进程就绪（`ready`） | 见 [04 §7](04-INTERFACES.md) 的 `I8`（本轮登记，**未写死**） | 超时终止子进程并中止，**不改代理** |
 
 | 场景 | 处理 |
 | --- | --- |
@@ -248,7 +250,7 @@ download_refactor/
 ├── logs\                        结构化日志（按大小轮转）
 ├── debug\                       开发者调试采集（JSONL，2026-10-17 增补；见 [04 §2.7](04-INTERFACES.md)）
 ├── proxy-restore.json           代理恢复凭据（存在即表示程序可能改写过代理）
-├── certs\                       捕获根证书与私钥（权限收紧到当前用户）
+├── certs\                       捕获根证书、叶证书与私钥（见 [06 §3](06-WECHAT.md)；权限收紧到当前用户）
 
 <系统 Downloads>\留底下载器\       见下方说明
 ├── 临时\<plan_id>\              程序临时文件（有任务归属）

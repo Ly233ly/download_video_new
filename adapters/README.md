@@ -18,7 +18,7 @@
 | 新片场 | `xinpianchang` | L1 | 需允许直连流与网络层裸流：播放器 `<video src>` 就是真实 MP4 直链，页面地址本身对非浏览器请求 403（页面解析不可行）；直链是单文件完整 MP4，**不**声明裸流分轨 | **尚未人工核对**（2026-10-17 调试采集证据，`updatedFor: null`） | [xinpianchang](xinpianchang/README.md) |
 | Behance | `behance` | L1 | 作品页 403（Cloudflare），页面里没有可下载地址——视频是内嵌的 Vimeo / Adobe CCV iframe；2026-12-05 起**不再**放行网络层裸流，内嵌帧清单由子帧 `pageData` 采集（Vimeo `playerConfig` / CCV `ccv$serverData`），本页裸分片按 B-205 默认隐藏 | **2026-12-04**（Stealthy 抓取核对，2 个内嵌 Vimeo 帧） | [behance](behance/README.md) |
 | Adobe CCV | `ccv` | L1 | Behance 作品页的自有视频是 `www-ccv.adobe.io/v1/player/ccv/<ID>/embed` 的播放器 iframe；iframe 内联全局 `ccv$serverData` 带 `m3u8URL`/`mp4URL`/海报/时长；只声明 `pageData` 与直链放宽，子帧通道读取 | **2026-12**（2026-12-05 实测证据：iframe 全局 + 直链 GET 200 + ffprobe，未在本机复测） | [ccv](ccv/README.md) |
-| 微信视频号 | `wechat-channels` | L2 | 需代理捕获与专用解密；媒体 CDN 必须绕过代理 | **尚未移植** | [docs/06-WECHAT.md](../docs/06-WECHAT.md) |
+| 微信视频号 | `wechat-channels` | 桌面端 `builtin`（**不是** L2） | 页面脚本运行时才算出媒体地址，DOM 里没有可下载地址：靠本机代理的**捕获会话**（终止 TLS 注入 bridge + 媒体 CDN 绕过代理），适配器只声明捕获域名与处理器名，不解析下载 | **尚未核对**（`updatedFor: null`；字段来自 [14 §5.7](../docs/14-SITE-ADAPTERS.md) 的规范声明，没有旧实现可移植） | [wechat-channels](wechat-channels/README.md) |
 
 「最后核对」指**按真实页面人工验证过**的时间。旧实现还原出来的适配器一律为「尚未核对」，因为旧行为不等于新架构下已验证的行为。
 
@@ -31,6 +31,8 @@
 | 抖音 | `tests/js/test_adapter_douyin.js`（声明层字段、匹配、身份、标题、源约束） |
 | 哔哩哔哩 | `tests/js/test_adapter_bilibili.js`（身份夹具、`__playinfo__` DASH 流目录、`durl` 兜底、DRM、封面兜底） |
 | Vimeo / Instagram | `tests/js/test_adapter_page_data.js`（F 组遍历 `adapters/*/adapter.json` 与生成物逐字比对；`pageData` 路径方言与流目录整形同在该文件） |
+
+视频号（2026-12-13，桌面端 `builtin`，`surface: "capture"`）没有扩展侧行为可测：`tests/js/test_adapter_wechat_channels.js` 断言的是「生成物里没有它、扩展源码里没有那三个捕获域名」（A-123 / T-ADP-11 / T-ADP-12 的扩展侧形式）；桌面侧的加载与校验在 `internal/adapter/surface_test.go` 与 `internal/adapter/wechat_channels_test.go`。
 
 阶段 4 的 Behance / Adobe CCV 同样只跑离线夹具：`tests/js/test_adapter_behance.js`（身份、og 元数据、`capture` 不再含 `allowUnboundStream`）、`tests/js/test_adapter_ccv.js`（iframe 身份、`ccv$serverData` 的 m3u8/mp4/时长/海报候选）。
 

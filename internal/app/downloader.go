@@ -28,6 +28,18 @@ type planRunner struct {
 	store  *store.DB
 }
 
+// runnerWiring 是下载引擎**装配期**观测到的取字节路径（[17 §4.3] 的 `proxy_mode`）。
+//
+// 它在 Bootstrap 里定格一次：引擎的 HTTP 客户端就是那时构造的，之后不再重读——
+// 界面与诊断导出展示的必须是「引擎实际怎么走」，而不是「此刻系统设置是什么」；
+// 用户中途改了代理时两者会不同，展示后者会骗人（[12 §3.3]）。
+type runnerWiring struct {
+	// ProxyURL 是解析出的系统代理地址（无代理为空）。
+	ProxyURL string
+	// ProxyMode 是本次取字节的代理路径：`system` 或 `direct`（[media.ProxyModeSystem]）。
+	ProxyMode string
+}
+
 // newPlanRunner 构造适配器。
 //
 // 系统代理在这里注入（B-314 前半句："桌面下载按任务读取 Windows 系统代理"）。
@@ -37,10 +49,11 @@ type planRunner struct {
 // pageHints 是站点适配器给页面解析的提示（[14 §5]、[05 §4.2]）；nil 表示没有
 // 可用声明，引擎退回通用行为。
 //
-// 第二个返回值是解析出的系统代理地址（无代理为空），交给 `service.Deps.ProxyURL`
-// 做创建期 DNS 预检的放行判据——**同一个值**既注入 FFmpeg 子进程
-// （[media.Options.ProxyURL]），也用于 service 的判断，避免两处读到不同的代理。
-func newPlanRunner(tools *media.Toolset, db *store.DB, pageHints media.PageHints) (*planRunner, string, error) {
+// 第二个返回值是装配期观测到的取字节路径（[runnerWiring]）：代理地址交给
+// `service.Deps.ProxyURL` 做创建期 DNS 预检的放行判据——**同一个值**既注入 FFmpeg
+// 子进程（[media.Options.ProxyURL]），也用于 service 的判断，避免两处读到不同的代理；
+// 代理模式则交给 `MediaHealth` 与诊断导出展示（[04 §3.2]、[09 §3.5]）。
+func newPlanRunner(tools *media.Toolset, db *store.DB, pageHints media.PageHints) (*planRunner, runnerWiring, error) {
 	client, proxyMode, proxyURL := systemProxyClient()
 	engine, err := media.New(tools, media.Options{
 		HTTPClient: client,
@@ -49,9 +62,9 @@ func newPlanRunner(tools *media.Toolset, db *store.DB, pageHints media.PageHints
 		ProxyURL:   proxyURL,
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, runnerWiring{}, err
 	}
-	return &planRunner{engine: engine, store: db}, proxyURL, nil
+	return &planRunner{engine: engine, store: db}, runnerWiring{ProxyURL: proxyURL, ProxyMode: proxyMode}, nil
 }
 
 // adapterDirName 是随程序分发的适配器目录名（[14 §5.3]：扫描它下面的一级子目录）。
@@ -67,20 +80,38 @@ const adapterDirName = "adapters"
 // ——只写进 core.warnings，然后由 UI/日志展示（README 设计原则：不静默降级）。
 // 返回 nil 表示"没有可用声明"，引擎于是走 [05 §4.2] 的通用失败码。
 func (c *Core) loadAdapters(exePath string) media.PageHints {
-	hints, warning := loadPageHintsFrom(filepath.Join(filepath.Dir(exePath), adapterDirName))
+	set, warning := loadAdapterSet(filepath.Join(filepath.Dir(exePath), adapterDirName))
 	if warning != "" {
 		c.warnings = append(c.warnings, warning)
 	}
-	return hints
+	// 集合本身留在 Core 上：捕获子系统要读它声明的主机（[14 §5.7]），诊断导出与
+	// `SitesList` 要读它的核对状态——与页面提示同源，不各加载一次。
+	c.adapterSet = set
+	if set == nil {
+		return nil
+	}
+	return adapterHints{set: set}
 }
 
-// loadPageHintsFrom 是加载步骤的可测核心：给定适配器根目录，返回提示实现
-// 与一句可展示的降级说明（空串 = 一切正常，没有任何降级）。
+// loadPageHintsFrom 把声明集合适配成 media 层的页面提示（[14 §5]、[05 §4.2]）。
+//
+// 加载失败时返回 (nil, 降级说明)：调用方据此退回 [05 §4.2] 的通用失败码，
+// 并且**不**把捕获主机、核对状态之类的东西当成「空集合」报出去（[12 §3.3]）。
+func loadPageHintsFrom(root string) (media.PageHints, string) {
+	set, warning := loadAdapterSet(root)
+	if set == nil {
+		return nil, warning
+	}
+	return adapterHints{set: set}, warning
+}
+
+// loadAdapterSet 是加载步骤的可测核心：给定适配器根目录，返回声明集合与一句
+// 可展示的降级说明（空串 = 一切正常，没有任何降级）。
 //
 // 为什么把"警告文案"和日志一起在这里产生：A-116 要求加载失败**必须报错并指出
 // 文件路径**，路径只出现在 `adapter.Load` 的错误里——这里把它同时交给日志和
 // 用户可见的警告，才不会在某一侧丢掉定位信息。
-func loadPageHintsFrom(root string) (media.PageHints, string) {
+func loadAdapterSet(root string) (*adapter.Set, string) {
 	set, err := adapter.Load(root)
 	if err != nil {
 		// err 里带着目录/文件路径（A-116），两个出口都用它的原文。
@@ -89,7 +120,7 @@ func loadPageHintsFrom(root string) (media.PageHints, string) {
 	}
 	// 只报数量：适配器 id 列表会随分发内容变化，逐条铺开没有诊断价值（[12 §3.3]）。
 	slog.Info("站点适配器已就绪", "component", "adapter", "event", "adapters_ready", "count", set.Len())
-	return adapterHints{set: set}, ""
+	return set, ""
 }
 
 // adapterHints 把站点适配器集合适配成 media 层的页面解析提示（[14 §5] 的

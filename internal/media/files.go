@@ -90,7 +90,15 @@ func (d *Downloader) cleanupAfterFailure(req Request, dirs workDirs, cause error
 			code == CodeOutputNoStreams ||
 			code == CodeOutputNoVideo ||
 			code == CodeOutputNoAudio ||
-			code == CodeOutputDurationMismatch))
+			code == CodeOutputDurationMismatch ||
+			// 视频号的交付前置校验失败（[06 §8.3]）：不只不交付，连结果都要删掉。
+			// 留着的后果比别的路径更重——声明大小不符的分片下次会被当作“续传起点”，
+			// 于是同一份错字节会一路走到交付。
+			code == CodeWechatSizeMismatch ||
+			code == CodeWechatOriginalResolutionMismatch ||
+			code == CodeWechatQualityResolutionMismatch ||
+			code == CodeWechatIncomplete ||
+			code == CodeWechatKeyInvalid))
 
 	if !removeTemp {
 		return

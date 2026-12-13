@@ -154,7 +154,7 @@ Eagle 客户端与熔断、导入与补导、指纹去重、保留期清理。**
 
 ### 阶段 5 · 视频号
 
-捕获子进程、管道协议、MITM 代理、证书、bridge 注入与拦截、候选与绑定、画质策略、解密。**门禁**：全部 T-WX-*、ST-1、ST-2。**M5 单独标记为未通过。**
+**状态：进行中（2026-12-13 开工）。** 捕获子进程、管道协议、MITM 代理、证书、bridge 注入与拦截、候选与绑定、画质策略、解密；规范见 [06](06-WECHAT.md)、[04 §5](04-INTERFACES.md) 与 [ADR-005](adr/ADR-005-wechat-capture.md)。**门禁**：全部 T-WX-*、ST-1、ST-2。**M5 单独标记为未通过。**
 
 ### 阶段 6 · UI 打磨
 
@@ -162,7 +162,7 @@ Eagle 客户端与熔断、导入与补导、指纹去重、保留期清理。**
 
 ### 阶段 7 · 安装与发布
 
-Inno Setup 安装器（`installer/setup.iss`）、覆盖升级、卸载、检查更新（**不含**静默自动更新）、构建脚本、载荷扫描。**门禁**：全部 T-REL-*、T-STB-*。
+Inno Setup 安装器（`installer/setup.iss`）、覆盖升级、卸载、检查更新（**不含**静默自动更新）、构建脚本（`tools/Build-Installer.ps1` 打包；捕获子进程由 `build/build-capture.ps1` 产出并与主 exe 同目录）、载荷扫描。**门禁**：全部 T-REL-*、T-STB-*。
 
 ### 阶段 8 · 发布验证
 
@@ -199,11 +199,15 @@ Inno Setup 安装器（`installer/setup.iss`）、覆盖升级、卸载、检查
 
 ### 7.6 阶段 5 前必须解决
 
-`06 W1` `spec` 全部取值（验证 H1）；`06 W2` `original_url` 字段（验证 H2）；`06 W3` 详情页原画入口（验证 H3）；`06 W4` `originalInfo` 结构（验证 H5）；`06 W5` 详情签发流程完整字段；`06 W6` ISAAC64 测试向量来源；`06 W7` 加密长度是否恒为 131072；`06 W8` 短文件与明文前缀处理；`06 W9` bridge `session` 标识生成与有效期；`06 W10` PAC/WPAD 解析实现方式；`06 W11` `decode_key` → ISAAC64 密钥/IV 的派生规则（**不补就写不了解密函数**）；`06 W12` 高清资产的签发接口与完整参数（**可能无定论**；外部研究资料也未能解决，见 [15 §3.3](15-UPSTREAM.md)）。
+**已定**（2026-12-13）：`06 W9` bridge 会话标识（= 代理实例一次性随机值，停止即失效）；`06 W10` PAC/WPAD 解析（WinHTTP `WinHttpOpen` + `WinHttpGetProxyForUrl`，只接受 NAMED_PROXY，失败即报错不静默）；`06 W11` `decode_key` → ISAAC64 派生（种子即 `decode_key`，无 KDF/IV/盐，字节级规则与向量见 [06 §8.1](06-WECHAT.md)）。
+**部分落定**：`06 W1`（`fileFormat` 原样透传，真实取值域未采样）；`06 W2`（无 `original_url`，等价物是最小地址与页面重新签发地址）；`06 W3`（入口链已知，**未证明返回高清**）；`06 W5`（运行期复制真实 payload 模板）；`06 W6`（向量来自参考实现，未独立核对 Jenkins 原版）；`06 W7`（写死 131072，无样本统计）；`06 W8`（短文件整段解密、`0`/缺失=明文、不支持变长前缀）。
+**不能回答**：`06 W4`（参考实现无 `originalInfo`）。
+**无定论**：`06 W12` 高清资产的签发接口与完整参数——外部研究资料也未能解决（[15 §3.3](15-UPSTREAM.md)）；不得据此宣称高清。
+> 逐条状态与依据见 [06 §12](06-WECHAT.md)；本表只登记「何时必须解决」，不复述细节。
 
 ### 7.7 阶段 6 前必须解决
 
-`04 I7` 预览资源加载方式；`07 E5` ~~弹窗是否统一视觉~~ **已定**：与桌面端共用 token（[07 AD-9](07-EXTENSION.md)）；`09 U2` 下载页摘要字段与排序；`09 U3` ~~侧边栏视觉度量~~ **已定**：见 [09 §4.6](09-UI.md)；`09 U4` 窗口最小尺寸与多显示器 DPI；`09 U5` 诊断导出格式与字段；`09 U6` 是否复用旧图标；`09 U7` ~~更新提示呈现位置~~ **已定**：in-app 提示，不抢焦点（B-812）；**`02 B-810` 托盘气泡通知的实现方式** —— **已定并落地（2026-12-10）**：选**「引入 Windows toast」**这条路（不是换托盘库）。阶段 2 实测发现：`fyne.io/systray@v1.12.2` **没有任何通知 API**，全库无 `ShowMessage`/`Notify`/`NIF_INFO`，且其 `Shell_NotifyIcon` 的 `nid` 与窗口句柄未导出、无法在库外补发；因此托盘库保持不变（仍只管图标与菜单），通知另用 Windows 原生 toast 实现。落点：平台层 `internal/platform/notify.go` + `notify_windows.go` + `notify_other.go` 导出 `Notify(title, message, folder string) error`；业务层 `internal/service/plans_notify.go`（`Deps.Notifier`、2 秒合并窗口、只在写库成功后入队）；装配层 `internal/app/app.go` 注入 `Notifier: platform.Notify`。依赖变更按 [12 §8.2](12-CONVENTIONS.md) 登记（`git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3`，Unlicense OR MIT，见 [15 §4.3](15-UPSTREAM.md)）；它与 [07 §1.1](07-EXTENSION.md) 的固定 ID **无关**，不影响"无登录无配对"路线。
+`04 I7` 预览资源加载方式；`07 E5` ~~弹窗是否统一视觉~~ **已定**：与桌面端共用 token（[07 AD-9](07-EXTENSION.md)）；`09 U2` 下载页摘要字段与排序；`09 U3` ~~侧边栏视觉度量~~ **已定**：见 [09 §4.6](09-UI.md)；`09 U4` 窗口最小尺寸与多显示器 DPI；`09 U5` ~~诊断导出格式与字段~~ **已定**：诊断导出＝**单文件 JSON**，分组与脱敏见 [09 §3.5](09-UI.md)，绑定 `DiagnosticsExport`（[04 §3.3.9](04-INTERFACES.md)）；`09 U6` 是否复用旧图标；`09 U7` ~~更新提示呈现位置~~ **已定**：in-app 提示，不抢焦点（B-812）；**`02 B-810` 托盘气泡通知的实现方式** —— **已定并落地（2026-12-10）**：选**「引入 Windows toast」**这条路（不是换托盘库）。阶段 2 实测发现：`fyne.io/systray@v1.12.2` **没有任何通知 API**，全库无 `ShowMessage`/`Notify`/`NIF_INFO`，且其 `Shell_NotifyIcon` 的 `nid` 与窗口句柄未导出、无法在库外补发；因此托盘库保持不变（仍只管图标与菜单），通知另用 Windows 原生 toast 实现。落点：平台层 `internal/platform/notify.go` + `notify_windows.go` + `notify_other.go` 导出 `Notify(title, message, folder string) error`；业务层 `internal/service/plans_notify.go`（`Deps.Notifier`、2 秒合并窗口、只在写库成功后入队）；装配层 `internal/app/app.go` 注入 `Notifier: platform.Notify`。依赖变更按 [12 §8.2](12-CONVENTIONS.md) 登记（`git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3`，Unlicense OR MIT，见 [15 §4.3](15-UPSTREAM.md)）；它与 [07 §1.1](07-EXTENSION.md) 的固定 ID **无关**，不影响"无登录无配对"路线。
 > 本组原有 `09 U8 ~ U13`（默认主题是否跟随系统、字体字距、窗口装饰形态、交通灯位置与配色、侧栏材质色），**均已解决或作废**：`U8` 定为不跟随系统；`U9 ~ U13` 随「macOS 原生取向」方案被否决而作废（[09 §4.1](09-UI.md)）。它们仍留在 [09 §9](09-UI.md) 并标注状态，以便追溯。
 > 阶段 1 的前端工作清单另见 [16 §7](16-FRONTEND.md) 的 `F1` ~ `F4`（测试框架、状态管理、路由、组件原语）——它们决定工程骨架，与上面的 `12 Z1`/`12 Z2` 同批解决。
 

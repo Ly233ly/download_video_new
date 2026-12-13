@@ -66,7 +66,7 @@ const (
 	CodePlanNotImportable     = "plan_not_importable"
 	CodeOutputNameExhausted   = "output_name_exhausted"
 	CodeOpenFolderUnavailable = "open_folder_unavailable"
-	// CodeAutostartUnavailable 表示开机自启没有写进系统（[09 §3.5] 的启动项）。
+	// CodeAutostartUnavailable 表示开机自启没有写进系统（[09 §3.3] 的启动项）。
 	// 常见原因是注册表被组策略/安全软件拦截，或程序路径读取失败；
 	// 它是**输入类不重试**：用户再点一次保存通常还是同样的结果，界面要保留开关原值。
 	CodeAutostartUnavailable = "autostart_unavailable"

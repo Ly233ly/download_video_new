@@ -11,7 +11,13 @@ vi.mock('../bindings', () => ({
   // 顶栏的 Eagle pill 读真实健康快照（B-809）；这里给「没连上」，验证它不假装可用。
   appStatus: vi.fn(async () => ({
     ok: true,
-    value: { service: 'liudi-desktop', version: '2.0.0', apiProtocol: 1, eagleAvailable: false, mediaToolsReady: true },
+    value: {
+      service: 'liudi-desktop',
+      version: '2.0.0',
+      apiProtocol: 1,
+      eagleAvailable: false,
+      mediaToolsReady: true,
+    },
   })),
 }));
 
@@ -88,5 +94,29 @@ describe('应用外壳', () => {
     // 状态要等一次真实探测回来，不能首帧就断言（首帧是「正在检测」）。
     expect(await screen.findByText('Eagle 未连接 · 下载可用')).toBeInTheDocument();
     expect(screen.queryByText('Eagle 已连接')).not.toBeInTheDocument();
+  });
+
+  // 反向断言：视频号页不再是占位页（[09 §3.2]）。绑定被整体替换成只有主题相关的五个导出，
+  // 所以这里只验证「渲染的是真实实现」，不验证数据。
+  it('视频号页渲染真实实现而非占位页（[09 §3.2]）', () => {
+    render(<AppShell />);
+
+    fireEvent.click(screen.getByRole('button', { name: '视频号' }));
+
+    expect(screen.getByRole('heading', { name: '视频号' })).toBeInTheDocument();
+    expect(screen.getByText('捕获状态')).toBeInTheDocument();
+    expect(screen.queryByText('功能尚未实现。')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^该页面属于/)).not.toBeInTheDocument();
+  });
+
+  it('导出诊断信息页渲染真实实现而非占位页（[09 §3.5]）', () => {
+    render(<AppShell />);
+
+    fireEvent.click(screen.getByRole('button', { name: '导出诊断信息' }));
+
+    expect(screen.getByRole('heading', { name: '导出诊断信息' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制诊断' })).toBeInTheDocument();
+    expect(screen.queryByText('功能尚未实现。')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^该页面属于/)).not.toBeInTheDocument();
   });
 });

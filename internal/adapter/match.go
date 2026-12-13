@@ -13,6 +13,10 @@ import (
 //
 // host 可以是带端口的 `www.example.com:443`（会去掉端口），大小写不敏感。
 // 返回 nil 只发生在集合里没有 generic 时——正常分发的集合一定带它。
+//
+// **`surface: "capture"` 的适配器不参与匹配**（[14 §5.7] A-123）：它们声明的域名只
+// 记录"捕获侧负责哪些主机"，不改变页面地址交给谁解析（A-118）。它们因此也不会与
+// 下载适配器抢同一个域名，命中一律回落到能服务的适配器或 generic。
 func (s *Set) Match(host string) *Adapter {
 	name := normalizeHost(host)
 	if name == "" {
@@ -23,6 +27,9 @@ func (s *Set) Match(host string) *Adapter {
 	bestExact := false
 	for i := range s.adapters {
 		candidate := &s.adapters[i]
+		if candidate.IsCaptureOnly() {
+			continue
+		}
 		exact, ok := candidate.matches(name)
 		if !ok {
 			continue

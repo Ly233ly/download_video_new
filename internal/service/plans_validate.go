@@ -44,6 +44,11 @@ type planSource struct {
 	// `stream_plan` 投影里没有地址（[03 §2.1.1]），重启后取不回它们——
 	// 这正是 [05 §9] 规定"重启后只有能重新解析的路径才继续调度"的原因。
 	tracks []StreamTrack
+	// wechat 是视频号的会话上下文（解密键、档位声明、声明大小与其他签名地址）。
+	//
+	// 与 mediaURL 同理**只在内存**：它含解密键，落盘即违反 B-722。重启后取不回它，
+	// 因此 [rebuildSource] 对视频号一律返回 false（[05 §9] 的 context_expired）。
+	wechat *WechatContext
 }
 
 // StreamTrack 是 [03 §2.1] 的 stream_plan 元素：描述所选轨道与质量档位。
@@ -82,6 +87,15 @@ type WechatContext struct {
 	DecodeKey string
 	// DeclaredSize 是 feed 声明的字节数，用于完成后的字节比对（[06 §6.3]）。
 	DeclaredSize int64
+	// DeclaredWidth / DeclaredHeight 是 feed 对所选档声明的分辨率（[06 §6.1] 的 spec[]）。
+	// 0 表示未声明：下载期**不做**明确档分辨率比对（[05 §6.2]：不猜）。
+	DeclaredWidth  int
+	DeclaredHeight int
+	// AlternativeURLs 是**同一签名资产**的其他内存地址（[06 §8.2]）。
+	//
+	// 下载引擎只在“主机/端口/路径一致 + encfilekey 与 token 一致 + 有声明字节数”时
+	// 才会使用它们（见 media.sameWechatAsset）；与 URL 同级敏感，**只在内存**。
+	AlternativeURLs []string
 	// SessionID 标识签发该地址的捕获会话，用于判断上下文能否重建（[05 §9]）。
 	SessionID string
 }
@@ -225,6 +239,7 @@ func (s *Service) validateCreatePlan(ctx context.Context, req CreatePlanRequest)
 			mediaURL: target.String(),
 			headers:  cloneHeaders(req.Headers),
 			tracks:   cloneTracks(req.Tracks),
+			wechat:   cloneWechatContext(req.Wechat),
 		},
 	}, nil
 }
@@ -662,6 +677,21 @@ func cloneTracks(tracks []StreamTrack) []StreamTrack {
 	cloned := make([]StreamTrack, len(tracks))
 	copy(cloned, tracks)
 	return cloned
+}
+
+// cloneWechatContext 复制视频号上下文：调用方之后改原对象不得影响已创建的计划。
+//
+// 这里必须是**深拷贝**（含 AlternativeURLs 切片）：它是秘密边界上唯一一份副本，
+// 与原对象共享底层数组会让“已经登记的计划”静默跟着调用方变化。
+func cloneWechatContext(ctx *WechatContext) *WechatContext {
+	if ctx == nil {
+		return nil
+	}
+	cloned := *ctx
+	if len(ctx.AlternativeURLs) > 0 {
+		cloned.AlternativeURLs = append([]string(nil), ctx.AlternativeURLs...)
+	}
+	return &cloned
 }
 
 func validMediaKind(kind string) bool {

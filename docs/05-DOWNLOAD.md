@@ -403,6 +403,14 @@ queued ──► running：phase（downloading → merging → validating）随�
 | 视频号字节数与声明不符 | `wechat_size_mismatch` |
 | 视频号下载不完整 | `wechat_incomplete` |
 
+**视频号三项校验的触发条件（2026-12-13 补）**：
+
+| 码 | 触发条件 | 边界 |
+| --- | --- | --- |
+| `wechat_incomplete` | 响应**实读字节 < `Content-Length`**（传输不完整） | 与 `wechat_size_mismatch` 不同：后者是「实得文件长度 ≠ feed 声明字节数」；两者都不可重试，且都删除临时结果 |
+| `wechat_quality_resolution_mismatch` | 明确档的 FFprobe 实测分辨率与**所选档位声明的分辨率**不符 | 声明分辨率来自计划上下文 `DeclaredWidth` / `DeclaredHeight`（取 `spec[].width/height`）；**为 0 表示未声明，此时该项校验跳过**，不猜默认值 |
+| `wechat_original_resolution_mismatch` | 原画路径：字节数通过但 FFprobe 分辨率不符（[06 §8.3](06-WECHAT.md) 的双验真） | 失败即删除结果、**不降级交付 720p** |
+
 ### 6.1 时长容差
 
 时长校验必须带容差，阈值必须在**阶段 3** 用真实样本测定（见 §12 `N1`），**不得凭猜测写死**。

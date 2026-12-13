@@ -108,6 +108,30 @@ const (
 	CodeSubtitleTooLarge Code = "subtitle_too_large"
 )
 
+// 视频号类（[05 §7.1]/[05 §7.2]、[06 §8]）。
+//
+// 这些码与 internal/service 里的同名常量**必须逐字一致**（[05 §7.4]、[12 §2]）：
+// 两处各写一份是既有事实（本包在引擎边界上，service 在计划边界上），
+// 但字面量与中文消息必须完全对得上，否则同一个失败会显两种文案。
+const (
+	// CodeWechatDownloadFailed：视频号取字节失败（[05 §7.1]，**可重试**）。
+	CodeWechatDownloadFailed Code = "wechat_download_failed"
+	// CodeWechatSpecInvalid：画质档位非法（[05 §7.2] 的创建期校验码）。
+	CodeWechatSpecInvalid Code = "wechat_spec_invalid"
+	// CodeWechatKeyInvalid：解密信息非法（[06 §8.1] 的 D1）。
+	CodeWechatKeyInvalid Code = "wechat_key_invalid"
+	// CodeWechatOriginalUnverifiable：原画缺同响应配对的证据，无法验证（[06 §6.3]）。
+	CodeWechatOriginalUnverifiable Code = "wechat_original_unverifiable"
+	// CodeWechatOriginalResolutionMismatch：原画分辨率双验真未通过（[05 §6.2]、B-713）。
+	CodeWechatOriginalResolutionMismatch Code = "wechat_original_resolution_mismatch"
+	// CodeWechatQualityResolutionMismatch：明确档分辨率与 feed 声明不符（[05 §6.2]）。
+	CodeWechatQualityResolutionMismatch Code = "wechat_quality_resolution_mismatch"
+	// CodeWechatSizeMismatch：实得字节数与 feed 声明不符（[06 §8.3]）。
+	CodeWechatSizeMismatch Code = "wechat_size_mismatch"
+	// CodeWechatIncomplete：视频号字节没有下载完整（[05 §6]）。
+	CodeWechatIncomplete Code = "wechat_incomplete"
+)
+
 // codeMessages 是错误码的**可安全展示的中文消息**（[05 §7.4]）。
 //
 // 硬性要求：**不得包含路径、URL 或秘密**（[12 §3.3] 的 E3）。
@@ -129,7 +153,15 @@ var codeMessages = map[Code]string{
 	CodeSubtitleDownloadFailed:   "字幕没有下载完成，请稍后重试",
 	CodeSubtitleTooLarge:         "字幕文件超过 50 MB，无法下载",
 	// 与 internal/service 的同名消息**必须逐字一致**（[05 §7.4]）。
-	CodeRedirectCrossOrigin: "下载地址跳转到了不同来源，已中止以保护请求凭据",
+	CodeRedirectCrossOrigin:              "下载地址跳转到了不同来源，已中止以保护请求凭据",
+	CodeWechatDownloadFailed:             "视频号下载失败",
+	CodeWechatSpecInvalid:                "视频号画质档位无效",
+	CodeWechatKeyInvalid:                 "视频号解密信息无效",
+	CodeWechatOriginalUnverifiable:       "无法验证原画，请改选明确档位",
+	CodeWechatOriginalResolutionMismatch: "原画分辨率校验未通过",
+	CodeWechatQualityResolutionMismatch:  "分辨率与所选档位不符",
+	CodeWechatSizeMismatch:               "文件大小与声明不符",
+	CodeWechatIncomplete:                 "视频号文件不完整",
 }
 
 // Message 返回错误码的可安全展示消息（[05 §7.4]）。
@@ -213,7 +245,7 @@ func CodeOf(err error) (Code, bool) {
 // 免得调用方各自维护一份码表副本（[12 §2] 的"一处事实，一处定义"）。
 func Retryable(code Code) bool {
 	switch code {
-	case CodeDownloadFailed, CodePageResolveFailed, CodeSubtitleDownloadFailed:
+	case CodeDownloadFailed, CodePageResolveFailed, CodeSubtitleDownloadFailed, CodeWechatDownloadFailed:
 		return true
 	default:
 		return false

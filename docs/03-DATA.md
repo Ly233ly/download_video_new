@@ -354,9 +354,11 @@ CREATE TABLE IF NOT EXISTS site_rules (
 | `Authorization` 请求头 |
 | 完整签名 URL 及其 query（`sign` `token` `encfilekey` `hy` `idx` `basedata`） |
 | 视频号 `decode_key` 与解密键 |
+| 视频号捕获会话上下文：媒体 URL、`encfilekey`、`token`、`sessionId`、封面 URL |
 | TLS 会话密钥 |
 
 **允许落盘**：程序自己的产物路径（`final_path`、`preview_path`、`jobs.file_path`）、归一化后的页面地址、可读质量标签。
+**视频号候选的落盘范围**：`variants[]` 只落非秘密字段（档位 ID、标签、宽高、字节数、`deliverySpec`）；媒体地址、`decodeKey`、`encfilekey`、`token` 与 `sessionId` **只驻内存**，停止捕获即清空（B-721、B-722、[06 §4.1](06-WECHAT.md)）。
 **开发者调试采集（`debug/`）是唯一显式例外**：用户在扩展设置页**显式开启**调试模式后，`debug/capture-*.jsonl` 会记录**完整值**——Cookie / `Authorization` / 完整签名 URL（含 query）/ 请求头值 / `document.cookie` / Web Storage / 页面 HTML 等（完整清单与上限见 [04 §2.7](04-INTERFACES.md)、[12 §4.3](12-CONVENTIONS.md)）。原因是半脱敏快照无法定位签名、Cookie 或请求头相关问题。**业务表、索引、迁移日志、普通日志与其它诊断导出仍严格遵守上面的禁止记录规则**。落盘文件是**敏感文件**：只允许本地排障，不要分享、不要提交仓库、不要贴到 issue/聊天；排障后建议清空 `debug/` 目录。**有条件允许**：为把凭据传给外部工具而创建的临时文件。必须满足：位于程序自己的临时目录、权限收紧、用后立即删除、不放入命令行。这是功能需要，不是绝对禁令的例外。
 
 > 说明：简化前曾把"用户绝对路径"也列入禁止范围，这与必须持久化文件路径相冲突。现在明确区分：**路径可以落盘，也可以出现在本地日志中便于排错，但不得进入诊断导出与用户可见错误消息**。

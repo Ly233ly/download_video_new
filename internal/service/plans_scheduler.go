@@ -30,6 +30,12 @@ type DownloadRequest struct {
 	MediaURL string
 	// Headers 是会话上下文（Cookie / Authorization 等）。同样只在内存（B-303）。
 	Headers map[string]string
+	// Wechat 是视频号的会话上下文（解密键、档位声明与其他签名地址）；nil 表示不是视频号。
+	//
+	// 与 Headers 同级敏感：**只在内存**（[03 §6]、B-722）。本包不记录、不持久化，
+	// 也不在改路时把它带给别的路径——视频号本来就没有备胎（[05 §4.0]）。
+	// `json:"-"` 是第二道闸：任何序列化都不得把解密键写出去（B-722）。
+	Wechat *WechatContext `json:"-"`
 
 	MediaKind       string
 	OutputName      string
@@ -320,6 +326,11 @@ func rebuildSource(plan store.Plan) (planSource, bool) {
 		return planSource{}, false
 	}
 	switch plan.MediaKind {
+	case store.PlanMediaWechat:
+		// 视频号的地址、解密键与档位声明**只在内存**（B-721/B-722）：重启后只剩
+		// 归一化且去敏感的 source_url，既拿不到解密键、也证明不了原画，无法重建。
+		// 因此一律 false —— 上层按 [05 §9] 落 context_expired，让用户重新捕获。
+		return planSource{}, false
 	case store.PlanMediaDirect, store.PlanMediaHLS, store.PlanMediaDASH, store.PlanMediaPage:
 		// 不带 Headers：会话凭据本来就不落盘，重启后无法恢复（B-303/B-722）。
 		return planSource{mediaURL: plan.SourceURL}, true
@@ -697,6 +708,7 @@ func (s *Service) executePlan(
 			PlanID:          plan.ID,
 			MediaURL:        mediaURL,
 			Headers:         source.headers,
+			Wechat:          source.wechat,
 			MediaKind:       resolved,
 			OutputName:      plan.OutputName,
 			OutputContainer: plan.OutputContainer,

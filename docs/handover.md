@@ -1,14 +1,14 @@
 # 交接文档：留底下载器 2.0
 
-> **写于**：2026-10-18（2026-12-02 更新）。本文件记**现场状态与动作**；规范见 `docs/01`~`docs/17`（[CONTEXT.md](../CONTEXT.md) 是入口），与规范冲突以规范为准。
-> **当前状态**：A+B 验证协议、新片场/抖音扩展支持、扩展 UI 16 项、抖音分轨合并等均已完成（证据见 [17-VERIFICATION.md](17-VERIFICATION.md)）；**没有进行中的任务**，从 §10 的下一步开始。
+> **写于**：2026-10-18（2026-12-13 更新：阶段 5 视频号捕获与「导出诊断信息」的部署 / 门禁 / git 状态与 §10 下一步；此前为 2026-12-13、2026-12-02）。本文件记**现场状态与动作**；规范见 `docs/01`~`docs/17`（[CONTEXT.md](../CONTEXT.md) 是入口），与规范冲突以规范为准。
+> **当前状态**：A+B 验证协议、新片场/抖音扩展支持、扩展 UI 16 项、抖音分轨合并等均已完成（证据见 [17-VERIFICATION.md](17-VERIFICATION.md)）；**2026-12-13 新增 §11：视频号「不会捕获」的根因、已定契约与实现清单——接手先看 §11（规范 + 后端 + 前端已实现，自动门禁全绿，**真机未验**）**；其余从 §10 的下一步开始。
 
 ## 1. 三十秒上手
 
 - **项目根**：`E:\AIWork\DSH\download_refactor`（旧文档的 `E:\DSH\download_refactor` 是空壳目录，实际代码只有前者）。
 - **它是什么**：Windows 桌面下载器（Wails v2 + Go + React/TS）+ Chrome 扩展（MV3）。扩展只负责**发现媒体并把候选交给本机桌面端**；下载、合并、导入 Eagle 全在桌面端；本机 API 只监听 `127.0.0.1`。
 - **用户当前诉求**：站点逐个收口——`新片场`、`bilibili`、`站酷`、`douyin`、`vimeo`、`behance`、`instagram` 必须能抓能下。**进度：新片场、B 站、站酷、抖音、Vimeo（观看页）、Behance（内嵌 Vimeo + Adobe CCV）已端到端成功**（除 Vimeo/Behance 为 2026-12-05 用户真机确认外，其余亦真机验证），**仅 Instagram 扩展候选待真机**（其后端双轨合并已 E2E 通过）。抓取走声明式适配器（[14](14-SITE-ADAPTERS.md)），**不要改公共发现代码让某个站点通过**。
-- **不要提交 git**：用户明确要求（多轮重申）。工作区约 100+ 项脏改动全部保留（见 §9）。
+- **不要提交 git**：用户明确要求（多轮重申，见 AGENTS.md §4）。**工作区未提交**——阶段 5（视频号捕获）与「导出诊断信息」的全部改动按用户要求留在工作区（见 §9）。
 
 ## 2. 本机现场（以实际为准）
 
@@ -107,7 +107,7 @@ Get-Content "$env:LOCALAPPDATA\LiudiDownloader\api-port.json" -Encoding UTF8
 $root = 'E:\AIWork\DSH\download_refactor'
 $dst  = 'C:\Users\MSI\AppData\Local\Programs\LiudiDownloader'
 
-cd $root ; wails build -s
+cd $root ; wails build -s   # postBuildHooks 会一并产出 build\bin\liudi-capture.exe（阶段 5）
 # 改过 adapters/*/adapter.json 必须先重新生成扩展侧声明：
 & '.\build\gen-site-adapters.ps1'
 
@@ -115,13 +115,15 @@ Get-Process | Where-Object { $_.ProcessName -like '*留底*' } | Stop-Process -F
 $exe = Join-Path $dst '留底下载器.exe'
 Copy-Item -LiteralPath $exe -Destination (Join-Path $dst ('backup-exe-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.exe')) -Force
 Copy-Item -LiteralPath (Join-Path $root 'build\bin\留底下载器.exe') -Destination $exe -Force
+# 捕获子进程（阶段 5）：必须与主 exe 同目录，缺失时「开始捕获」报 capture_spawn_failed
+Copy-Item -LiteralPath (Join-Path $root 'build\bin\liudi-capture.exe') -Destination (Join-Path $dst 'liudi-capture.exe') -Force
 # 扩展与适配器（改过 extension/ 或 adapters/ 必须做）
 robocopy (Join-Path $root 'extension') (Join-Path $dst 'extension') /MIR /NJH /NJS /NP /NDL
 robocopy (Join-Path $root 'adapters') (Join-Path $dst 'adapters') /MIR /NJH /NJS /NP /NDL
 
 Start-Process -FilePath $exe -WorkingDirectory $dst
 Get-Content "$env:LOCALAPPDATA\LiudiDownloader\logs\liudi.log" -Tail 10 -Encoding UTF8
-# 期望：restore_checked → tools_ready → adapters_ready count=6 → api_listening addr=127.0.0.1:47652
+# 期望：restore_checked → tools_ready → adapters_ready count=8 → api_listening addr=127.0.0.1:47652
 #       → bootstrapped → [WebView2] Environment created successfully → ui_attached
 ```
 
@@ -132,12 +134,14 @@ Get-Content "$env:LOCALAPPDATA\LiudiDownloader\logs\liudi.log" -Tail 10 -Encodin
 ```powershell
 cd $root
 gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
-& '.\tools\Check-ContractCoverage.ps1'      # 期望 RESULT: OK（B 123 / P 10 / A 22）
+& '.\tools\Check-ContractCoverage.ps1'      # 期望 RESULT: OK（B 120 / P 10 / A 23；回归表 56 行：A 43 · A+M 12 · M 1）
 & '.\tools\Check-BrandVersion.ps1'          # 期望 OK - all 4 sources report 2.0.0
-& '.\build\gen-site-adapters.ps1' -Check    # 期望 OK（当前 6 adapters）
-Get-ChildItem tests/js/test_*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE $($_.Name)" }  # 17 个文件
-cd frontend ; $env:CI='true' ; pnpm test     # vitest 142/142
+& '.\build\gen-site-adapters.ps1' -Check    # 期望 OK（当前 8 adapters）
+Get-ChildItem tests/js/test_*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE $($_.Name)" }  # 29 个文件
+cd frontend ; $env:CI='true' ; pnpm test     # vitest 321/321（18 个测试文件）
 ```
+
+**gofmt 基线（别当成新问题）**：本机 `core.autocrlf=true` 且 `.gitattributes` 未约束 Go 文件，`gofmt -l internal` 会报 8 个**检出为 CRLF** 的既有文件——`internal/adapter/{adapter,adapter_test}.go`、`internal/app/{app,tray}.go`、`internal/service/{plans_errors,plans_validate,upload,upload_test}.go`。`git ls-files --eol` 显示它们是 `i/lf w/crlf`：索引里是 LF，只是检出时被换成 CRLF。新增文件一律写 **LF** 并保持 gofmt 干净；改既有 CRLF 文件时编辑串要带 `\r\n`，不要整文件 `gofmt -w`（会改行尾、制造噪音）。
 
 **CodeGraph**：改完代码必须 `& 'C:\Users\MSI\AppData\Local\codegraph\current\bin\codegraph.cmd' sync 'E:\AIWork\DSH\download_refactor'`（不依赖文件 watcher）。
 
@@ -162,16 +166,158 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 142/142
 
 ## 9. git 状态
 
-- 工作区大量脏改动（约 100+ 个已跟踪文件被修改 + 多个新增文件/目录，含 `docs/17`、`tools/verify/`、`.dsh/skills/`），**全部未提交**（用户要求）。`docs/handover.md` 本身是未跟踪文件。
-- 本地领先 `origin/main` 若干提交；**不要 push、不要 commit**，直到用户明确要求。
+- 工作区**未提交**（103 项改动：阶段 5 视频号捕获、「导出诊断信息」与 2026-12-13 的规范补充），`main` 与 `origin/main` 同步，HEAD = `d708692`（2026-12-10，K38）。`docs/handover.md` **已跟踪**（不再是未跟踪文件）。
+- **不要 commit、不要 push**，直到用户明确要求（AGENTS.md §4：工作区改动由用户自己决定何时提交）。
 
 ## 10. 下一步（按优先级）
 
-1. **真机验证 P6 浏览器下载模式**（§4.4）：打开浏览器下载模式 → B 站双轨计划点下载 → 上传 → 合并，确认产物 h264+aac。
-2. ~~补验 Instagram 扩展侧~~：**已于 2026-12-05 真机通过**（首页多帖出帖子级标题、轮播「视频 1/N」全部下载可用；后端 DASH 双轨合并早前已 E2E 通过）。
-3. **弹窗皮肤剩余项**（§4.2）。
-4. 有余力：`docs/14` 的 ZCOOL 站点声明（目前 generic 能下，未补专用声明）。
+> **最高优先的阻断项不在本节**：抖音直链跨源重定向（K36）需先做规范裁决（[05 §4.1](05-DOWNLOAD.md) 的同源规则 / B-304 / A-118），见 [CONTEXT §3.1](../CONTEXT.md)。本节只列不依赖规范变更的现场动作。
 
-**2026-11-30 ~ 12-02 已做完**（工作区未提交）：A+B 验证协议与 B 站 `mark_completed_failed` 修复（T5）、docs/17 验证协议（T1–T4）、新片场声明式页面 API（T10）、扩展 UI 16 项（T11）、抖音页面 hook 通道（T12）、采集攻克流程沉淀为项目级 skill `liudi-verification`（T13）、抖音分轨默认合并（T14，真机 PASS）。证据全部在 [17](17-VERIFICATION.md)。
+1. **真机验证视频号捕获与诊断导出**（[17 §3.8 K39–K41](17-VERIFICATION.md)）：部署带 `liudi-capture.exe` 的构建 → 装证书 → 开始捕获 → 微信播放 → 页内与桌面下载 → 停止后确认系统代理恢复；诊断页导出一次并「打开导出目录」。**M5 高清仍未通过**，不要宣称视频号高清可用。
+2. **真机验证 P6 浏览器下载模式**（§4.4）：打开浏览器下载模式 → B 站双轨计划点下载 → 上传 → 合并，确认产物 h264+aac。
+3. ~~补验 Instagram 扩展侧~~：**已于 2026-12-05 真机通过**（首页多帖出帖子级标题、轮播「视频 1/N」全部下载可用；后端 DASH 双轨合并早前已 E2E 通过）。
+4. **弹窗皮肤剩余项**（§4.2）。
+5. 有余力：`docs/14` 的 ZCOOL 站点声明（目前 generic 能下，未补专用声明）。
+
+**2026-11-30 ~ 12-02 已做完**（已提交）：A+B 验证协议与 B 站 `mark_completed_failed` 修复（T5）、docs/17 验证协议（T1–T4）、新片场声明式页面 API（T10）、扩展 UI 16 项（T11）、抖音页面 hook 通道（T12）、采集攻克流程沉淀为项目级 skill `liudi-verification`（T13）、抖音分轨默认合并（T14，真机 PASS）。证据全部在 [17](17-VERIFICATION.md)。
 
 **交接时的最后一句**：桌面端下载引擎本身是好的（直链、站酷、B 站、新片场、抖音都成功下过），卡住的都是**每个站点的取址与防盗链**——按站点逐个收口，不要改公共发现代码让某个站点通过（[14](14-SITE-ADAPTERS.md) 八步流程）。
+
+## 11. 视频号「不会捕获」：根因、已定契约与待实现清单（2026-12-13）
+
+> 本节是**接手第一件事**。规范已按本节契约改完（§11.4），**后端与前端已于 2026-12-13 实现完毕并通过自动门禁**；§11.6 的真机验证步骤仍然有效，但 2026-12-13 深夜复验**未通过**：微信 4.2.1.11 的流量完全不进捕获代理（[17 K43](17-VERIFICATION.md)），现场与下一步见 **§11.8**，待决项见 §11.7。
+
+### 11.1 根因（已定位，别再猜）
+
+1. **系统代理被其他软件抢占**：捕获启动时写入 `ProxyEnable=1 / ProxyServer=127.0.0.1:<捕获端口>`，随后被 FlClash（`iKuuuVPNCore`，`C:\Program Files\FlClash\app\iKuuuVPNCore.exe`，监听 `127.0.0.1:7890`）改回 `7890`；微信 `WeChatAppEx` 的连接全部指向 7890，**一条也不进捕获代理** → 候选 0 / 观察 0。
+2. **界面谎报「已应用」**：`capture.State.ProxyApplied` 是启动时写死的快照，捕获期间从不回读注册表，所以既不报警也不提示。
+3. **页面在捕获开始前就已加载**：bridge 只在页面重新加载时注入；参考项目同样要求「退出当前视频并重新进入播放」。
+
+2026-12-13 19:57 现场：主进程 PID 34784、捕获子进程 PID 34112（19:41:59 启动，端口 7184）、系统代理 = FlClash 的 7890。
+
+### 11.2 现场证据（可复现）
+
+```powershell
+# 凭据里我们写的是什么（applied 才是我们写的）
+Get-Content (Join-Path $env:LOCALAPPDATA 'LiudiDownloader\proxy-restore.json') -Raw -Encoding UTF8
+# 现场是什么（被改写后 ProxyServer 变成 7890，ProxyOverride 里没有 finder 条目）
+Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' | Select-Object ProxyEnable,ProxyServer,ProxyOverride,AutoConfigURL
+# 谁占着 7890
+Get-NetTCPConnection -LocalPort 7890 -State Listen | ForEach-Object { Get-Process -Id $_.OwningProcess | Select-Object Id,ProcessName,Path }
+# 微信连到哪
+$w = @((Get-Process | Where-Object { $_.ProcessName -like '*WeChat*' -or $_.ProcessName -like '*Weixin*' }).Id)
+Get-NetTCPConnection -State Established | Where-Object { $w -contains $_.OwningProcess } | Select-Object OwningProcess,RemoteAddress,RemotePort
+```
+
+### 11.3 捕获链路本身是好的（别再怀疑链路）
+
+2026-12-13 用 curl 经捕获端口自测，证书信任链、TLS 终止、bridge 注入、隧道与出网全部正常：
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'LiudiDownloader\certs\root.pem'
+# 200，且响应里已注入 bridge 脚本（/__download_station_wechat__/bridge.js?token=…）
+curl.exe -sS -x http://127.0.0.1:7184 --cacert $root --ssl-no-revoke -o NUL -w "code=%{http_code} size=%{size_download}" --max-time 25 "https://channels.weixin.qq.com/"
+# 404：走隧道、不终止 TLS（B-704 正确）
+curl.exe -sS -x http://127.0.0.1:7184 -o NUL -w "code=%{http_code}" --max-time 25 "https://finder.video.qq.com/"
+# 200：普通流量透明转发
+curl.exe -sS -x http://127.0.0.1:7184 -o NUL -w "code=%{http_code}" --max-time 25 "https://example.com/"
+```
+
+拦截主机与参考项目一致（`channels.weixin.qq.com` + `res.wx.qq.com` 终止 TLS，`finder.video.qq.com` 绕过）。**curl 必须加 `--ssl-no-revoke`**：叶证书没有 CRL/OCSP，Schannel 会因「吊销状态未知」拒连——这不是证书链问题（Chromium 不做吊销检查）。
+
+### 11.4 已定契约（规范已改，代码已实现）
+
+| 文档 | 内容 |
+| --- | --- |
+| `docs/02-BEHAVIOR.md` | 新增行为条目：捕获期间系统代理被改写必须现场发现并告知；重新接管只由用户触发；停止时把抢占者的设置原样还回去；**不得自动抢** |
+| `docs/04-INTERFACES.md` | §3.3.6 `capture.State` 11→14 字段（`proxyLost` / `proxyNotice` / `proxyStats`）；§3.2 绑定 `CaptureReacquire()`；§5.2 父→子方法 4→5（`set_upstream`）；§5.3 `state` 带 `proxyStats`；§3.3.9 诊断导出的捕获分组加 `proxyLost` / `proxyStats` |
+| `docs/06-WECHAT.md` | 新增 §7.6「检测与重新接管」：归属判据、2 秒轮询 + 1 秒 `state` 超时、重新接管七步、停止归属；§7.5 子进程边界句同步 |
+| `docs/09-UI.md` | 视频号页系统代理卡改现场三态 + 「重新接管流量」次按钮；状态卡数据驱动提示；只读「代理诊断」区 |
+| `docs/11-ACCEPTANCE.md` | T-WX-21（被改写→重新接管→停止还回抢占者）、T-WX-22（`set_upstream` 校验与热替换）、T-WX-23（计数无秘密、轮询阈值） |
+| `docs/17-VERIFICATION.md` | §3.8 K42（本次真机现场与待验项） |
+| `docs/adr/ADR-005` | 补充决策：检测 + **手动**重新接管，不自动抢（B-719、参考项目 1.6.x「修复代理冲突」经验） |
+| `docs/12-CONVENTIONS.md` | §4.6 允许进入导出的捕获代理事实（`proxyLost` + 十项 `proxyStats`，作为 stderr 透传的替代出口）；§5.2 新增 T7：新增绑定方法必须带来用例 |
+
+### 11.5 实现清单（2026-12-13 已完成，保留作对照）
+
+**子进程 `internal/wechat`**
+
+- `protocol.go`：加 `MethodSetUpstream = "set_upstream"`、`SetUpstreamParams{Upstream string}`、`ProxyStats`（十项计数）；`StateResult` 加 `ProxyStats`。
+- `proxy.go`：`SetUpstream(raw string) error`（解析后原子替换，`p.upstream` 改 `atomic.Pointer` 或加读写锁）；计数点：`interceptTLS` 握手失败→`tlsFailed`、解析出请求→`tlsIntercepted`；`serveBridge` 成功投递→`bridgeServed`；`forwardIntercepted` 注入 HTML→`htmlInjected`、插桩 JS→`scriptsInstrumented`；`dialOrigin` / `tunnel` / `dialPlain` 失败→`upstreamFailures`；新增 `ProxyStats()`（现成 `Stats()` 已有 active / peak / rejected / handled）。
+- `child.go`：`handleRequest` 加 `case MethodSetUpstream`（未运行→`capture_bad_request`；形状非法→`capture_upstream_unresolvable`；成功回 `{}` 并 `emitState()`）；`currentState()` 填 `ProxyStats`。
+- **不要**把子进程 stderr 透传进主日志（`internal/capture/pipe.go` 的 `drainStderr` 是 E3/B-722 的既定决策）。
+
+**父进程 `internal/capture`**
+
+- `capture.go`：`State` 加 `ProxyLost bool` / `ProxyNotice *string` / `ProxyStats wechat.ProxyStats`；`Coordinator` 加 `Reacquire(ctx) (State, error)`。
+- `coordinator.go`：记 `appliedEndpoint`（Start 写代理成功后）；`snapshot()` **现读**注册表判定归属（读 IO 放锁外）；运行期 2 秒轮询（同时 `proc.call(ctx, MethodState, …)` 超时 1 秒，失败跳过本轮、不算崩溃；Stop / 子进程退出 / Close 时停）；`push()` 按内容指纹去重；`Reacquire` 七步（幂等 → 重新解析上游 → `set_upstream` → 写新凭据 original=**当前别人的值** → 写代理 → 失败回滚 → 推送）。
+- `internal/service/capture.go` + `internal/ui/capture.go`：`CaptureReacquire`。
+
+**诊断导出 `internal/diagnostics`**：`CaptureStateInfo` 加 `proxyLost` / `proxyStats`，`collect.go` 的 `capture()` 投影，`export_test.go` 补断言。
+
+**前端（必须 M4）**：`frontend/src/bindings/index.ts` 加 `CaptureReacquire` 方法声明与 `proxyLost` / `proxyNotice` / `proxyStats` 类型及 `parseCaptureState`；`stores/wechat.ts` 加 `reacquire`；`pages/WechatPage.tsx` 现场三态 + 次按钮 + 数据驱动提示 + 只读代理诊断区；`test/wechatFixture.ts` 与相关测试同步。**禁止前端轮询**（[09 PF-1]），检测靠后端推送；提示规则带**阶段守卫**（仅 `waiting_wechat` / `capturing` 显示，未运行时不显示）。
+
+### 11.6 真机验证步骤
+
+1. **先重新构建**（`wails build` 只能输出到 `build\bin`，**必须先关闭正在运行的留底下载器与捕获子进程**），再验证链路：视频号页「停止捕获」→「开始捕获」（会把 FlClash 的 7890 串成上游）→ 在微信里**退出视频号页面再重新进入**并播放 → 候选应增长。（2026-12-13 收尾时**未重新构建**：运行中的 exe 仍是旧版本，本节第 2、3 步的契约验证必须先构建。）
+2. **新构建验证契约**：开始捕获后到 FlClash 里重开系统代理 → 视频号页应显示「已被其他软件改写」+ `proxyNotice` → 点「重新接管流量」→ 恢复已应用 → 停止捕获 → 系统代理应等于**抢占者**的值。
+3. **计数核对**：代理诊断区 `connectionsHandled` / `tlsIntercepted` / `bridgeServed` / `htmlInjected` 应随播放增长；`tlsFailed` 持续增长说明证书信任有问题。
+
+### 11.7 待决与已知缺口
+
+- **gofmt 门禁仍红**（§7）：8 个既有 CRLF 文件；持久修法是 `.gitattributes` 加 `*.go text eol=lf`，**用户尚未决定**。
+- **启动前不校验上游可达性**：系统代理指向已失效的回环端口时，捕获期间会连带断网（本轮未纳入）。
+- **FlClash 是否会再次抢回**：19:41:59 写入后至少维持数分钟才被改写，像事件驱动而非持续监听——需真机观察；若持续抢回，只能让用户在 FlClash 里关掉系统代理。
+- **构建**：`wails build` 只能输出到 `build\bin`（无输出目录选项），**构建前必须先关掉正在运行的程序**。
+- **`docs/01` §6 未同步**：系统代理机制叙述没提 `proxyLost` 与重新接管（门禁不报，2026-12-13 按「不扩大范围」未改）。
+
+### 11.8 2026-12-13 深夜真机复验现场（未解决，2026-12-14 记录）
+
+> 用户要求「问题未解决，先记录」。本节记录事实与下一步，本轮未改代码。
+
+**现场（2026-12-13 22:32-22:48）**
+
+- 22:32 用新代码重新构建 `build\bin\留底下载器.exe`（含 set_upstream / Reacquire / 十项统计），22:42:30 启动主程序。
+- 视频号页点「开始捕获」后系统代理被写成 `127.0.0.1:3927`（界面「已应用」）；代理诊断随微信播放增长到：已处理请求 17 / 当前连接 4 / 峰值 9 / 超限被拒 0 / TLS 已解析 13 / TLS 握手失败 0 / 识别脚本投递 1 / 已注入页面 1 / 已插桩脚本 9 / 上游失败 0；**候选 0**。
+- 同一时刻 `WeChatAppEx` / `Weixin` 的全部连接是 **IPv6 直连腾讯**（`2409:...:443`、`2409:8c54:...:8080`），没有一条连到 `127.0.0.1:3927`。
+- 微信每次打开视频号都会新起 `WeChatAppEx` 容器进程（22:44:40 / 22:46:23 / 22:47:29 各一个）。
+- 捕获开启期间系统代理被外部反复改写（`ProxyEnable` 1↔0、`ProxyServer` 回 `127.0.0.1:7890` 或残留 `3927`），**FlClash 进程当时并未运行**；改写来源未定。
+- 用户反馈：「白屏是错误的，我只要开启了代理就会一直白屏」「我们的程序没有收到微信流量」。
+
+**已做的外部修改（用户机器上的微信配置，非仓库代码）**
+
+按参考项目 issue #604 的社区方案，把两份微信 `engineConfig.json` 的 `featureSwitch.handleFinder` 由 `true` 改为 `false`：
+
+```text
+C:\Users\MSI\AppData\Roaming\Tencent\xwechat\radium\users\e7d6c63acda48b003c58f12df0ec48fd\xworker\liteapp\local\packages\ilinkres_uzhblidb\engineConfig\15\dist\engineConfig.json
+C:\Users\MSI\AppData\Roaming\Tencent\xwechat\radium\users\30dddf8e86c3a1be5f8194428ca39bc5\xworker\liteapp\local\packages\ilinkres_uzhblidb\engineConfig\15\dist\engineConfig.json
+```
+
+- 备份：`C:\Users\MSI\AppData\Local\Temp\dsh-bak\engineConfig-e7d6c63-20261213-224016.json`、`engineConfig-30dddf8-20261213-224016.json`。
+- 微信 22:41 完全退出后重启，配置未被覆盖回 `true`。
+- **恢复方法**：用上述备份覆盖回去，或把 `featureSwitch.handleFinder` 改回 `true`，完全退出微信再启动。
+
+**为什么这次没成（顺序错误，尚未验证）**
+
+旧实验是「先重启微信（22:41）、后开捕获（22:42）」——容器启动时系统代理还是关闭的，之后开捕获不会让已启动的容器重新读代理。**「先开捕获（系统代理先变 3927）→ 微信退出视频号页面 → 重新打开视频号（新建容器读代理）→ 播放」的顺序尚未验证**，这是下一步第一件事。
+
+**若顺序也无效：LiteApp 注入（参考项目已有实现）**
+
+参考项目 `E:\AIWork\0GitWork\wx_channels_download` 已为微信 4.2 的 LiteApp 形态做了注入支持（2026-12-13 阅读源码确认）：
+
+- `pkg/scraper/wxchannels/liteapp.go`（687 行）：匹配 `res.wx.qq.com` 的 libpag SDK 脚本（正则 `^/t/wx_fed/cdn_libs/res/libpag/[^/]+/libpag(?:\.min)?\.js$`），在响应末尾追加 runtime 注入脚本。
+- `inject/runtime.js`（366 行 / 13,157 B）：只在 `location.origin === "https://liteapp.weixin.qq.com"` 生效，加载 `https://res.wx.qq.com/__assets/wxchannels/liteapp/runtime.js`。
+- `/__assets/wxchannels/liteapp/bootstrap` 端点：用 `https://channels.weixin.qq.com/web/pages/feed` 的注入资产拼出 bootstrap 返回给 liteapp，并把 `"assets_base_url":"/__assets"` 替换为 `https://res.wx.qq.com/__assets`。
+- 该方案与我们的代理架构不冲突（同样在 TLS 终止后改写响应），但要新增 liteapp 专用的注入与协议分支，工作量不小。
+
+**白屏待查点（未证实）**
+
+1. `internal/wechat/proxy.go` 的 `decodeBody` 只解 gzip/deflate——上游若回 `br`/`zstd`，注入逻辑会把压缩体当明文改写并删掉 `Content-Encoding`，页面必然白屏（我们也会给上游请求强制 `Accept-Encoding: identity`，但上游可能不遵守）。
+2. `internal/wechat/inject.go` 的 `InstrumentJS` 对大型 bundle 做字节级括号计数改写，可能破坏语法。
+
+**下一步（按优先级）**
+
+1. 顺序复验（§11.6 第 1 步的改版）：先开捕获 → 微信退出视频号页面 → 重新打开 → 播放；观察 3927 是否出现 `WeChatAppEx` 连接、`bridgeServed` / `htmlInjected` 是否增长、候选是否出现。
+2. 若顺序无效：先确认白屏是否与注入有关（用 curl 经 3927 拉 `channels.weixin.qq.com` 页面检查是否 200 且可渲染；或临时关掉 HTML/JS 注入对照）。
+3. 若 LiteApp 确实不走代理：按参考项目 `liteapp.go` + `runtime.js` 方案补注入（需用户确认再动大改）。
+4. **不得**宣称视频号捕获已修复或 M5 已修复。

@@ -6,6 +6,7 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/Ly233ly/download_video_new/internal/capture"
 	"github.com/Ly233ly/download_video_new/internal/service"
 )
 
@@ -15,11 +16,13 @@ import (
 // 告诉界面"东西变了"。planProgress 是唯一的例外——下载进度高频变化，走
 // 「通知 + 重查」会产生大量往返，所以直接推完整 PlanView 让前端覆盖（[04 §4.2]）。
 const (
-	EventPlanChanged     = "planChanged"     // 载荷 {"id": ...}，前端重新 PlanGet(id)
-	EventPlansChanged    = "plansChanged"    // 载荷 {}，批量变化，前端重新 PlansList()
-	EventPlanProgress    = "planProgress"    // 载荷为完整 PlanView，前端直接覆盖该条
-	EventAppNotice       = "appNotice"       // 载荷 {level, code, message}
-	EventSettingsChanged = "settingsChanged" // 载荷 {}，前端重新 SettingsGet()
+	EventPlanChanged      = "planChanged"      // 载荷 {"id": ...}，前端重新 PlanGet(id)
+	EventPlansChanged     = "plansChanged"     // 载荷 {}，批量变化，前端重新 PlansList()
+	EventPlanProgress     = "planProgress"     // 载荷为完整 PlanView，前端直接覆盖该条
+	EventAppNotice        = "appNotice"        // 载荷 {level, code, message}
+	EventSettingsChanged  = "settingsChanged"  // 载荷 {}，前端重新 SettingsGet()
+	EventCaptureState     = "captureState"     // 载荷为完整 CaptureState，前端直接覆盖
+	EventCaptureCandidate = "captureCandidate" // 载荷为单条 CaptureCandidateView，前端追加或覆盖该条
 )
 
 // EventSink 把 Service 的事件发布接口接到 Wails 的事件推送。
@@ -90,6 +93,14 @@ func (s *EventSink) AppNotice(level, code, message string) {
 // 未实现时设置照样写入成功，只是界面要等下一次主动读取——不会静默丢数据。
 func (s *EventSink) SettingsChanged() {
 	s.emit(EventSettingsChanged, struct{}{})
+}
+
+// CaptureState 推送一次**完整**捕获状态（[04 §4.1]）：前端直接覆盖。
+func (s *EventSink) CaptureState(state capture.State) { s.emit(EventCaptureState, state) }
+
+// CaptureCandidate 推送一条候选视图（[04 §4.1]）：前端追加或覆盖该条。
+func (s *EventSink) CaptureCandidate(view capture.CandidateView) {
+	s.emit(EventCaptureCandidate, view)
 }
 
 func (s *EventSink) emit(name string, payload any) {
