@@ -129,7 +129,10 @@ function createHarness(options = {}) {
         timers: new Map(),
         timerSequence: 0,
         intervals: new Map(),
-        videoQueries: 0
+        videoQueries: 0,
+        messageListeners: [],
+        // 可控时钟：取数闸门的间隔计算靠 `Date.now()`，测试里必须能确定性地推进时间。
+        now: 1_700_000_000_000
     };
 
     const location = {
@@ -198,7 +201,7 @@ function createHarness(options = {}) {
                     done: false
                 });
             },
-            onMessage: { addListener() {} },
+            onMessage: { addListener(listener) { state.messageListeners.push(listener); } },
             connect() {
                 return {
                     postMessage() {},
@@ -209,10 +212,20 @@ function createHarness(options = {}) {
         }
     };
 
+    // 沙箱里的 `Date`：只有 `now()` 被接管，其余行为保持原生。
+    class FakeDate extends Date {
+        constructor(...args) {
+            if (args.length === 0) super(state.now);
+            else super(...args);
+        }
+        static now() { return state.now; }
+    }
+
     const sandbox = {
         window: windowObject,
         document,
         location,
+        Date: FakeDate,
         navigator: {
             userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
         },
@@ -236,7 +249,20 @@ function createHarness(options = {}) {
     return {
         state,
         document,
+        location,
         window: windowObject,
+        /** 推进沙箱时钟（毫秒）。 */
+        advance(ms) {
+            state.now += Number(ms) || 0;
+        },
+        /** 模拟背景侧向内容脚本发一条消息（如 `discoverPageResolvers`）。 */
+        trigger(message) {
+            let response = null;
+            for (const listener of state.messageListeners) {
+                listener(message, { id: "fixture-extension-id" }, value => { response = value; });
+            }
+            return response;
+        },
         run() {
             vm.runInContext(CONTENT_SCRIPT_SOURCE, context, { filename: "content-script.js" });
         },
@@ -286,16 +312,29 @@ function firstCandidateFields(harness) {
     const firstReport = plain(harness.sentOf("collectPageData")[0]);
     assert.deepStrictEqual(firstReport.globals, ["__PAGE_DATA__"], "上报必须带上声明里的取数入口");
 
-    // 第一次取不到（内联数据还没写）：不应放弃，等 DOMContentLoaded / 定时重试。
+    // 第一次取不到（内联数据还没写）：不应放弃，但取数请求现在过闸门（同一时刻只允许
+    // 一个在飞 + 自适应退避），失败后间隔翻倍（1000 → 2000ms），所以 DOMContentLoaded
+    // 与定时重试都只是**排队**，到点才发 —— 绝不超过每秒一次。
     harness.respond("collectPageData", 0, { ok: false, reason: "not_found" });
     assert.ok(harness.dispatch("DOMContentLoaded") >= 1, "应注册 DOMContentLoaded 重试");
-    assert.strictEqual(harness.sentOf("collectPageData").length, 2, "DOMContentLoaded 应再上报一次");
+    assert.strictEqual(harness.sentOf("collectPageData").length, 1, "未到间隔不得重复发");
 
-    harness.respond("collectPageData", 0, { ok: false, reason: "not_found" });
+    // 250ms 定时重试：这次上报还在排队（帧内入口在飞），重试直接跳过。
     assert.strictEqual(harness.runDelay(250), 1, "应有 250ms 重试定时器");
-    assert.strictEqual(harness.sentOf("collectPageData").length, 3, "250ms 定时器应再上报一次");
+    assert.strictEqual(harness.sentOf("collectPageData").length, 1, "250ms 重试同样不得抢发");
 
-    // 第三次读到数据：产出候选后停止重试。
+    // 间隔到了：排队的那次请求发出（失败后间隔 2000ms）。
+    assert.strictEqual(harness.runDelay(2000), 1, "闸门应按 2000ms 排期一次延后发送");
+    assert.strictEqual(harness.sentOf("collectPageData").length, 2, "到点后发出第二次取数");
+    harness.respond("collectPageData", 0, { ok: false, reason: "not_found" });
+
+    // 900ms 重试再次排队（间隔已翻到 4000ms），到点后第三次取数读到数据。
+    assert.strictEqual(harness.runDelay(900), 1, "应有 900ms 重试定时器");
+    assert.strictEqual(harness.sentOf("collectPageData").length, 2, "900ms 重试不得抢发");
+    assert.strictEqual(harness.runDelay(4000), 1, "闸门应按 4000ms 排期");
+    assert.strictEqual(harness.sentOf("collectPageData").length, 3, "第三次取数");
+
+    // 第三次读到数据：产出候选后停止重试（有新增候选 → 间隔打回 1000ms）。
     harness.respond("collectPageData", 0, { ok: true, data: PAGE_DATA_PAYLOAD });
     const candidates = firstCandidateFields(harness);
     assert.deepStrictEqual(candidates.map(candidate => candidate.url), [
@@ -318,7 +357,6 @@ function firstCandidateFields(harness) {
     assert.strictEqual(harness.state.intervals.size, 0, "子帧不得启动页面位置跟踪");
     assert.strictEqual(harness.state.docListeners.play, undefined, "子帧不得注册播放器发现监听器");
 
-    assert.strictEqual(harness.runDelay(900), 0, "成功上报后 900ms 重试应被取消");
     assert.strictEqual(harness.runDelay(1800), 0, "成功上报后 1800ms 重试应被取消");
     assert.strictEqual(harness.sentOf("collectPageData").length, 3, "成功上报后不得再发 collectPageData");
     assert.strictEqual(harness.dispatch("DOMContentLoaded"), 0, "DOMContentLoaded 重试监听器应只触发一次");
@@ -333,14 +371,14 @@ function firstCandidateFields(harness) {
     assert.strictEqual(harness.sentOf("getSiteAdapters").length, 1, "适配器声明只应向背景侧要一次");
     assert.strictEqual(
         harness.sentOf("collectPageData").length,
-        2,
-        "顶层应有两路 pageData 上报：帧内入口 + discoverPageResolvers"
+        1,
+        "顶层两路 pageData 上报（帧内入口 + discoverPageResolvers）应被闸门合并成一次发送"
     );
     assert.ok(harness.state.videoQueries >= 1, "顶层仍应执行 DOM video 扫描");
     assert.strictEqual(harness.state.intervals.size, 1, "顶层仍应启动页面位置跟踪");
     assert.ok(harness.state.docListeners.play, "顶层仍应注册播放器发现监听器");
 
-    harness.respond("collectPageData", 0, { ok: true, data: PAGE_DATA_PAYLOAD });
+    // 两路上报共用同一次发送的应答：同一批地址只入列一次。
     harness.respond("collectPageData", 0, { ok: true, data: PAGE_DATA_PAYLOAD });
     const pageDataCandidates = plain(harness.sentOf("addMedia"))
         .filter(item => item.mediaMeta && item.mediaMeta.qualitySource === "page_data");
@@ -380,6 +418,73 @@ function firstCandidateFields(harness) {
     [250, 900, 1800].forEach(delay => harness.runDelay(delay));
 
     assert.strictEqual(harness.sentOf("collectPageData").length, 0, "声明不可用时不得上报 pageData");
+}
+
+// ——— 场景 F：取数闸门（在飞唯一 / 自适应退避 / 每秒最多一次）———
+{
+    const harness = createHarness({ isTop: true, readyState: "complete" });
+    harness.run();
+    assert.strictEqual(harness.sentOf("collectPageData").length, 1, "启动时只发一次");
+
+    // 在飞：DOM 抖动（重复触发顶层发现）不得再发。
+    harness.trigger({ Message: "discoverPageResolvers" });
+    harness.trigger({ Message: "discoverPageResolvers" });
+    assert.strictEqual(harness.sentOf("collectPageData").length, 1, "未收到应答前不得再发");
+
+    // 失败应答（in_flight / throttled / circuit_open 一律按失败处理，不抛错、不刷日志）：
+    // 间隔 ×2（1000 → 2000ms），排队的那次到点才发。
+    harness.respond("collectPageData", 0, { ok: false, reason: "in_flight" });
+    harness.trigger({ Message: "discoverPageResolvers" });
+    assert.strictEqual(harness.sentOf("collectPageData").length, 1, "未到间隔不得再发");
+    assert.strictEqual(harness.runDelay(2000), 1, "失败后间隔应为 2000ms");
+    let sent = 2;
+    assert.strictEqual(harness.sentOf("collectPageData").length, sent, "到点后只发一次");
+
+    // 连续失败：间隔一路翻倍，封顶 30000ms。
+    for (const next of [4000, 8000, 16000, 30000, 30000]) {
+        harness.respond("collectPageData", 0, { ok: false, reason: "circuit_open" });
+        harness.trigger({ Message: "discoverPageResolvers" });
+        assert.strictEqual(harness.sentOf("collectPageData").length, sent, `间隔 ${next}ms 未到不得再发`);
+        assert.strictEqual(harness.runDelay(next), 1, `应按 ${next}ms 排期`);
+        sent += 1;
+        assert.strictEqual(harness.sentOf("collectPageData").length, sent, "到点后只发一次");
+    }
+
+    // 时钟走过间隔：立即发（不再排期）。
+    harness.respond("collectPageData", 0, { ok: false, reason: "throttled" });
+    harness.advance(60000);
+    harness.trigger({ Message: "discoverPageResolvers" });
+    sent += 1;
+    assert.strictEqual(harness.sentOf("collectPageData").length, sent, "已过间隔应立即发");
+
+    // 读到数据且有新增候选：间隔打回 1000ms。
+    harness.respond("collectPageData", 0, { ok: true, data: PAGE_DATA_PAYLOAD });
+    harness.trigger({ Message: "discoverPageResolvers" });
+    assert.strictEqual(harness.sentOf("collectPageData").length, sent, "未到 1000ms 不得再发");
+    assert.strictEqual(harness.runDelay(1000), 1, "有新增候选后间隔应重置为 1000ms");
+    sent += 1;
+    assert.strictEqual(harness.sentOf("collectPageData").length, sent);
+
+    // 页面地址变化：间隔打回 1000ms。
+    harness.respond("collectPageData", 0, { ok: false, reason: "throttled" });
+    harness.trigger({ Message: "discoverPageResolvers" });
+    assert.strictEqual(harness.runDelay(2000), 1, "失败后间隔 2000ms");
+    sent += 1;
+    harness.respond("collectPageData", 0, { ok: false, reason: "throttled" });
+    harness.location.href = `${PAGE_URL}?t=2`;
+    harness.trigger({ Message: "discoverPageResolvers" });
+    assert.strictEqual(harness.runDelay(1000), 1, "页面地址变化后间隔应重置为 1000ms");
+    assert.strictEqual(harness.runDelay(4000), 0, "不应再有 4000ms 的旧排期");
+    sent += 1;
+    assert.strictEqual(harness.sentOf("collectPageData").length, sent);
+
+    // 声明（globals / scriptMarkers / jsonScripts）变化：间隔同样打回 1000ms。
+    harness.respond("collectPageData", 0, { ok: false, reason: "throttled" });
+    harness.state.adapters[0].pageData.globals = ["__PAGE_DATA__", "__EXTRA__"];
+    harness.trigger({ Message: "discoverPageResolvers" });
+    assert.strictEqual(harness.runDelay(1000), 1, "声明变化后间隔应重置为 1000ms");
+    sent += 1;
+    assert.strictEqual(harness.sentOf("collectPageData").length, sent);
 }
 
 // ——— 场景 E：源码 / 清单层面的约束 ———

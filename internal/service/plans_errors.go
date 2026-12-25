@@ -112,7 +112,7 @@ var codeMessages = map[string]string{
 	CodeWechatIncomplete:                 "视频号文件不完整",
 	CodeDiskFull:                         "磁盘空间不足，请释放空间后重试",
 	CodeUploadIncomplete:                 "上传的字节数不完整",
-	CodeUploadAborted:                    "浏览器侧已中止上传",
+	CodeUploadAborted:                    "浏览器侧已中止上传；若浏览器取不到该媒体，请在扩展弹窗关闭「浏览器下载模式」后重试",
 	CodeUploadAbandoned:                  "上传会话已超时",
 	CodeBrowserModeSizeExceeded:          "文件超过浏览器模式的体积上限，请改用软件下载",
 	CodeUploadOffsetMismatch:             "上传偏移不匹配，请从返回位置继续",

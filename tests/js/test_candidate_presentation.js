@@ -113,27 +113,37 @@ if (presentation.chooseContentPageUrl("https://example.com/user/status/123456789
     throw new Error("A single-content page may safely use its own canonical URL for desktop resolution");
 }
 
-// 站点无关的内容页判据：桌面端 `page` 解析器只接受带明确数字内容 ID 的路径，
-// 首页 / 信息流 / 列表页与纯字母数字 ID 一律不放行（后者是第一版的已知代价）。
+// 站点无关的内容页判据（2026-12-19 放宽）：桌面端 `page` 解析器接受末段为不透明内容 ID
+// （纯数字或字母数字混合）的地址，以及带明确 ID 查询参数的地址；首页 / 信息流 / 列表页
+// 与纯字母路径段一律不放行。
 {
-    const accepted = ui.groupCandidates([{
-        tabId: 9,
-        requestId: "numeric-content-page",
-        url: "https://example.com/video/7523401234567890123",
-        webUrl: "https://example.com/",
-        title: "内容页",
-        groupKey: "page:content",
-        resolver: "page",
-        role: "video",
-        duration: 41.5
-    }]);
-    if (accepted.length !== 1) {
-        throw new Error("A numeric content permalink must remain eligible for desktop page resolution");
+    for (const acceptedUrl of [
+        "https://example.com/video/7523401234567890123",
+        "https://example.com/p/Da9rBuVjAGK",
+        "https://example.com/shorts/QCZrgDgM6Ic",
+        "https://example.com/watch?v=QCZrgDgM6Ic"
+    ]) {
+        const accepted = ui.groupCandidates([{
+            tabId: 9,
+            requestId: `content-page-${acceptedUrl}`,
+            url: acceptedUrl,
+            webUrl: "https://example.com/",
+            title: "内容页",
+            groupKey: "page:content",
+            resolver: "page",
+            role: "video",
+            duration: 41.5
+        }]);
+        if (accepted.length !== 1) {
+            throw new Error(`A content permalink must remain eligible for desktop page resolution: ${acceptedUrl}`);
+        }
     }
     for (const rejected of [
         "https://example.com/",
         "https://example.com/feed",
-        "https://example.com/p/Da9rBuVjAGK"
+        "https://example.com/explore",
+        "https://example.com/user/profile",
+        "https://example.com/search?q=iphone15"
     ]) {
         const groups = ui.groupCandidates([{
             tabId: 9,
@@ -147,7 +157,7 @@ if (presentation.chooseContentPageUrl("https://example.com/user/status/123456789
             duration: 12
         }]);
         if (groups.length !== 0) {
-            throw new Error(`A non-content or non-numeric page must not become a resolver candidate: ${rejected}`);
+            throw new Error(`A non-content page must not become a resolver candidate: ${rejected}`);
         }
     }
 }

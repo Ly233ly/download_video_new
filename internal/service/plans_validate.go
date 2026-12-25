@@ -55,7 +55,7 @@ type planSource struct {
 //
 // **不得包含签名 URL 或解密键**——store 层会在写入前机械拒绝（见 store.validateStreamPlan）。
 type StreamTrack struct {
-	// Track 是轨道角色（[03 §2.1.1]）：`main` / `video` / `audio`。
+	// Track 是轨道角色（[03 §2.1.1]）：`main` / `video` / `audio` / `subtitle`；字幕轨旁挂交付、不并入合并（[05 §4.3]）。
 	Track string `json:"track"`
 	// Kind 是流类型：`video` / `audio` / `subtitle`。
 	Kind string `json:"kind"`

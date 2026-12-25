@@ -587,7 +587,7 @@ describe('绑定层 · 视频号捕获与诊断', () => {
         tools: [{ name: 'FFmpeg', version: '7.1', ready: true }],
         systemProxyEnabled: false,
         fetchProxyMode: 'system',
-        fetchRedirectPolicy: 'same_origin_only',
+        fetchRedirectPolicy: 'same_registrable_domain',
       })),
     });
 
@@ -596,7 +596,7 @@ describe('绑定层 · 视频号捕获与诊断', () => {
     if (full.ok) {
       expect(full.value.systemProxyEnabled).toBe(false);
       expect(full.value.fetchProxyMode).toBe('system');
-      expect(full.value.fetchRedirectPolicy).toBe('same_origin_only');
+      expect(full.value.fetchRedirectPolicy).toBe('same_registrable_domain');
     }
 
     setBackend({ MediaHealth: vi.fn(async () => ({ ready: true, tools: [] })) });

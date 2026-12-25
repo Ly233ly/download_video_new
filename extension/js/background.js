@@ -85,6 +85,14 @@ const pageLocationInitializationWaitByTab = new Map();
 // until the snapshot is authoritative, then clear before accepting new media.
 const pendingDocumentCleanupByTab = new Map();
 let lastActiveWebTabId = 0;
+// pageData 主世界注入的限流状态（每个 tab 一条，只在内存）。
+// 内容脚本每 250ms 随 DOM 变动发一次 `collectPageData`，后台每次都进主世界读全量
+// 数据，动态页面每秒最多 4 次注入。这里按 tab 做在飞 / 最小间隔 / 熔断三重限制，
+// 条目在标签关闭与上下文失效时清掉，不让 Map 无限增长。
+const pageDataInjectionByTab = new Map();
+const PAGE_DATA_MIN_INTERVAL_MS = 1000;
+const PAGE_DATA_FAILURE_LIMIT = 3;
+const PAGE_DATA_CIRCUIT_MS = 30 * 1000;
 const MAX_MANIFEST_CATALOG_BYTES = 2_000_000;
 
 async function readBoundedManifestText(response) {
@@ -109,6 +117,38 @@ async function readBoundedManifestText(response) {
         text += decoder.decode(chunk.value, { stream: true });
     }
     return text + decoder.decode();
+}
+
+// 清单里的 DRM 标记：只认加密方案本身，不判断是否可下载。
+const DRM_KEY_FORMATS = [
+    "com.widevine",
+    "com.microsoft.playready",
+    "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
+];
+
+/**
+ * 清单文本是否声明了 DRM。
+ *
+ * HLS：`#EXT-X-KEY` 且 `METHOD=SAMPLE-AES`，或 `KEYFORMAT` 指向 Widevine / PlayReady；
+ * DASH：出现 `<ContentProtection` 且带 `cenc:pssh` 或 Widevine / PlayReady scheme。
+ * 普通 `#EXT-X-KEY:METHOD=AES-128`（整段 AES 加密）**不算** DRM。
+ */
+function manifestDeclaresDrm(text) {
+    const source = String(text || "");
+    if (!source) return false;
+    if (/<ContentProtection/i.test(source)) {
+        const lower = source.toLowerCase();
+        return /cenc:pssh/i.test(source)
+            || DRM_KEY_FORMATS.some(format => lower.includes(format));
+    }
+    for (const line of source.split(/\r?\n/)) {
+        const tag = line.trim();
+        if (!/^#EXT-X-KEY\b/i.test(tag)) continue;
+        if (/METHOD\s*=\s*"?SAMPLE-AES/i.test(tag)) return true;
+        const keyFormat = tag.match(/KEYFORMAT\s*=\s*"?([^",\s]+)"?/i);
+        if (keyFormat && DRM_KEY_FORMATS.some(format => keyFormat[1].toLowerCase().includes(format))) return true;
+    }
+    return false;
 }
 
 async function enrichManifestQualities(info) {
@@ -137,6 +177,8 @@ async function enrichManifestQualities(info) {
         });
         if (!response.ok) return;
         const text = await readBoundedManifestText(response);
+        // 只在已经读到清单文本的地方识别 DRM；`meta.drm` 仍然保留（这里只置真，不覆盖）。
+        if (manifestDeclaresDrm(text)) info.drm = true;
         const qualities = EagleBridgeCandidateLogic.parseManifestQualities(text, manifestKind);
         if (!qualities.length) return;
         info.availableQualities = qualities;
@@ -187,6 +229,7 @@ function invalidateCapturedTabContext(tabId, resetDedupe = false) {
     );
     if (resetDedupe) G.urlMap.delete(normalizedTabId);
     resolverRequestContextByTab.delete(normalizedTabId);
+    pageDataInjectionByTab.delete(normalizedTabId);
     const prefix = `${normalizedTabId}:`;
     for (const key of mediaFramePreviewCache.keys()) {
         if (key.startsWith(prefix)) mediaFramePreviewCache.delete(key);
@@ -478,7 +521,35 @@ const scheduleVisibleMediaCount = globalThis.EagleBridgeCandidateLogic.createKey
     250
 );
 
-G.urlMap = new Map();   // url查重map
+G.urlMap = new Map();   // url查重map（tabId → 该标签的 URL 指纹）
+// 每个标签的 URL 指纹上限：超出后淘汰最旧的一条（`Map` 的插入序即 LRU 序）。
+const DEDUPE_FINGERPRINT_LIMIT = 5000;
+
+/**
+ * 查重并登记（`G.urlMap`：tabId → 该标签的 URL 指纹）。
+ *
+ * 指纹集合是有上限的 LRU：命中即刷新顺序，超出上限删最旧的一条。旧实现按候选条数
+ * 关闭查重、且满 500 条就整体清空，长页面上同一地址会被反复入列。
+ */
+function isDuplicateMediaUrl(tabId, url) {
+    const normalizedTabId = Number(tabId) || 0;
+    let fingerprints = G.urlMap.get(normalizedTabId);
+    if (!fingerprints) {
+        fingerprints = new Map();
+        G.urlMap.set(normalizedTabId, fingerprints);
+    }
+    if (fingerprints.has(url)) {
+        fingerprints.delete(url);
+        fingerprints.set(url, true);
+        return true;
+    }
+    fingerprints.set(url, true);
+    while (fingerprints.size > DEDUPE_FINGERPRINT_LIMIT) {
+        fingerprints.delete(fingerprints.keys().next().value);
+    }
+    return false;
+}
+
 G.requestHeaders = new Map();   // 临时储存请求头
 G.blackList = new Set();    // 正则屏蔽资源列表
 
@@ -718,7 +789,7 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
         saveMediaData(cacheData);
     }
 
-    // 查重 避免CPU占用 大于500 强制关闭查重
+    // 查重：始终生效（指纹集合自带上限，不再按候选条数关闭）
     // if (G.checkDuplicates && cacheData[data.tabId].length <= 500) {
     //     for (let item of cacheData[data.tabId]) {
     //         if (item.url.length == data.url.length &&
@@ -728,16 +799,8 @@ function findMedia(data, isRegex = false, filter = false, timer = false) {
     //     }
     // }
 
-    if (G.checkDuplicates && cacheData[data.tabId].length <= 500) {
-        const tabFingerprints = G.urlMap.get(data.tabId) || new Set();
-        if (tabFingerprints.has(data.url)) {
-            return; // 找到重复，直接返回
-        }
-        tabFingerprints.add(data.url);
-        G.urlMap.set(data.tabId, tabFingerprints);
-        if (tabFingerprints.size >= 500) {
-            tabFingerprints.clear();
-        }
+    if (G.checkDuplicates && isDuplicateMediaUrl(data.tabId, data.url)) {
+        return; // 找到重复，直接返回
     }
 
     chrome.tabs.get(data.tabId, async function (webInfo) {
@@ -1214,6 +1277,49 @@ async function collectDeclaredPageData(tabId, frameId, message) {
 }
 
 /**
+ * 主世界注入前的闸门：返回 `null` 表示放行（并已标记在飞、记下本次注入时间），
+ * 否则返回要直接回给内容脚本的 `{ ok: false, reason }`（内容脚本据此退避）。
+ */
+function pageDataInjectionGate(tabId) {
+    const normalizedTabId = Number(tabId) || 0;
+    let state = pageDataInjectionByTab.get(normalizedTabId);
+    if (!state) {
+        state = { inFlight: false, lastInjectedAt: 0, failures: 0, circuitOpenUntil: 0 };
+        pageDataInjectionByTab.set(normalizedTabId, state);
+    }
+    const now = Date.now();
+    if (state.inFlight) return { ok: false, reason: "in_flight" };
+    if (now < state.circuitOpenUntil) return { ok: false, reason: "circuit_open" };
+    if (state.lastInjectedAt && now - state.lastInjectedAt < PAGE_DATA_MIN_INTERVAL_MS) {
+        return { ok: false, reason: "throttled" };
+    }
+    state.inFlight = true;
+    state.lastInjectedAt = now;
+    return null;
+}
+
+/**
+ * 注入结束：清在飞标记；连续失败 3 次熔断 30 秒，成功一次即清零。
+ * 条目已被清掉（标签关闭 / 上下文失效）时直接返回，不让迟到的回调把状态写回来。
+ */
+function pageDataInjectionSettled(tabId, result) {
+    const state = pageDataInjectionByTab.get(Number(tabId) || 0);
+    if (!state) return;
+    state.inFlight = false;
+    if (result && result.ok === true) {
+        state.failures = 0;
+        state.circuitOpenUntil = 0;
+        return;
+    }
+    // `empty_declaration` 根本没有进主世界，不算注入失败。
+    if (result && result.reason === "empty_declaration") return;
+    state.failures += 1;
+    if (state.failures >= PAGE_DATA_FAILURE_LIMIT) {
+        state.circuitOpenUntil = Date.now() + PAGE_DATA_CIRCUIT_MS;
+    }
+}
+
+/**
  * 页面 API 二次请求（[14 §5.5] 扩展）：内容脚本把声明渲染成**一次只读 GET**，
  * 这里在扩展上下文里发出去 —— 扩展有 `host_permissions`，不受页面 CORS 限制，
  * 也不需要在页面里执行任何脚本。
@@ -1278,6 +1384,27 @@ function collectDeclaredPageApi(request) {
 }
 
 /**
+ * 捕获选项的本地副本（`chrome.storage.local.captureOptions`）合并写入。
+ *
+ * 只改 `patch` 里的键，其余（Ext/Type/Regex/blockUrl/sidePanel…）原样保留——init.js
+ * 只从 local 读这一份，整份覆盖会把用户已有的选项写没。
+ */
+function mergeCaptureOptions(patch, callback = undefined) {
+    chrome.storage.local.get(G.CAPTURE_OPTIONS_KEY, function (stored) {
+        const current = !chrome.runtime.lastError
+            && stored?.[G.CAPTURE_OPTIONS_KEY]
+            && typeof stored[G.CAPTURE_OPTIONS_KEY] === "object"
+            ? stored[G.CAPTURE_OPTIONS_KEY]
+            : {};
+        const next = { ...current, ...patch };
+        chrome.storage.local.set({ [G.CAPTURE_OPTIONS_KEY]: next }, function () {
+            void chrome.runtime.lastError;
+            callback?.(next);
+        });
+    });
+}
+
+/**
  * 监听 扩展 message 事件
  */
 chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
@@ -1329,7 +1456,18 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
     // 页面内联数据只读采集（14 §5.5）：内容脚本只知道"读哪些全局 / 哪种脚本标记"，
     // 真正的取值在页面主世界做一次。与初始化缓存无关，同样放在那道门之前。
     if (Message.Message == "collectPageData" && Number.isInteger(sender?.tab?.id)) {
-        collectDeclaredPageData(sender.tab.id, sender.frameId, Message).then(sendResponse);
+        // 主世界注入限流：同一 tab 在飞 / 距上次不足 1s / 熔断期内都不再注入。
+        const rejection = pageDataInjectionGate(sender.tab.id);
+        if (rejection) {
+            sendResponse(rejection);
+            return true;
+        }
+        collectDeclaredPageData(sender.tab.id, sender.frameId, Message)
+            .catch(error => ({ ok: false, reason: String((error && error.message) || "injection_failed") }))
+            .then(result => {
+                pageDataInjectionSettled(sender.tab.id, result);
+                sendResponse(result);
+            });
         return true;
     }
     // 页面 API 二次请求（14 §5.5）：真正发 GET 的是扩展上下文（host_permissions），
@@ -1361,12 +1499,38 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
         sendResponse("ok");
         return true;
     }
-    // 启用/禁用扩展
+    // 启用/禁用扩展（切换）。开关只落 `storage.local.captureOptions`：init.js 只从
+    // local 读这一份，写 sync 的话 Worker 重启就失效。
     if (Message.Message == "enable") {
         G.enable = !G.enable;
-        chrome.storage.sync.set({ enable: G.enable });
+        mergeCaptureOptions({ enable: G.enable });
         chrome.action.setIcon({ path: "/icons/icon-128.png" });
         sendResponse(G.enable);
+        return true;
+    }
+    // 显式设值（弹窗开关）：`Message.enabled` 必须是布尔。
+    if (Message.Message == "setCaptureEnabled") {
+        if (typeof Message.enabled !== "boolean") {
+            sendResponse({ ok: false, reason: "bad_request" });
+            return true;
+        }
+        G.enable = Message.enabled;
+        mergeCaptureOptions({ enable: G.enable });
+        chrome.action.setIcon({ path: "/icons/icon-128.png" });
+        sendResponse({ ok: true, enable: G.enable });
+        return true;
+    }
+    // 侧边栏开关：同样合并写 `captureOptions.sidePanel`，init.js 的 onChanged 负责
+    // `setPanelBehavior`；默认关闭（`G.OptionLists.sidePanel` 不变）。
+    if (Message.Message == "setSidePanel") {
+        if (typeof Message.enabled !== "boolean") {
+            sendResponse({ ok: false, reason: "bad_request" });
+            return true;
+        }
+        mergeCaptureOptions({ sidePanel: Message.enabled }, function (next) {
+            G.sidePanel = Boolean(next.sidePanel);
+            sendResponse({ ok: true, sidePanel: G.sidePanel });
+        });
         return true;
     }
     /**
@@ -1405,7 +1569,7 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
      * 阶段 3 落地），因此第一版只返回捕获总开关。
      */
     if (Message.Message == "getButtonState") {
-        sendResponse({ enable: G.enable });
+        sendResponse({ enable: G.enable, sidePanel: Boolean(G.sidePanel) });
         return true;
     }
     /**
@@ -1433,7 +1597,8 @@ chrome.runtime.onMessage.addListener(function (Message, sender, sendResponse) {
     if (Message.Message == "clearData") {
         // 当前标签
         if (Message.type) {
-            clearCapturedTab(Message.tabId);
+            // 用户显式清空当前页：同时重置去重，否则同一地址再也抓不回来。
+            clearCapturedTab(Message.tabId, true);
             saveMediaData(cacheData);
             clearRedundant();
             sendResponse("OK");
@@ -1599,6 +1764,10 @@ chrome.tabs.onRemoved.addListener(function (tabId) {
     pendingPageLocationByTab.delete(tabId);
     pageLocationInitializationWaitByTab.delete(tabId);
     pendingDocumentCleanupByTab.delete(tabId);
+    pageDataInjectionByTab.delete(Number(tabId) || 0);
+    // 关标签必须立刻落盘：clearRedundant() 只在"有陈旧 key"时才写 session，
+    // 已关闭标签的候选否则会留在 chrome.storage.session 里被 Worker 重启复活（07 §3）。
+    saveMediaData(cacheData);
     if (lastActiveWebTabId === Number(tabId)) lastActiveWebTabId = 0;
     // 清理缓存数据
     chrome.alarms.get("nowClear", function (alarm) {

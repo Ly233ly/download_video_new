@@ -303,7 +303,7 @@ func TestDownloadFailureLog_HasRedirectAndProxyFields(t *testing.T) {
 			for _, want := range []string{
 				"event=download_failed",
 				"code=download_redirect_cross_origin",
-				"redirect_policy=" + RedirectPolicySameOrigin,
+				"redirect_policy=" + RedirectPolicySameRegistrableDomain,
 				"proxy_mode=" + tc.wantMode,
 				"plan_id=plan-failure-log",
 				"cause=",
@@ -345,7 +345,7 @@ func TestRunDirect_RedirectLoopStaysDownloadFailed(t *testing.T) {
 
 // [17 §4.3] R1：结构体默认值也必须是合法枚举，不允许空串/unknown。
 func TestFailureObservability_NormalizesDefaults(t *testing.T) {
-	want := FailureObservability{RedirectPolicy: RedirectPolicySameOrigin, ProxyMode: ProxyModeDirect}
+	want := FailureObservability{RedirectPolicy: RedirectPolicySameRegistrableDomain, ProxyMode: ProxyModeDirect}
 
 	var zero FailureObservability
 	if got := zero.normalized(); got != want {

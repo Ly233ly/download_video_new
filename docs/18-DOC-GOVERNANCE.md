@@ -66,7 +66,7 @@
 
 | 顶层 | 职责 | 入库 |
 | --- | --- | --- |
-| `internal/` | Go 业务代码（11 包，按职责分） | 是 |
+| `internal/` | Go 业务代码（16 包，按职责分） | 是 |
 | `frontend/` | React 19 前端工程 | 源码/锁文件是；`dist/`、`node_modules/` 否 |
 | `extension/` | MV3 扩展源码（`site-adapters.json` 是生成物） | 是 |
 | `adapters/` | 站点声明（唯一事实源） | 是 |
@@ -100,24 +100,24 @@
 
 | # | 步骤 | 期望 |
 | --- | --- | --- |
-| 1 | `gofmt -l internal` | 无输出 |
+| 1 | `gofmt -l internal` | 无输出（2026-12-24 起已全绿；历史 8 个 CRLF 基线文件见 [17 K54](17-VERIFICATION.md)） |
 | 2 | `go vet ./...` | 退出码 0（若出现 `frontend/node_modules` 内包的报错，改用 `go vet ./ ./internal/...`，见 [12 §1.1](12-CONVENTIONS.md) 的历史坑） |
 | 3 | `go build ./...` | 退出码 0 |
-| 4 | `go test -count=1 ./...` | 11 包全 ok |
-| 5 | `Check-ContractCoverage.ps1` | `RESULT: OK`（B 123/123 · P 10/10 · A 22/22） |
+| 4 | `go test -count=1 ./...` | `internal/` 16 包全 ok（`go list ./...` 共 19 个包，另 3 个无测试文件） |
+| 5 | `Check-ContractCoverage.ps1` | `RESULT: OK`（B 120/120 · P 10/10 · A 23/23） |
 | 6 | `Check-BrandVersion.ps1` | `OK - all 4 sources report 2.0.0` |
 | 7 | `gen-site-adapters.ps1 -Check` | `up to date with adapters/` |
-| 8 | `Check-Docs.ps1` | `RESULT: OK`（0 FAIL / 0 WARN） |
-| 9 | markdownlint（`frontend` 的 `markdownlint-cli2`） | 0 issues（当前 36 个 md） |
-| 10 | 前端 `pnpm test`（`frontend/`） | 142 tests 全过（`$env:CI='true'`） |
-| 11 | 扩展 `node tests\js\*.js` | 17 个文件全 PASS |
+| 8 | `Check-Docs.ps1` | `RESULT: OK`（0 FAIL；当前 1 条既有 WARN：`Build-Installer.ps1` 命名） |
+| 9 | markdownlint（`frontend` 的 `markdownlint-cli2`） | 0 issues（当前 43 个 md） |
+| 10 | 前端 `pnpm test`（`frontend/`） | 338 tests 全过（18 个文件，`$env:CI='true'`） |
+| 11 | 扩展 `node tests\js\*.js` | 34 个文件全 PASS |
 
 **按改动类型的最小检查集**（先跑这些，收尾再跑 Check-All）：
 
 | 改动 | 至少跑 |
 | --- | --- |
 | Go 源码 | `go build ./...` + `go test -count=1 ./...` + 契约/品牌检查 |
-| 扩展 / adapters / 生成器 | 扩展 17 个 node 测试 + `gen-site-adapters.ps1 -Check` |
+| 扩展 / adapters / 生成器 | 扩展 34 个 node 测试 + `gen-site-adapters.ps1 -Check` |
 | 前端 `frontend/` | `$env:CI='true'` + `pnpm test` |
 | 文档（仅 md） | `Check-Docs.ps1` + markdownlint |
 | 门禁脚本本身 | 负向测试（§5.4）后再跑一次全量 |

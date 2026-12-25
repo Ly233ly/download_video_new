@@ -323,9 +323,9 @@ func TestLoad_RejectsBadMetadataAndPageData(t *testing.T) {
 			want: []string{"globals", "scriptMarkers"},
 		},
 		{
-			name: "streams 的 role 非法",
-			body: `"pageData":{"globals":["__X__"],"streams":[{"role":"subtitle","path":"a[]","urlPaths":["url"]}]}`,
-			want: []string{"pageData.streams[0].role", "video / audio"},
+			name: "streams 的 role 不在白名单",
+			body: `"pageData":{"globals":["__X__"],"streams":[{"role":"text","path":"a[]","urlPaths":["url"]}]}`,
+			want: []string{"pageData.streams[0].role", "video / audio / subtitle"},
 		},
 		{
 			name: "streams 的 role 缺失",

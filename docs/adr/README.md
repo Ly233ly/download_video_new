@@ -10,6 +10,7 @@
 | [ADR-004](ADR-004-no-migration.md) | 数据不迁移，新库从 v1 开始 | 已接受 |
 | [ADR-005](ADR-005-wechat-capture.md) | 视频号捕获：独立子进程、复用 bridge 与反向 ISAAC64 | 已接受 |
 | [ADR-006](ADR-006-diagnostics-export.md) | 诊断导出：单文件 JSON、绑定 only、默认含脱敏日志尾部 | 已接受 |
+| [ADR-007](ADR-007-redirect-same-registrable-domain.md) | 媒体取字节的重定向边界改为同注册域（eTLD+1） | 已接受 |
 
 ## 何时需要新增 ADR
 

@@ -632,7 +632,7 @@ func TestLoad_RejectsUncompilableRegex(t *testing.T) {
 }
 
 // TestLoad_RejectsBadUnboundStreamRoles 执行 [14 §5.6] 与契约 A-119：裸流分轨规则
-// 写了就必须真的能起作用——角色只能 video/audio、正则两端都要能编译、
+// 写了就必须真的能起作用——角色只能 video/audio/subtitle（未知取值仍拒）、正则两端都要能编译、
 // 且只能在 allowUnboundStream 声明后使用。
 func TestLoad_RejectsBadUnboundStreamRoles(t *testing.T) {
 	cases := []struct {
@@ -641,9 +641,9 @@ func TestLoad_RejectsBadUnboundStreamRoles(t *testing.T) {
 		want string
 	}{
 		{
-			name: "角色不在白名单",
-			body: `"capture":{"allowUnboundStream":true,"unboundStreamRoles":[{"match":"^/a\\.m4s$","role":"subtitle"}]}`,
-			want: "subtitle",
+			name: "未知角色不在白名单",
+			body: `"capture":{"allowUnboundStream":true,"unboundStreamRoles":[{"match":"^/a\\.m4s$","role":"text"}]}`,
+			want: "capture.unboundStreamRoles[0].role",
 		},
 		{
 			name: "正则无法编译",
@@ -677,6 +677,68 @@ func TestLoad_RejectsBadUnboundStreamRoles(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLoad_AcceptsUnboundStreamSubtitleRole 执行 [14 §5.6]：字幕是旁挂交付（[05 §4.3]），
+// 声明 `role: "subtitle"` 的裸流分轨规则必须能加载——扩展侧 `unboundStreamRoleOf` 已按
+// 同一判据放开（地址后缀必须是字幕扩展名，否则落回 MIME 推断），两端取值域必须一致。
+func TestLoad_AcceptsUnboundStreamSubtitleRole(t *testing.T) {
+	root := t.TempDir()
+	writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+		"match":{"hosts":["example.com"],"priority":10},
+		"capture":{"allowUnboundStream":true,"unboundStreamRoles":[{"match":"\\.vtt$","role":"subtitle"}]}}`)
+
+	set, err := Load(root)
+	if err != nil {
+		t.Fatalf("声明字幕裸流分轨却加载失败：%v", err)
+	}
+	example, ok := set.ByID("example")
+	if !ok || example.Capture == nil || len(example.Capture.UnboundStreamRoles) != 1 {
+		t.Fatalf("字幕规则没有按声明读出：%+v", example)
+	}
+	if got := example.Capture.UnboundStreamRoles[0].Role; got != "subtitle" {
+		t.Errorf("role = %q，期望 subtitle", got)
+	}
+}
+
+// TestLoad_StreamRoleSubtitle 执行 [14 §5.5]：流目录的 `role` 取值域是 video / audio /
+// subtitle——字幕流与音视频流同形状（旁挂交付，[05 §4.3]），未知取值仍被拒（不放宽成
+// 任意字符串）。pageData.streams[]、request.streams[]、hooks[].streams[] 共用 validateStream。
+func TestLoad_StreamRoleSubtitle(t *testing.T) {
+	t.Run("subtitle 通过校验", func(t *testing.T) {
+		root := t.TempDir()
+		writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+			"match":{"hosts":["example.com"],"priority":10},
+			"pageData":{"globals":["__X__"],"streams":[{"role":"subtitle","path":"subs[]","urlPaths":["url"]}]}}`)
+
+		set, err := Load(root)
+		if err != nil {
+			t.Fatalf("声明字幕流却加载失败：%v", err)
+		}
+		example, ok := set.ByID("example")
+		if !ok || example.PageData == nil || len(example.PageData.Streams) != 1 {
+			t.Fatalf("字幕流没有按声明读出：%+v", example)
+		}
+		if got := example.PageData.Streams[0].Role; got != "subtitle" {
+			t.Errorf("role = %q，期望 subtitle", got)
+		}
+	})
+
+	t.Run("未知 role 仍被拒", func(t *testing.T) {
+		root := t.TempDir()
+		writeAdapter(t, root, "example", `{"id":"example","name":"示例","version":1,"updatedFor":null,
+			"match":{"hosts":["example.com"],"priority":10},
+			"pageData":{"globals":["__X__"],"streams":[{"role":"text","path":"subs[]","urlPaths":["url"]}]}}`)
+
+		_, err := Load(root)
+		if err == nil {
+			t.Fatal("role 取值不在白名单却加载成功")
+		}
+		if !strings.Contains(err.Error(), "pageData.streams[0].role") ||
+			!strings.Contains(err.Error(), "video / audio / subtitle") {
+			t.Errorf("错误里应指出字段路径与取值域，实际：%v", err)
+		}
+	})
 }
 
 // 页面 hook 通道（[14 §5.5] 的扩展）：拦截页面自己请求的 JSON 接口，按声明取直链。

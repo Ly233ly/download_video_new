@@ -1047,6 +1047,10 @@ body.popupBody {
 
 .bridge-task-list {
     display: grid;
+    /* 网格默认 `align-content: stretch` 会把自动轨道一起撑满 `min-height: 100%`：
+     * 虚拟列表的占位 `spacer` 是第一个子节点、也占一条轨道，于是单条任务会被顶到
+     * 容器正中（用户 2026-12-19 截图：一张大空白卡片里孤零零一行）。行一律从顶部排。 */
+    align-content: start;
     gap: 0;
     background: var(--bridge-surface);
     border: 1px solid var(--bridge-border);
@@ -1319,7 +1323,7 @@ body.popupBody {
 }
 
 /* 任务列表行：缩略图 + 文案 + 操作，结构见 buildTaskRow()。行高由
- * virtual-list 的 rowHeight 选项（TASK_ROW_HEIGHT=140）inline 指定，
+ * virtual-list 的 rowHeight 选项（TASK_ROW_HEIGHT=104）inline 指定，
  * 仍是固定值——虚拟滚动的前提不变；旧的"行+文本 2 节点"规则与 DOM 不符。 */
 .bridge-task-list .bridge-row {
     grid-template-columns: 44px minmax(0, 1fr);
@@ -3016,4 +3020,114 @@ body.popupBody {
 .bridge-row-count.is-picked {
     color: #1d4ed8;
     background: #e8efff;
+}
+
+/* ------------------------------------------------------------------ 搜索 / 排序 / 清空 / 其它标签页 / 捕获提示（v2） */
+
+.bridge-capture-notice {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--bridge-border);
+    background: var(--bridge-surface-2);
+    color: var(--bridge-text-2);
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.bridge-search-row {
+    flex: 0 0 auto;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--bridge-border);
+    background: #fff;
+}
+
+.bridge-candidate-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--bridge-border);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--bridge-text);
+    font-family: var(--bridge-font);
+    font-size: 12px;
+}
+
+.bridge-candidate-search:focus-visible {
+    outline: 2px solid var(--bridge-accent);
+    outline-offset: 1px;
+}
+
+/* 清空 chip 无候选时禁用；排序 chip 用 aria-pressed 表示「最早在前」。 */
+.bridge-chip:disabled {
+    background: #fff;
+    color: var(--bridge-text-3);
+    cursor: default;
+}
+
+.bridge-chip[aria-pressed="true"] {
+    background: var(--bridge-accent-soft);
+    border-color: transparent;
+    color: var(--bridge-accent);
+    font-weight: 600;
+}
+
+/* 底栏同时承载分片入口与「其它标签页的媒体」：后者可能多行，允许纵向滚动。 */
+.bridge-list-foot.has-other-tabs {
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    max-height: 148px;
+    padding: 6px 12px;
+    overflow-y: auto;
+}
+
+.bridge-other-tabs {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.bridge-other-tabs-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--bridge-text-3);
+}
+
+.bridge-other-tab {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 0;
+    padding: 3px 0;
+    border: 0;
+    background: transparent;
+    color: var(--bridge-text);
+    font-family: var(--bridge-font);
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.bridge-other-tab:hover .bridge-other-tab-title {
+    color: var(--bridge-accent);
+}
+
+.bridge-other-tab-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bridge-other-tab-meta {
+    flex: 0 0 auto;
+    color: var(--bridge-text-3);
+    font-size: 10.5px;
+    white-space: nowrap;
 }

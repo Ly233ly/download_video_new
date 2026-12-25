@@ -32,7 +32,7 @@ type MediaHealthView struct {
 	SystemProxyEnabled bool `json:"systemProxyEnabled"`
 	// FetchProxyMode 是本次取字节的代理路径：`system` 或 `direct`（[17 §4.3] 的 `proxy_mode`）。
 	FetchProxyMode string `json:"fetchProxyMode"`
-	// FetchRedirectPolicy 是本次取字节的重定向策略，当前只有 `same_origin_only`。
+	// FetchRedirectPolicy 是本次取字节的重定向策略，当前只有 `same_registrable_domain`。
 	FetchRedirectPolicy string `json:"fetchRedirectPolicy"`
 }
 

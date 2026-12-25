@@ -66,6 +66,17 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2KfHArZr5gmCNknE98sDpRBmOscV5ObEsBF9
 
 **页面数据通道**（2026-11-30 起，2026-12-05 增补）：`pageData` 是声明式的「页面内联数据」通道，按 `site-adapters.json` 的四条来源取 JSON，再按 `streams[]` 产出候选——`globals`（只读全局量）、`scriptMarkers`（内联脚本标记 + 括号配平）、`jsonScripts`（带 id 的 `type="application/json"` 脚本）、`request`（由背景代为发一次只读 GET，不受页面 CORS 限制）。`request` 在 2026-12-05 增加三个字段：`html`（响应是 HTML 而非 JSON）、`scriptMarkers`（要从 HTML 里抽的内联标记）、`credentials`（`omit` 默认 / `include` 带该站会话 Cookie，供登录态才返回配置的播放器页）；URL 模板可用内建占位 `{videoId}`（由 `identity.urlRules` 从页面地址解析）。取不到、解析失败、超限一律静默降级，不产出候选也不改下载行为（[14 §5.5](14-SITE-ADAPTERS.md)、[17 §3.8 K14](17-VERIFICATION.md)）。
 
+**pageData 主世界注入限流（2026-12-19 增补）**：内容脚本随 DOM 变动（250 ms 去抖）会反复请求 `collectPageData`，而后台每收到一次就要 `executeScript` 进主世界读全量数据。两侧各收一道闸门，**消息名与字段不变**（`{ Message: "collectPageData", globals, scriptMarkers, jsonScripts }` → `{ ok, data }` / `{ ok: false, reason }`）：
+
+| 侧 | 闸门 | 判据 |
+| --- | --- | --- |
+| 后台（按 tab，状态只在内存） | 在飞 | 上一条未应答 → `{ ok: false, reason: "in_flight" }` |
+| 后台 | 最小间隔 | 距上次注入 < **1000 ms** → `throttled` |
+| 后台 | 熔断 | 连续 **3** 次失败 → 熔断 **30 s**（期间 `circuit_open`）；成功一次即清零；`empty_declaration` 根本没进主世界，**不计失败** |
+| 内容脚本 | 单飞 + 自适应退避 | 同一时刻只允许一个在飞，排队者共用同一次应答；间隔初始 **1000 ms**，应答失败（含上面三种 `reason`）或这次**没有新增候选**时 ×2、上限 **30000 ms**；有新增候选、页面地址变化、声明（`globals` / `scriptMarkers` / `jsonScripts`）变化时打回 1000 ms；应答 **60 s** 不到按失败收尾 |
+
+间隔下限恒为 1000 ms——无论 DOM 怎么抖，**绝不超过每秒一次**。后台的按 tab 条目在标签关闭与上下文失效（`invalidateCapturedTabContext`）时清掉，迟到的回调不会把状态写回来。落点：`extension/js/background.js` 的 `pageDataInjectionGate` / `pageDataInjectionSettled`、`extension/js/content-script.js` 的 `requestPageDataCollect` / `flushPageDataCollect`；门禁 `tests/js/test_background_capture_state.js`。
+
 ---
 
 ## 3. Service Worker 生命周期
@@ -84,13 +95,27 @@ MV3 Worker 会被浏览器强制终止，扩展必须自行保活并在冷启动
 | 数据 | 区域 | 理由 |
 | --- | --- | --- |
 | 候选快照 | `session` | 扩展级内存，**不随单个标签关闭自动清除**；必须在关标签或清空候选时主动移除 |
-| 站点开关的本地副本 | `local` | 需要持久 |
+| 捕获开关的本地副本（`captureOptions`） | `local` | 需要持久。**合并写**（`mergeCaptureOptions`：只改本次的键，不覆盖 `Ext` / `Type` / `Regex` / `blockUrl` / `sidePanel`），**不再写 `storage.sync`**——`init.js` 只从 `local` 读这一份 |
 | 浏览器下载模式的本地缓存 | `session` | **只作显示缓存，权威在桌面端**（B-220）；弹窗打开时重新读取 |
 | 未完成的中转上传任务 | `session` | Worker 被回收后据此恢复上传；**只存进度与偏移，不存媒体地址与字节**（B-223） |
 | 连接状态 | `session` | 可重建 |
 | 桌面端地址与能力 | `session` | 可重建 |
+| 重载护栏（`eagleBridgeReloadGuard`） | `local` | 必须跨 `chrome.runtime.reload()` 存活：`session` 是内存区、重载即丢，护栏记录一丢就会"桌面端比扩展新 → 再判一次 → 再重载一次"循环重载（AD-6） |
 
 **不得**把 Cookie、Authorization 或签名 URL 写入任何 storage 区域。
+
+**捕获开关与侧边栏（2026-12-19 增补）**：开关只写 `chrome.storage.local` 的 `captureOptions`（合并写，见上表），**不再写 `storage.sync`**。消息面：
+
+| 消息 | 请求 | 应答 |
+| --- | --- | --- |
+| `enable` | `{ Message: "enable" }` | 裸布尔（**仍是切换语义**） |
+| `setCaptureEnabled` | `{ Message, enabled }`（必须布尔） | `{ ok: true, enable }`；非布尔 → `{ ok: false, reason: "bad_request" }`（不写盘、不改已有值） |
+| `setSidePanel` | `{ Message, enabled }`（必须布尔） | `{ ok: true, sidePanel }`；非布尔 → `{ ok: false, reason: "bad_request" }` |
+| `getButtonState` | `{ Message }` | `{ enable, sidePanel }` |
+
+侧边栏默认仍为**关闭**（`G.OptionLists.sidePanel: false`）；`init.js` 的 `storage.onChanged` 读到 `captureOptions.sidePanel` 后调 `chrome.sidePanel.setPanelBehavior` 并同步 `G.sidePanel`。落点：`extension/js/background.js`，门禁 `tests/js/test_background_capture_state.js`。弹窗入口（2026-12-19）：设置抽屉新增「捕获与窗口」分组——「捕获媒体」开关（`data-setting="captureEnabled"`；暂停时左列顶部显示提示条 `#bridgeCaptureNotice`）、「侧边栏」开关（`data-setting="sidePanel"`，默认关）与「在侧边栏打开」按钮（`data-action="open-sidepanel"`，`chrome.sidePanel.open` 必须在用户手势内调用）；启动时用 `getButtonState` 读初值，界面规范见 [09 §4.8](09-UI.md)。
+
+**关标签必须立刻落盘（2026-12-19 增补）**：`tabs.onRemoved` 清完内存（`clearCapturedTab(tabId, true)`）后**立即** `saveMediaData(cacheData)`，不再依赖 1 秒后的 `nowClear` 闹钟——`clearRedundant()` 只在"有陈旧 key"时才写 `session`，否则已关闭标签的候选会留在 `chrome.storage.session` 里被 Worker 重启复活（与上表"候选快照必须主动移除"的约定一致）。
 
 ---
 
@@ -141,7 +166,7 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | 归组 | 同一内容的画面、音轨、不同质量归入**一个**候选组（B-201） |
 | 必显信息 | 标题、预览、类型、清晰度、音轨、预计输出（B-202） |
 | 技术 URL | 只能作为**展开后**的信息（B-203） |
-| 默认隐藏 | 固定字节分片、预加载资源、无法归属的请求（B-205） |
+| 默认隐藏 | 固定字节分片、预加载资源、**结构上不完整**的未归属请求（B-205，2026-12-19 修订见下） |
 | 滚动位置 | 切换质量、点击底部候选、批量选择**不得**回滚到顶部（B-206） |
 | 更新粒度 | 只原位更新行状态，集合真正变化才重绘并保留滚动（B-219） |
 
@@ -149,7 +174,25 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 >
 > **页面解析占位的默认选择（2026-10-17 增补）**：`resolver: page` 候选的 URL 是**页面地址本身**（不是直链，直链另有候选）。同组存在真实媒体（视频/音频/清单/文件附件）时，它**不得成为默认选中项**——否则桌面端会把页面地址当直链请求（新片场实测 403）；默认激活组也优先含真实媒体的组；只有页面解析占位的冗余组在有真实媒体的同批次被隐藏（技术资源展开时仍可见）。实现：`extension/js/eagle-bridge-ui-logic.js` 的 `defaultActiveGroupId` / `createDefaultSelection` / `partitionGroups`，用例 `tests/js/test_popup_logic.js`（T-EXT-27 的相关部分）。
 >
-> **B-205 有一个声明式的例外**（2026-10-16）：站点在 `adapters/<id>/adapter.json` 里声明 `capture.allowUnboundStream: true` 时，**无法归属到页面播放器**的裸媒体请求不再隐藏，而是补上最小轨道身份后作为候选提交（扩展侧由 `extension/js/background.js` 的 `siteAllowsUnboundStream` 判定，未声明时行为一字不变）。机制、落点与实测依据见 [14 §5.6](14-SITE-ADAPTERS.md)；这条**不改** B-205 的语义——默认仍是隐藏，例外只对**显式声明**的站点生效。
+> **B-205 有一个声明式的例外**（2026-10-16）：站点在 `adapters/<id>/adapter.json` 里声明 `capture.allowUnboundStream: true` 时，**无法归属到页面播放器**的裸媒体请求不再隐藏，而是补上最小轨道身份后作为候选提交（扩展侧由 `extension/js/background.js` 的 `siteAllowsUnboundStream` 判定，未声明时行为一字不变）。机制、落点与实测依据见 [14 §5.6](14-SITE-ADAPTERS.md)；这条**不改** B-205 的语义——默认仍是隐藏，例外只对**显式声明**的站点生效（**2026-12-19 起默认判据已修订，见下一段**）。
+>
+> **B-205 的判据修订（2026-12-19）**：此前「无法归属到页面播放器的裸媒体请求」整类按技术资源隐藏且不可提交，于是**未适配站点永远是 0 候选**——现代站点多为 MSE / blob 播放，媒体请求不会与 `<video src>` 一一对应。现在按**结构**判定（`extension/js/eagle-bridge-ui-logic.js` 的 `isTransportSegment` → `isUnboundTransportFragment`）：清单（m3u8 / mpd）、完整容器扩展名（mp4 / webm / m4a / mp3 等）、带时长的请求是**候选**，默认可见且可提交；固定字节区间、`.m4s` / `.ts`、无扩展名且无时长、无时长的小文件（< 128 KB）仍是分片，默认隐藏且 `validateSelection` 拒绝。整组都未归属的候选带 `unboundOnly`，弹窗行摘要标注「未归属播放器」——它可下载，但不保证是页面正在播放的那个视频。**已适配站点行为一字不变**：`allowUnboundStream` / `ignoreUnboundStream` / `unboundStreamRoles` 的语义未动（[14 §5.6](14-SITE-ADAPTERS.md)）。用例：`tests/js/test_generic_capture.js`、`tests/js/test_popup_logic.js`。
+>
+> **页面占位的内容页判据同步放宽（2026-12-19）**：`isSupportedPageResolverCandidate` 此前只认「路径末段 6~30 位纯数字」，YouTube `/shorts/QCZrgDgM6Ic`、Instagram `/p/Da9rBuVjAGK` 这类字母数字 ID 一律被 `filterCandidates` 丢掉（本机 2026-12-19 采集实测：YouTube 页 `candidates.total = 1`，且那一条正是这种占位）。现在接受末段不透明 ID（纯数字或字母数字混合，6~64 位）与常见 ID 查询参数（`v` / `id` / `bvid` / `item_id` 等，值 ≥ 8）；纯字母路径段（`/feed`、`/explore`、`/user/profile`）与首页、搜索页仍然拒绝。占位卡交给桌面端 yt-dlp 解析，站点不在其支持列表时必然失败——这是放宽的已知代价。
+
+**查重与清空（2026-12-19 增补）**：
+
+- **查重不再按候选条数关闭**：旧实现是"候选 ≤ 500 条才查重、指纹满 500 条整体清空"，长页面上同一地址会被反复入列。现在查重始终生效（仍受用户选项 `checkDuplicates` 约束），每个标签的指纹集合改成**上限 5000 的 LRU**——`Map` 的插入序即 LRU 序，命中即刷新顺序，超限删最旧的一条，不再整体清空（`extension/js/background.js` 的 `isDuplicateMediaUrl` / `DEDUPE_FINGERPRINT_LIMIT`）。
+- **显式清空当前页要重置去重**：`clearData` 的当前标签分支（`type` 为真）现在带 `resetDedupe = true`，清空后同一地址能重新抓到；其它标签分支不变。
+
+**字幕流与 DRM 透传（2026-12-19 增补）**：
+
+- **字幕流**：`pageData` 声明的 `streams[].role` 现在接受 `subtitle`（与 `video` / `audio` 同形状）；扩展名取声明的 `ext` 或地址后缀（`.srt` / `.vtt` / `.ass` / `.ssa` / `.ttml`），没有画质标签时兜底标签为"字幕"。内容脚本按 role 推导候选 MIME（`declaredCandidateMime`）：字幕**不得**带 `video/*`（否则会被当成视频轨参与分轨合并），按扩展名给 `text/vtt` / `application/x-subrip` / `text/x-ssa`，判断不了给 `text/plain`。
+- **清单字幕轨**：清单候选新增**只增字段** `subtitleTracks: [{ url, label, language, ext }]`——HLS `#EXT-X-MEDIA:TYPE=SUBTITLES` 与 DASH 字幕 AdaptationSet，上限 **20** 条，按地址去重，地址必须是 http(s) 绝对地址（相对地址按清单地址解析，解析不出即丢弃）。`parseManifestQualities` 的返回形状与既有 `qualities` 语义**未变**；非清单候选不带该字段。**该字段只在扩展侧候选逻辑里产出，不透传给弹窗**（内容脚本的 `mediaMeta` 与后台 `mediaMeta → info` 白名单都不带它），也不参与提交：清单里的字幕仍由桌面端自己解析并旁挂交付（P2 走 `internal/media/manifest.go` 的 `acquireSubtitles`，见 [05 §5.3](05-DOWNLOAD.md)）——它不是已接线的字幕选择入口。
+- **DRM 透传**：`page_api` 与 `page_hook` 两个通道现在按声明的 `drmPaths`（`pageData.request.drmPaths` / `pageData.hooks[i].drmPaths`，可选）**加**数据自带信号求值（只认 `drm` / `pssh` / `keySystem` 三个字段，判据与 `pagePathFlag` 同一套：`true` / 非空（trim 后）字符串 / 非零数字 / 非空数组，**对象值不算命中**——复杂结构一律交给声明的 `drmPaths` 表达）；`pageData` 内联数据通道只按声明的 `drmPaths` + `context.drm` 求值。声明没写 `drmPaths` 时不改变既有候选。
+- **网络请求通道**：读到清单文本时识别 DRM 标记（`extension/js/background.js` 的 `manifestDeclaresDrm`）——HLS `#EXT-X-KEY` 且 `METHOD=SAMPLE-AES`，或 `KEYFORMAT` 指向 Widevine / PlayReady；DASH 出现 `<ContentProtection` 且带 `cenc:pssh` 或上述 scheme。普通 `#EXT-X-KEY:METHOD=AES-128`（整段 AES 加密）**不算** DRM。命中只把 `info.drm` 置真，不覆盖已有值。
+
+门禁：`tests/js/test_subtitle_drm_candidates.js`（字幕 role / 扩展名 / 清单字幕轨 / `drmPaths` 与数据自带信号 / 对象值不算命中）。
 
 ### 6.1 有界资源
 
@@ -187,12 +230,14 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | P-104 | 事件委托 | 监听只挂在列表容器上，行内不挂监听 |
 | P-105 | 虚拟滚动 | 行数超过 **50** 时只渲染可见窗口与上下缓冲。**参数必须是固定值**：候选行行高 **80px**、任务行行高 **104px**（v2 双栏布局：候选行两行文本 + 右上角条数 pill；任务行三列 grid 放标题/进度/路径与行内动作）、可见 **12 行**、上方缓冲 **3** 行、下方缓冲 **5** 行。两种行高各自固定，**不得在运行时测量**——只有固定行高才算得出起始索引（§10 `E6` 已因此关闭） |
 | P-106 | 帧预算 | 同一帧内的多次更新必须合并，每帧最多渲染一次；超出预算时切片处理 |
-| P-107 | 缩略图用 URL | 缩略图必须用**图片 URL** 交给浏览器缓存；**禁止**以 base64 常驻内存，**禁止**为列表项逐条截图。无可用图片时用占位图。**加载时机**：只对**可视区内的行**赋 `src`；滚动停止后再补相邻行；图片请求并发上限 **4** |
+| P-107 | 缩略图用 URL | 缩略图必须用**图片 URL** 交给浏览器缓存；**禁止**以 base64 常驻内存，**禁止**为列表项逐条截图。无可用图片时用占位图。**加载时机**：只对**视口 ± 上下缓冲**内的行赋 `src`（**虚拟与非虚拟两种模式同一条规则**）；已经加载成功的图**不重复请求**（行滚出窗口再滚回来直接复用）；图片请求并发上限 **4** |
 | P-108 | 轮询受限 | **禁止**常驻轮询与全量数据轮询。任务列表在弹窗打开期间按**固定 3000 ms** 一轮做轻量轮询（**不得低于 2000 ms**），弹窗关闭立即停止（与 §7 AD-7 一致；取值依据见 §10 `E7`） |
 | P-109 | 关闭即停 | 弹窗关闭后不得有任何渲染或定时任务残留。**例外**：中转上传循环（§6.3）必须继续到该文件传完 |
 | P-110 | 上传不阻塞渲染 | 浏览器下载模式的上传循环必须与列表渲染解耦：上传分片**不得**进入渲染帧预算，进度只按节流更新该行文本 |
 
 **B-219 与 P-101 的关系**：B-219 要求"只原位更新行状态"，P-101/P-102 把它变成可检查的约束——**出现一次整体重建即视为违反**。
+
+**非虚拟模式的 DOM 顺序（2026-12-19 增补）**：非虚拟模式（≤ 50 行）仍渲染全部行，但**按数据顺序重排 DOM**——用 `insertBefore` 增量校正（行一律排在 `spacer` 之后），不重建节点（`P-101` / `P-103` 仍成立）：弹窗把新候选 / 新任务插到数组头部时，追加节点会让新条目落到末尾。虚拟模式保持绝对定位，DOM 顺序无关。缩略图加载区间由 `visibleWindow` 的 `loadStart` / `loadEnd` 给出（两种模式同一条规则；旧窗口对象没有这两个字段时退回 `start` / `end`）。落点：`extension/js/virtual-list.js`。
 
 > **桌面端的等价约束在 [16 §4](16-FRONTEND.md)**：桌面端用 React，其默认行为就是重渲染子树，**这些契约不会自动成立**。本文的 `P-101`~`P-110` 是**扩展侧**（原生 JS、手写 DOM）的契约定义，桌面侧只做语义映射，**契约编号不复制过去**（设计原则 3）。改一侧必须同步另一侧。
 
@@ -202,10 +247,11 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 
 ```text
 弹窗内切换开关 → POST /api/mode（写入桌面端，唯一权威）
-→ 用户点下载 → 扩展 fetch(媒体地址, { credentials: 'include' })（浏览器自己的会话）
+→ 用户点下载 → 扩展 fetch(媒体地址, { credentials: 'include' })（浏览器自己的会话；续传时带 `Range`，并带上该候选的运行时请求头）
 → PUT /api/upload（声明 track 与 declaredBytes，取回已接收偏移）
-→ POST /api/upload?offset=...（顺序分片，裸字节）
+→ POST /api/upload?offset=...（顺序分片，裸字节，带身份头 `X-Liudi-Client: 1`）
 → DELETE /api/upload complete（结束并交给桌面端合并、校验、落盘）
+→ 任何失败：DELETE /api/upload aborted（带脱敏 reason；桌面端立即失败并写日志，不静默等超时）
 ```
 
 | 要求 | 规定 |
@@ -213,13 +259,32 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | 开关位置 | **只在弹窗的「设置」标签页内**；桌面端设置页不设（B-220、[09 §4.8](09-UI.md)） |
 | 状态权威 | 桌面端 `settings.browser_download_mode`；扩展本地只在弹窗打开期间缓存，**不作为权威** |
 | 预检 | `PUT` 前按 [03 §4.6](03-DATA.md) 上限检查 `declaredBytes`；超限**不发字节**，直接提示改用软件下载（B-224） |
-| 续传 | 必须使用 `PUT` 返回的 `received` 作为首个分片偏移（B-225） |
+| 续传 | 必须使用 `PUT` 返回的 `received` 作为首个分片偏移（B-225），并据此向源站要 `Range: bytes=<received>-`；源站应答与越界处理见下方说明 |
 | 生命周期 | 上传循环绑定**该次下载**而非弹窗；弹窗关闭、切标签、Worker 被回收后必须能恢复（B-222） |
 | 失败恢复 | Worker 冷启动后从 `storage.session` 恢复未完成的上传任务并继续 |
 | Worker 回收风险 | 长时间大文件上传期间必须主动保活；无法保活时如实提示「请保持浏览器打开」 |
 | 地址保密 | 媒体地址只驻留内存，**不得**上传给桌面端做展示以外的用途，**不得**写入 storage（B-223） |
 | 视频号 | 此模式下视频号入口**不走**中转，保持原捕获逻辑并提示（B-226） |
 | 不得改的 | 候选发现、归组、导航边界、代次（§4、§5、§6.1）**不受**本模式影响 |
+| 身份头 | 分片 `POST /api/upload` 必须带 `X-Liudi-Client: 1`（与 `eagleBridgeApi` 同一个身份头，见 §7.2）。扩展 Service Worker 的请求是 CORS-exempt、**不带 `Origin`**，不带这个头每个分片都会被桌面端 `originGate` 判 `403` |
+| 运行时请求头 | 拉源站时带上该候选的运行时请求头（白名单与预算见下方说明）；`credentials: "include"` 带 Cookie |
+| 轨道键 | `main`（单流）/ `video` / `audio` / **`subtitle`**（多流按 `role`）——与桌面端 `internal/api/data.go` 的 `trackRole(kind, multi)` 同一规则。字幕与音频撞同一个 `planId:track` 键时会被覆盖，或被当成"已复用的同一条轨"丢掉 |
+| 偏移失配 | 失败时若错误对象带回有限的 `received`（桌面端 `upload_offset_mismatch` 就是这样回带的），按**服务端偏移**落盘进度，下次 `PUT` 才能从正确偏移续传 |
+| 失败上报 | **任何**上传失败（取源站非 2xx、地址失效、续传越界、分片报错、用户取消）都必须**立刻**向桌面端发 `DELETE /api/upload { state: "aborted", reason }`，**不得**静默等桌面端 5 分钟超时（2026-12-24）。`reason` 由 `eagleBridgeUploadReason` 脱敏：地址替换为 `<url>`、压空白、限长 200 字符（B-223 / B-303）；上报本身失败不掩盖原错误 |
+| 发起形状 | 弹窗只发一条 `runUpload` 消息带 `task.items`，轨道键由 Service Worker 的 `eagleBridgeTrackOf` 统一算；Worker 发起全部上传后**立即应答** `{ ok: true, started: n }`。旧形状（只有 `task.track`）仍兼容——Worker 冷启动的恢复路径依赖它 |
+
+**续传与源站应答（2026-12-19 增补）**：`received > 0` 时拉源站必须带 `Range: bytes=<received>-`——源站永远从字节 0 开始，而分片按 `offset` 追加，不带 Range 会把文件写坏。
+
+| 源站应答 | 处置 |
+| --- | --- |
+| `206` | 源站已按 Range 从 `offset` 开始，直接用 |
+| `200`（忽略 Range） | 丢弃流里前 `offset` 字节，**绝不**把源站第 0 字节写到 `offset > 0` 的位置 |
+| `416` 且 `declaredBytes > 0 && offset >= declaredBytes` | 已到齐：不推任何字节，直接 `DELETE /api/upload complete` 收尾 |
+| 源站内容比已收字节短 | 报 `upload_resume_out_of_range` 且**不推任何字节**（宁可报错也不写坏文件） |
+
+**拉源站的请求头**（`eagleBridgeFetchSource`）：白名单头走 `headers`；`Referer` 走 `referrer` 选项 + `referrerPolicy: "no-referrer-when-downgrade"`，且**只有带主机名的绝对 http(s) 地址才设**（相对地址 / `about:blank` / 空串会让 `fetch` 直接抛 `TypeError`、整单失败）；`credentials: "include"` 带 Cookie。**如实说明**：`fetch` 禁止直接设置 `Referer` / `Cookie` / `User-Agent` / `Origin` 请求头——Cookie 靠 `credentials` 带，**User-Agent 无法设置**（浏览器用默认值），代码里如实跳过而不是假装能设。
+
+**请求头白名单与预算**（`eagleBridgePrivateHeaders`；建计划的 `runtimeHeaders` 与拉源站共用）：白名单 = 5 个固定头（`referer` / `origin` / `authorization` / `cookie` / `user-agent`）+ 全部 `x-` 前缀 + 常见签名/令牌头（`token` / `api-key` / `apikey` / `access-token` / `refresh-token` / `auth` / `sign` / `signature` / `client-id` / `client-version` / `device-id` / `platform` / `version` / `session` / `sessionid` / `csrf-token` / `accept` / `accept-language`）；头名统一小写、值必须是字符串。总量预算 **≤ 6144 字节**（按 `name + ": " + value + CRLF` 的 UTF-8 字节数合计），按保留优先级 `referer > origin > authorization > cookie > user-agent > x-* > 其余` 排序后累加，遇到第一个放不下的就丢弃该头及其后所有更低优先级的头。发往桌面端时，5 个固定头之外的进 `runtimeHeaders[i].extra`（键名小写），**为空则不发该字段**（既有请求体形状不变）。门禁：`tests/js/test_browser_upload_chain.js`。
 
 ---
 
@@ -234,9 +299,9 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 | AD-3 | 端点路径 | 按 [04 §2.3](04-INTERFACES.md) 同步；**2026-10-17 增补** `POST /api/debug/capture`（开发者调试采集，见 [04 §2.7](04-INTERFACES.md)）与 `/api/upload` 三端点（P6 浏览器中转，见 [04 §2.5](04-INTERFACES.md)） |
 | AD-4 | 能力字段 | 健康接口返回的字段 |
 | AD-5 | 端口发现 | 桌面端换备用端口时的发现机制（B-214） |
-| AD-6 | 清单版本号 | 随产品版本同步（B-104） |
+| AD-6 | 清单版本号 | 随产品版本同步（B-104）。**2026-12-19 增补**：版本读 `/health` 的 `result.data.version`（兼容旧壳的 `result.version`）；判定"桌面端更新"后还要过**重载护栏**——状态放 `chrome.storage.local` 的 `eagleBridgeReloadGuard`（`{ manifestVersion, at }`），**同一清单版本 24 小时内只重载一次**；`storage.local` 不可用或读写抛错时**不重载**（宁可不重载，也不要循环重载）。`storage.session` 是内存区、不跨 `chrome.runtime.reload()` 存活，不能用来存这道护栏（§3） |
 | AD-7 | 任务列表接口 | 仅任务状态、按 P-108 的**固定间隔**轮询、弹窗关闭即停（间隔取值只在 P-108 定义，本文不重复）；桌面端将来若提供推送，可替换 |
-| AD-8 | 浏览器下载模式 | **新增**：弹窗内开关（`/api/mode`）与中转上传（`/api/upload`），见 §6.3。这是本次唯一**新增功能**的适配项，不是既有逻辑的改写 |
+| AD-8 | 浏览器下载模式 | **新增**：弹窗内开关（`/api/mode`）与中转上传（`/api/upload`），见 §6.3（身份头、续传、请求头预算与轨道键的落地细则都在 §6.3）。这是本次唯一**新增功能**的适配项，不是既有逻辑的改写 |
 | AD-9 | 视觉 | 弹窗与桌面端共用同一套设计 token（[09 §4](09-UI.md)），但**保留浏览器弹窗的原生约束**（宽度上限、无自定义标题栏） |
 
 **约束：§4、§5、§6 是冻结区。** 适配改动**不得**触碰它们承载的任何逻辑——三类导航事件的处置差异、冷启动暂存与冲洗顺序、代次失效语义、候选组归组规则、滚动位置保持（B-206）、默认隐藏技术资源（B-205）、Eagle 不可用时的按钮降级（B-211）。这些是回归高风险区，由 §4/§5/§6 的正文与 B-201 ~ B-219 定义，已有 7 个测试文件覆盖。
@@ -276,9 +341,11 @@ Worker 可能在设置与媒体快照尚未恢复时先收到导航事件。此�
 
 ## 8. 测试
 
-现有 JS 测试（2026-10-17 起 **16 文件**）继续作为回归门禁：
+现有 JS 测试（`tests/js/` 现有 **33** 个文件）继续作为回归门禁：
 
-`test_wechat_channels_bridge.js` · `test_candidate_presentation.js` · `test_popup_logic.js` · `test_youtube.js` · `test_youtube_session.js` · `test_bilibili.js`（历史占位，见下） · `test_auth_race.js` · `test_list_rendering.js` · `test_adapter_douyin.js` · `test_adapter_runtime.js` · `test_adapter_page_data.js` · **`test_adapter_bilibili.js`** · **`test_adapter_xinpianchang.js`** · **`test_candidate_snapshot_channel.js`** · **`test_candidate_thumbnails.js`** · **`test_debug_capture.js`**
+`test_wechat_channels_bridge.js` · `test_candidate_presentation.js` · `test_popup_logic.js` · `test_youtube.js` · `test_youtube_session.js` · `test_bilibili.js`（历史占位，见下） · `test_auth_race.js` · `test_list_rendering.js` · `test_adapter_douyin.js` · `test_adapter_runtime.js` · `test_adapter_page_data.js` · **`test_adapter_bilibili.js`** · **`test_adapter_xinpianchang.js`** · **`test_candidate_snapshot_channel.js`** · **`test_candidate_thumbnails.js`** · **`test_debug_capture.js`** · `test_page_hook.js` · `test_quality_selection.js` · `test_page_placeholder_contract.js` · `test_multimedia_ui.js` · `test_media_index_wire.js` · `test_hook_limits.js` · `test_frame_pagedata.js` · `test_declared_media_kind.js` · `test_adapter_wechat_channels.js` · `test_adapter_vimeo.js` · `test_adapter_instagram.js` · `test_adapter_ccv.js` · `test_adapter_behance.js` · **`test_background_capture_state.js`** · **`test_browser_upload_chain.js`** · **`test_subtitle_drm_candidates.js`** · **`test_popup_ui_controls.js`**
+
+**本轮新增的四条门禁（2026-12-19）**：`test_background_capture_state.js` 用假 `chrome.*` 起真身 Service Worker，钉住捕获开关只合并写 `storage.local.captureOptions`（不覆盖 `blockUrl` / `enable` 等既有键、非布尔 `enabled` 不写盘并回 `bad_request`）、`getButtonState` 回 `{ enable, sidePanel }`、去重 LRU（上限 5000、命中刷新顺序、候选再多也照常查重）、`clearData` 当前标签分支重置去重而其它标签分支不重置、pageData 主世界注入的三重闸门（在飞 / 1 s 最小间隔 / 3 次失败熔断 30 s、关标签清状态）与清单 DRM 识别；`test_browser_upload_chain.js` 钉住中转上传链路（分片带 `X-Liudi-Client`、续传的 `Range` / 206 / 200 / 416 处置、源站比已收字节短时报错不写坏文件、失败路径落盘真实进度与真实错误、`upload_offset_mismatch` 记录服务端 `received`、拉源站带凭据、请求头白名单与 6 KiB 预算、`runtimeHeaders[].extra`、版本检查读 `{ ok, data }` 包络且重载有 24 小时护栏、`runUpload` 只传 `items` 并立即应答、轨道键与桌面端 `trackRole` 对齐）；`test_subtitle_drm_candidates.js` 钉住字幕流（`role: "subtitle"` 的扩展名与兜底标签）、清单字幕轨 `subtitleTracks`（只收 SUBTITLES、非 http(s) 丢弃、上限 20、只有清单候选带、`parseManifestQualities` 形状不变）与 page_api / page_hook 的 `drmPaths` + 数据自带信号透传（对象值不算命中）；`test_popup_ui_controls.js` 钉住弹窗新增的搜索过滤纯函数（`matchesTextQuery` / `groupMatchesTextQuery`：条目级与组级子串命中、大小写不敏感、空查询不过滤、不改动组）。
 
 **调试采集契约（2026-10-17 修订）**：`test_debug_capture.js` 钉住"调试模式完整采集"——用户**显式开启**调试开关后，快照按原值包含完整 URL（含签名 query）、请求头 / 响应头值（Cookie、`Authorization`、Referer、Origin、UA、Range、Accept、Set-Cookie、Content-Range、ETag 等）、`document.cookie`、localStorage / sessionStorage、页面 HTML、meta content、video 全字段与 performance resource；测试必须构造真实敏感值并断言它们**出现在** `buildSnapshot` 输出里（[04 §2.7](04-INTERFACES.md)）。
 

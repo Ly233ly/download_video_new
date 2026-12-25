@@ -765,10 +765,16 @@ const PAGE_DATA = {
     // 内容脚本一侧：只有拿到 {ok:true,data} 才上报，且按地址去重。
     const content = sourceOf(path.join("extension", "js", "content-script.js"));
     const report = bodyOf(content, "function reportDeclaredPageData(");
-    for (const required of ["collectPageData", "pageDataDeclaration", "pageDataStreamCandidates", "addMedia", "qualitySource: \"page_data\"", "jsonScripts", "postDeclaredPageApi"]) {
+    for (const required of ["pageDataDeclaration", "pageDataStreamCandidates", "addMedia", "qualitySource: \"page_data\"", "postDeclaredPageApi", "requestPageDataCollect"]) {
         assert.strictEqual(report.includes(required), true, `上报函数应保留 ${required}`);
     }
     assert.strictEqual(report.includes("!declaration.usable"), true, "声明不可用时直接返回（A-122）");
+    // 取数请求本身走闸门（同一时刻只允许一个在飞 + 自适应退避）：消息名与字段不变，
+    // 只是发送点从上报函数挪进了闸门。
+    const gate = bodyOf(content, "function flushPageDataCollect(");
+    for (const required of ["collectPageData", "globals", "scriptMarkers", "jsonScripts"]) {
+        assert.strictEqual(gate.includes(required), true, `取数闸门应保留 ${required}`);
+    }
 
     // ------------------------------------------------- 二次请求（`pageData.request`）
     // 采集侧：`jsonScripts` 只按 id 取脚本元素文本（Next.js 的 __NEXT_DATA__）。

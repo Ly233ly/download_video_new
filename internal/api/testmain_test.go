@@ -104,6 +104,9 @@ type stubService struct {
 	uploadChunkErr   error
 	uploadFinishView service.UploadFinishView
 	uploadFinishErr  error
+	// uploadFinishReq 记下 handler 实际交给 Service 的入参：可选字段（如 `reason`）
+	// 必须原样转发，丢字段只有在这里才测得出来。
+	uploadFinishReq service.UploadFinishRequest
 }
 
 // Setting 复刻 `*service.Service` 的读取语义（[03 §2.4]）：
@@ -257,7 +260,8 @@ func (s *stubService) UploadChunk(context.Context, service.UploadChunkRequest) (
 	return s.uploadChunkView, nil
 }
 
-func (s *stubService) UploadFinish(context.Context, service.UploadFinishRequest) (service.UploadFinishView, error) {
+func (s *stubService) UploadFinish(_ context.Context, req service.UploadFinishRequest) (service.UploadFinishView, error) {
+	s.uploadFinishReq = req
 	if s.uploadFinishErr != nil {
 		return service.UploadFinishView{}, s.uploadFinishErr
 	}

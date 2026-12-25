@@ -265,8 +265,28 @@ function candidate(overrides = {}) {
     });
     const groups = logic.groupCandidates([unboundNetworkCandidate]);
     assert.strictEqual(groups.length, 1);
-    assert.strictEqual(groups[0].segmentOnly, true, "an unbound network request must stay in the technical-fragment partition");
-    assert.strictEqual(logic.partitionGroups(groups).visible.length, 0, "an unbound request must not appear as a fake video named after the tab");
+    // 2026-12-19：未归属到播放器**不再**等于分片——结构完整的媒体是候选（否则未适配站点永远 0 候选）。
+    assert.strictEqual(groups[0].segmentOnly, false, "a structurally complete unbound media file is a candidate, not a fragment");
+    assert.strictEqual(groups[0].unboundOnly, true, "the group must stay marked as unbound so the UI can warn about it");
+    assert.strictEqual(logic.partitionGroups(groups).visible.length, 1, "an unbound complete media file must be visible on unadapted sites");
+    assert.strictEqual(
+        logic.validateSelection(groups[0], logic.createDefaultSelection(groups[0]), { desktopAvailable: true }).ok,
+        true,
+        "an unbound complete media file must be downloadable"
+    );
+    // 结构上不完整的裸请求仍然是分片：固定字节区间、传输扩展名、无扩展名、小文件。
+    for (const fragment of [
+        { url: "https://cdn.example/raw/segment.m4s", ext: "m4s", duration: 0 },
+        { url: "https://cdn.example/raw/segment.ts", ext: "ts", duration: 0 },
+        { url: "https://cdn.example/raw/clip.mp4?bytestart=886&byteend=173864", ext: "mp4", duration: 0 },
+        // 无扩展名（`videoplayback` 这类）+ 无时长：结构上无法证明完整，仍是分片。
+        { url: "https://cdn.example/videoplayback?id=abc", ext: "", duration: 0 },
+        { url: "https://cdn.example/raw/probe.m4a", ext: "m4a", estimatedSize: 7 * 1024, duration: 0 }
+    ]) {
+        const fragmentGroup = logic.groupCandidates([{ ...unboundNetworkCandidate, ...fragment, requestId: `unbound-${fragment.url}` }])[0];
+        assert.strictEqual(fragmentGroup.segmentOnly, true, `an incomplete unbound request must stay a fragment: ${fragment.url}`);
+        assert.strictEqual(logic.partitionGroups([fragmentGroup]).visible.length, 0, `fragments stay hidden by default: ${fragment.url}`);
+    }
 }
 
 {
@@ -618,16 +638,34 @@ function candidate(overrides = {}) {
 }
 
 {
-    const groups = logic.groupCandidates([
+    const raw = [
         candidate({ requestId: "downloadable-old", groupKey: "player-old", role: undefined, duration: 30, ext: "mp4", type: "video/mp4", url: "https://vod.example/old.mp4", getTime: 1000 }),
         candidate({ requestId: "fragment-new", groupKey: "player-fragment", role: undefined, duration: 30, ext: "m4s", type: "video/mp4", url: "https://vod.example/new.m4s", getTime: 3000 }),
         candidate({ requestId: "downloadable-latest", groupKey: "player-latest", role: undefined, duration: 30, ext: "mp4", type: "video/mp4", url: "https://vod.example/latest.mp4", getTime: 5000 })
-    ]);
-    assert.strictEqual(groups.at(-1).newest, 5000, "the newest captured content must be the last row");
+    ];
+    const groups = logic.groupCandidates(raw);
+    assert.strictEqual(groups[0].newest, 5000, "the newest captured content must be the first row");
+    assert.deepStrictEqual(groups.map(group => group.newest), [5000, 3000, 1000], "groups are newest-first by default");
+    assert.deepStrictEqual(
+        logic.groupCandidates(raw, { order: "oldest" }).map(group => group.newest),
+        [1000, 3000, 5000],
+        "order: oldest must keep the legacy oldest-first ordering"
+    );
     const defaultView = logic.partitionGroups(groups, { showSegments: false });
-    assert.deepStrictEqual(defaultView.visible.map(group => group.newest), [1000, 5000]);
+    assert.deepStrictEqual(defaultView.visible.map(group => group.newest), [5000, 1000]);
     assert.strictEqual(defaultView.hiddenSegmentCount, 1, "transport-only groups must be hidden by default");
-    assert.strictEqual(logic.defaultActiveGroupId(defaultView.visible, ""), defaultView.visible.at(-1).id, "opening the popup must select the newest visible row");
+    assert.strictEqual(logic.defaultActiveGroupId(defaultView.visible, ""), defaultView.visible[0].id, "opening the popup must select the newest visible row");
+    // 默认选中与列表当前顺序无关：倒序、乱序都仍按 newest 选最新那条。
+    assert.strictEqual(
+        logic.defaultActiveGroupId([...defaultView.visible].reverse(), ""),
+        defaultView.visible[0].id,
+        "the default selection must not depend on the current list order"
+    );
+    assert.strictEqual(
+        logic.defaultActiveGroupId(logic.partitionGroups(logic.groupCandidates(raw, { order: "oldest" }), { showSegments: false }).visible, ""),
+        defaultView.visible[0].id,
+        "the oldest-first ordering must select the same newest playable group"
+    );
     const diagnosticView = logic.partitionGroups(groups, { showSegments: true });
     assert.strictEqual(diagnosticView.visible.length, 3, "the filter option must reveal transport-only rows for diagnostics");
 }
@@ -823,6 +861,46 @@ async function testValidatedTaskStart() {
         logic.isNearScrollEnd({ scrollTop: 400, scrollHeight: 1000, clientHeight: 400 }),
         false,
         "new candidates must not drag a user who manually scrolled upward back to the bottom"
+    );
+    assert.strictEqual(logic.isNearScrollEnd(null), false, "an unknown viewport must not count as scrolled to the end");
+    assert.strictEqual(logic.isNearScrollEnd(undefined), false, "a missing viewport must not trigger an automatic scroll");
+    assert.strictEqual(
+        logic.isNearScrollEnd({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }),
+        true,
+        "a measured but empty viewport still counts as at the end"
+    );
+
+    // 「最新在前」的跟随判定用 `isNearScrollStart`：与 `isNearScrollEnd` 同构，
+    // 元素为空一律回 false（不猜滚动位置）。
+    assert.strictEqual(logic.isNearScrollStart({ scrollTop: 0, scrollHeight: 1000, clientHeight: 400 }), true);
+    assert.strictEqual(
+        logic.isNearScrollStart({ scrollTop: 24, scrollHeight: 1000, clientHeight: 400 }),
+        true,
+        "a small offset still counts as pinned to the top"
+    );
+    assert.strictEqual(
+        logic.isNearScrollStart({ scrollTop: 300, scrollHeight: 1000, clientHeight: 400 }),
+        false,
+        "new candidates must not drag a user who scrolled away from the top back to the top"
+    );
+    assert.strictEqual(logic.isNearScrollStart({ scrollTop: 40, scrollHeight: 1000, clientHeight: 400 }), false);
+    assert.strictEqual(
+        logic.isNearScrollStart({ scrollTop: 32, scrollHeight: 1000, clientHeight: 400 }),
+        true,
+        "the default threshold is 32px"
+    );
+    assert.strictEqual(logic.isNearScrollStart({ scrollTop: 0, scrollHeight: 1000, clientHeight: 400 }, 0), true);
+    assert.strictEqual(
+        logic.isNearScrollStart({ scrollTop: 1, scrollHeight: 1000, clientHeight: 400 }, 0),
+        false,
+        "a zero threshold only accepts the exact top"
+    );
+    assert.strictEqual(logic.isNearScrollStart(null), false, "an unknown viewport must not count as pinned to the top");
+    assert.strictEqual(logic.isNearScrollStart(undefined), false, "a missing viewport must not trigger an automatic scroll");
+    assert.strictEqual(
+        logic.isNearScrollStart({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }),
+        true,
+        "a measured but empty viewport still counts as at the top"
     );
 }
 
@@ -1081,6 +1159,58 @@ async function testBoundedAsyncMapping() {
     const unboundSelection = logic.createDefaultSelection(unboundGroup);
     assert.strictEqual(unboundSelection.mode, "tracks", "同组有音频时裸视频不能单独提交");
     assert.ok(unboundSelection.videoId && unboundSelection.audioId, "裸流分轨也要选满视频与音频");
+}
+
+{
+    // 文本查询（`options.query`）：大小写不敏感的**子串**匹配，覆盖标题 / 地址 / 文件名 /
+    // 标签 / 扩展名 / 清晰度标签；查询为空或缺省时与不传完全一致。子串查询绝不能被当成
+    // 正则（`.*` 命中 0 条），正则筛选仍只走 `filters.regex` + `isSafeFilterRegex`。
+    const items = [
+        candidate({ requestId: "query-title", title: "Alpha Clip", url: "https://media.example/one.mp4" }),
+        candidate({ requestId: "query-url", title: "Beta Clip", url: "https://media.example/needle-in-url.mp4" }),
+        candidate({ requestId: "query-name", title: "Gamma Clip", name: "My-File.mp4", url: "https://media.example/two.mp4" }),
+        candidate({ requestId: "query-label", title: "Delta Clip", label: "2160P HDR", url: "https://media.example/three.mp4" }),
+        candidate({ requestId: "query-quality", title: "Epsilon Clip", label: "", availableQualities: ["720p", "480p"], url: "https://media.example/four.mp4" }),
+        candidate({ requestId: "query-extension", title: "Zeta Clip", ext: "webm", type: "video/webm", url: "https://media.example/five.webm" })
+    ];
+    assert.strictEqual(logic.filterCandidates(items).length, 6, "no query must behave exactly as before");
+    assert.strictEqual(logic.filterCandidates(items, {}, {}).length, 6);
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "" }).length, 6, "an empty query must not filter anything");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "  " }).length, 6, "a whitespace-only query must not filter anything");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "alpha" }).length, 1, "the title must be searchable");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "NEEDLE-IN-URL" }).length, 1, "the URL must be searchable, case-insensitively");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "my-file" }).length, 1, "the file name must be searchable");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "2160p" }).length, 1, "the label must be searchable");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "480P" }).length, 1, "advertised quality labels must be searchable");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "webm" }).length, 1, "the extension must be searchable");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: ".*" }).length, 0, "a text query must stay a plain substring — never a regular expression");
+    assert.strictEqual(logic.filterCandidates(items, {}, { query: "(a+)+$" }).length, 0, "a text query must never be compiled into a regex");
+    assert.strictEqual(
+        logic.filterCandidates(items, { query: "clip" }, { query: "needle" }).length,
+        1,
+        "filters.query and options.query must intersect when both are given"
+    );
+    assert.strictEqual(logic.isSafeFilterRegex("(a+)+$"), false, "the regex filter keeps its own ReDoS guard");
+}
+
+{
+    // 候选上限：实时推送与快照两条路径共用。数组末尾为最新，保留最后 N 条并保持原相对顺序。
+    const items = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }];
+    assert.deepStrictEqual(
+        logic.capCandidates(items, 2).map(item => item.id),
+        [4, 5],
+        "the newest entries live at the end of the array and must survive the cap"
+    );
+    assert.deepStrictEqual(logic.capCandidates(items, 10).map(item => item.id), [1, 2, 3, 4, 5], "a cap above the length keeps everything in order");
+    assert.notStrictEqual(logic.capCandidates(items, 10), items, "a valid cap must return a copy instead of aliasing the caller's array");
+    assert.deepStrictEqual(items.map(item => item.id), [1, 2, 3, 4, 5], "capping must never mutate the input");
+    assert.strictEqual(logic.capCandidates(items, 0), items, "a zero limit is invalid and must return the original array");
+    assert.strictEqual(logic.capCandidates(items, -1), items, "a negative limit is invalid");
+    assert.strictEqual(logic.capCandidates(items, 2.5), items, "a fractional limit is invalid");
+    assert.strictEqual(logic.capCandidates(items, "3"), items, "a non-number limit is invalid");
+    assert.strictEqual(logic.capCandidates(items, NaN), items, "NaN is invalid");
+    assert.strictEqual(logic.capCandidates(items), items, "a missing limit must return the original array");
+    assert.strictEqual(logic.capCandidates(null, 2), null, "a non-array input must be returned untouched");
 }
 
 Promise.all([testValidatedTaskStart(), testOutOfOrderLatestResponse(), testBoundedAsyncMapping()]).then(

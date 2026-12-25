@@ -199,7 +199,10 @@ type Capture struct {
 type UnboundStreamRole struct {
 	// Match 是匹配媒体 URL pathname 的正则，两端共用 RE2/JS 的公共方言。
 	Match string `json:"match"`
-	// Role 只允许 `video` / `audio`。
+	// Role 只允许 `video` / `audio` / `subtitle`（未知取值在加载期报错，[14 §5.6]）。
+	// `subtitle` 是旁挂交付（[05 §4.3]）：裸流没有 MIME 可依，扩展侧要求媒体地址后缀
+	// 是字幕扩展名（srt / vtt / ass / ssa / ttml），否则该规则不命中、落回 MIME 推断，
+	// 普通视频/音频流因此不会被误判成字幕。
 	Role string `json:"role"`
 }
 
@@ -303,11 +306,13 @@ type PageDataRequest struct {
 	// TitleTemplate 是可选的标题模板（与 hooks[].titleTemplate 同口径）：响应是单条
 	// 媒体时用 `{path}` 拼「作者 · 文案」；空串表示只用 TitlePaths。产品端只校验结构。
 	TitleTemplate string `json:"titleTemplate"`
-	// TitlePaths / CoverPaths / GroupKeyPaths / DurationPaths 是对**响应 JSON**
-	// 求值的路径，第一个非空结果生效。
+	// TitlePaths / CoverPaths / GroupKeyPaths / DRMPaths / DurationPaths 是对
+	// **响应 JSON** 求值的路径，第一个非空结果生效。DRMPaths 与 pageData.drmPaths
+	// 同一语义：路径命中即视为 DRM（扩展不下载、不绕过）。
 	TitlePaths    []string `json:"titlePaths"`
 	CoverPaths    []string `json:"coverPaths"`
 	GroupKeyPaths []string `json:"groupKeyPaths"`
+	DRMPaths      []string `json:"drmPaths"`
 	DurationPaths []string `json:"durationPaths"`
 	// Streams 是响应里的流目录，至少一条。
 	Streams []StreamDecl `json:"streams"`
@@ -315,7 +320,9 @@ type PageDataRequest struct {
 
 // StreamDecl 是流目录里的一条流（[14 §5.5]）。
 type StreamDecl struct {
-	// Role 只允许 `video` / `audio`；带 role 的候选不是传输分片（[07]）。
+	// Role 只允许 `video` / `audio` / `subtitle`（未知取值在加载期报错，[14 §5.5]）；
+	// 带 role 的候选不是传输分片（[07]）。`subtitle` 与音视频流同形状，桌面端按
+	// `kind = subtitle` 独立成轨、旁挂交付（[05 §4.3]）。
 	Role string `json:"role"`
 	// Path 是按 `path` 迭代数组的路径（`a.b[]`、`a.b[0]`）。与 DashPath 至少写一个；
 	// 写了 Path 就要写 URLPaths。
@@ -347,8 +354,9 @@ type PageDataHook struct {
 	// ItemsPath 是可选的「容器拆分」路径：响应是 feed 容器时逐元素产出候选，
 	// 下面各路径与 streams[].path 都相对每个元素解析。为空表示整段响应一条媒体。
 	ItemsPath string `json:"itemsPath"`
-	// TitlePaths / CoverPaths / GroupKeyPaths / DurationPaths 是对**响应 JSON**
-	// 求值的路径，第一个非空结果生效。
+	// TitlePaths / CoverPaths / GroupKeyPaths / DRMPaths / DurationPaths 是对
+	// **响应 JSON** 求值的路径，第一个非空结果生效。DRMPaths 与 pageData.drmPaths
+	// 同一语义：路径命中即视为 DRM（扩展不下载、不绕过）。
 	TitlePaths []string `json:"titlePaths"`
 	// TitleTemplate 是可选的标题模板（[14 §5.5]，2026-12-05 增补）：`{path}` 占位
 	// 按响应 JSON 求值，元素取不到时回退父对象（轮播内层用）；模板按 `·` 分段、
@@ -356,6 +364,7 @@ type PageDataHook struct {
 	TitleTemplate string   `json:"titleTemplate"`
 	CoverPaths    []string `json:"coverPaths"`
 	GroupKeyPaths []string `json:"groupKeyPaths"`
+	DRMPaths      []string `json:"drmPaths"`
 	DurationPaths []string `json:"durationPaths"`
 	// DurationDivisor 把声明里的时长换算成秒（毫秒声明 1000）；0 与缺省表示 1。
 	DurationDivisor float64 `json:"durationDivisor"`
@@ -602,6 +611,8 @@ func (a *Adapter) validateCatalog() error {
 //
 // 与 identity.urlRules 同理：正则必须是两端都能编译的方言，编不过就在这里失败，
 // 否则会变成"只有浏览器里分错轨"这种看不见的错。
+// 角色取值域是 `video` / `audio` / `subtitle`（与扩展侧 `unboundStreamRoleOf` 一致），
+// 其余取值一律拒绝——放宽成任意字符串会让声明看起来有效、实际在浏览器里永不命中。
 func (a *Adapter) validateUnboundStreamRoles() error {
 	rules := a.Capture.UnboundStreamRoles
 	if len(rules) == 0 {
@@ -616,9 +627,9 @@ func (a *Adapter) validateUnboundStreamRoles() error {
 	}
 	for i, rule := range rules {
 		switch rule.Role {
-		case "video", "audio":
+		case "video", "audio", "subtitle":
 		default:
-			return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles[%d].role 取值 %q 不在 video / audio 之内（[14 §5.6]）",
+			return fmt.Errorf("适配器 %s 的 capture.unboundStreamRoles[%d].role 取值 %q 不在 video / audio / subtitle 之内（[14 §5.6]）",
 				a.ID, i, rule.Role)
 		}
 		match := strings.TrimSpace(rule.Match)
@@ -852,6 +863,7 @@ func (a *Adapter) validatePageDataHooks() error {
 			{prefix + ".titlePaths", hook.TitlePaths},
 			{prefix + ".coverPaths", hook.CoverPaths},
 			{prefix + ".groupKeyPaths", hook.GroupKeyPaths},
+			{prefix + ".drmPaths", hook.DRMPaths},
 			{prefix + ".durationPaths", hook.DurationPaths},
 		}
 		for _, list := range pathLists {
@@ -999,6 +1011,7 @@ func (a *Adapter) validatePageDataRequest() error {
 		{"pageData.request.titlePaths", request.TitlePaths},
 		{"pageData.request.coverPaths", request.CoverPaths},
 		{"pageData.request.groupKeyPaths", request.GroupKeyPaths},
+		{"pageData.request.drmPaths", request.DRMPaths},
 		{"pageData.request.durationPaths", request.DurationPaths},
 	}
 	for _, list := range pathLists {
@@ -1072,9 +1085,9 @@ func validateRequestURLTemplate(id, template string, hosts []string) error {
 // validateStream 校验流目录里的一条流（[14 §5.5]）。
 func (a *Adapter) validateStream(prefix string, stream *StreamDecl) error {
 	switch stream.Role {
-	case "video", "audio":
+	case "video", "audio", "subtitle":
 	default:
-		return fmt.Errorf("适配器 %s 的 %s.role 取值 %q 不在 video / audio 之内（[14 §5.5]）", a.ID, prefix, stream.Role)
+		return fmt.Errorf("适配器 %s 的 %s.role 取值 %q 不在 video / audio / subtitle 之内（subtitle 是旁挂交付，[05 §4.3]；[14 §5.5]）", a.ID, prefix, stream.Role)
 	}
 	path := strings.TrimSpace(stream.Path)
 	dashPath := strings.TrimSpace(stream.DashPath)

@@ -37,6 +37,13 @@
     // STORAGE_KEY 保持一致（popup 不加载那个文件，避免为一个开关多一次脚本
     // 请求）。值形如 { enabled: boolean, updatedAt: number }；缺失 = 关闭。
     const DEBUG_CAPTURE_STORAGE_KEY = "liudiDebugCapture";
+    // 候选排序的持久化键（chrome.storage.local）：读回时只接受 "newest" / "oldest"，
+    // 其它值一律按 "newest"。搜索查询串**不**持久化。
+    const SORT_ORDER_STORAGE_KEY = "liudiCandidateSortOrder";
+    // 搜索框输入去抖：与候选突发的合并窗口同量级，避免每敲一个字符就重排一次。
+    const SEARCH_DEBOUNCE_MS = 120;
+    // 「其它标签页的媒体」最多列 10 个（按候选条数降序）。
+    const OTHER_TABS_LIMIT = 10;
     // 任务行固定行高：任务行比候选行多出状态/进度/保存位置与逐条操作按钮，
     // P-105 的行高只适用于候选行；这里仍是固定值（虚拟滚动按固定行高换算）。
     // v2 版把「保存位置」收进悬停标题、错误行单独占一行，行高收到 104。
@@ -57,7 +64,7 @@
         itemCount: "{count} 个资源",
         captured: "已捕获 {count} 个内容",
         hiddenSegments: "已隐藏 {count} 个技术资源",
-        refresh: "刷新", clearMedia: "清空当前页媒体", clearConfirm: "清空当前页面捕获到的全部媒体？",
+        refresh: "刷新", clearMedia: "清空当前页媒体", clearMediaChip: "清空本页",
         clearMediaDone: "已清空当前页媒体",
         batch: "批量", exitBatch: "退出批量", selectAll: "全选", invert: "反选",
         batchSelected: "已选择 {count} 个内容",
@@ -148,6 +155,8 @@
         segmentsShow: "显示被折叠的 {count} 个分片",
         segmentsHide: "收起播放分片",
         segmentsDone: "已全部显示",
+        // 未归属到页面播放器的裸请求（未适配站点）：提示它可能不是页面正在播放的那个视频。
+        unboundHint: "未归属播放器",
         batchTitleText: "批量下载",
         batchHint: "每个帖子创建独立任务，互不混音轨",
         batchVideos: "{count} 个视频",
@@ -157,7 +166,30 @@
         listSubIdle: "播放视频后再打开此窗口",
         capturedGroups: "已捕获 {count} 个帖子",
         mediaCountTitle: "{count} 个资源",
-        batchPicked: "已选"
+        batchPicked: "已选",
+        // 搜索框 / 排序开关 / 清空按钮 / 其它标签页 / 捕获与侧边栏。
+        searchPlaceholder: "搜索标题、域名或清晰度",
+        searchNoMatch: "没有匹配的候选",
+        searchNoMatchBody: "换个关键词，或清空搜索框查看全部。",
+        searchClear: "清空搜索",
+        sortNewest: "最新在前",
+        sortOldest: "最早在前",
+        otherTabsTitle: "其它标签页的媒体",
+        otherTabsCount: "{count} 个候选",
+        jumpTabFailed: "无法跳转到该标签页",
+        settingsGroupCapture: "捕获与窗口",
+        captureEnabled: "捕获媒体",
+        captureEnabledHint: "暂停后新打开的页面不再记录媒体",
+        captureEnabledInfo: "关闭后扩展不再记录新捕获的媒体地址；已捕获的候选与已创建的任务不受影响，在设置里重新打开即可恢复。",
+        capturePaused: "捕获已暂停，新媒体不会被记录",
+        sidePanel: "侧边栏",
+        sidePanelHint: "点扩展图标时在侧边栏打开，而不是弹出窗口",
+        sidePanelInfo: "开启后点击工具栏的扩展图标会在浏览器右侧打开侧边栏，而不是弹出窗口；关闭即恢复弹窗。开关立即生效。",
+        sidePanelWindow: "侧边栏窗口",
+        openSidePanelHint: "在浏览器右侧打开侧边栏，当前页面保持不动",
+        openSidePanel: "在侧边栏打开",
+        openSidePanelFailed: "无法打开侧边栏",
+        settingFailed: "设置未生效，请重试"
     };
 
     const strings = { ...zhHans };
@@ -194,6 +226,15 @@
         hiddenSegmentCount: 0,
         // v2：默认只显示可下载内容；「显示被折叠的播放分片」由列表底部入口切换。
         showSegments: false,
+        // 候选排序：默认「最新在前」（刚捕获的内容排在列表顶部）；`"oldest"` 才是旧顺序。
+        sortOrder: "newest",
+        // 搜索查询串（不持久化）：只在组级过滤，不预先筛原始候选。
+        searchQuery: "",
+        // 其它标签页的媒体（标题 / 域名 / 候选条数），来自全量快照；不混进当前列表。
+        otherTabs: [],
+        // 捕获总开关与侧边栏开关：启动时由 background 的 getButtonState 给出。
+        captureEnabled: true,
+        sidePanel: false,
         plans: [],
         taskSyncError: "",
         taskActionBusyKey: "",
@@ -289,6 +330,9 @@
         toastTimer = setTimeout(() => { node.hidden = true; }, timeout);
     }
 
+
+
+
     function send(payload) {
         return new Promise((resolve, reject) => {
             let settled = false;
@@ -329,8 +373,22 @@
         return state.groups.find(group => group.id === state.activeGroupId) || null;
     }
 
+    // 任务视图按「一次渲染」缓存：虚拟列表每行取缩略图都会调 `taskViews()`，
+    // 每次都把全部计划重算一遍。`state.plans` 换引用（刷新/新建/清理）或 `renderTasks()`
+    // 运行时作废；返回的数组只读，调用方不得就地修改。
+    const taskViewCache = { plans: null, views: null };
+
+    function invalidateTaskViews() {
+        taskViewCache.plans = null;
+        taskViewCache.views = null;
+    }
+
     function taskViews() {
-        return state.plans.map(plan => logic.taskView(plan));
+        if (taskViewCache.views && taskViewCache.plans === state.plans) return taskViewCache.views;
+        const views = state.plans.map(plan => logic.taskView(plan));
+        taskViewCache.plans = state.plans;
+        taskViewCache.views = views;
+        return views;
     }
 
     // ---------------------------------------------------------------- 详情封面
@@ -596,6 +654,20 @@
                             attrs: { id: "bridgeBatchButton", type: "button", "aria-pressed": "false" },
                             dataset: { action: "batch" },
                             text: t("batch")
+                        }),
+                        // 排序开关：文案随当前顺序切换，aria-pressed 表示「最早在前」。
+                        el("button", {
+                            className: "bridge-chip",
+                            attrs: { id: "bridgeSortButton", type: "button", "aria-pressed": "false" },
+                            dataset: { action: "sort-toggle" },
+                            text: t("sortNewest")
+                        }),
+                        // 清空当前页候选：不弹确认框，点一次即清空。
+                        el("button", {
+                            className: "bridge-chip",
+                            attrs: { id: "bridgeClearMediaButton", type: "button" },
+                            dataset: { action: "clear-media" },
+                            text: t("clearMediaChip")
                         })
                     ]
                 })
@@ -624,10 +696,31 @@
         // 列表底：技术资源（播放分片）的折叠入口，v2 从标题后缀挪到这里。
         const listFoot = el("div", { className: "bridge-list-foot", attrs: { id: "bridgeListFoot" } });
 
+        // 列表列顶部：捕获已暂停的提示（仅在关闭捕获时显示）+ 搜索框。
+        const captureNotice = el("p", {
+            className: "bridge-capture-notice",
+            attrs: { id: "bridgeCaptureNotice", role: "status" },
+            text: t("capturePaused")
+        });
+        captureNotice.hidden = true;
+        const searchInput = el("input", {
+            className: "bridge-candidate-search",
+            attrs: {
+                id: "bridgeCandidateSearch",
+                type: "search",
+                placeholder: t("searchPlaceholder"),
+                "aria-label": t("searchPlaceholder")
+            },
+            dataset: { role: "candidate-search" }
+        });
+        const searchRow = el("div", { className: "bridge-search-row", children: [searchInput] });
+
         const listCol = el("aside", {
             className: "bridge-list-col",
             children: [
+                captureNotice,
                 head,
+                searchRow,
                 el("div", { className: "bridge-list-viewport", children: [list, empty] }),
                 batchBar,
                 listFoot
@@ -848,6 +941,9 @@
         const metaLine = [
             kindLabel,
             meta,
+            // 未归属到页面播放器的裸请求（未适配站点）标注出来：它结构完整、可以下载，
+            // 但不保证就是页面正在播放的那个视频。
+            group.unboundOnly ? t("unboundHint") : "",
             group.sourceDomain || ""
         ].filter(Boolean).join(" · ");
         const text = row.querySelector(".bridge-row-text");
@@ -993,17 +1089,33 @@
 
     function rebuildGroups() {
         const previousId = state.activeGroupId;
-        const previousLatestId = state.groups.at(-1)?.id || "";
-        const listViewport = root.querySelector(".bridge-sidebar .bridge-list-viewport");
-        // 首次渲染永远从顶部开始：previousId 为空时 isNearScrollEnd 在空列表上为真，
-        // 会把初始视口直接顶到底部（用户实测第一行被裁掉一半）。
+        // 上一轮的「最新一条」按 `newest` 取，不依赖数组位置：默认排序是最新在前，
+        // `.at(-1)` 拿到的是最旧的一条。
+        const previousLatest = state.groups.reduce((latest, group) => {
+            const newest = Number(group?.newest) || 0;
+            return !latest || newest > latest.newest ? { id: String(group?.id || ""), newest } : latest;
+        }, null);
+        const previousLatestId = previousLatest?.id || "";
+        const listViewport = root.querySelector(".bridge-list-col .bridge-list-viewport");
+        // 首次渲染永远从顶部开始：previousId 为空就不算跟随最新（拿不到视口时
+        // `isNearScrollStart` / `isNearScrollEnd` 也一律回 false），不会把初始视口拽走。
+        // 跟随判定必须与当前顺序一致：默认「最新在前」时「跟随最新」= 视口贴在顶部；
+        // `order === "oldest"` 才是贴底。
+        const oldestFirst = state.sortOrder === "oldest";
         const followLatest = Boolean(previousId)
             && previousId === previousLatestId
-            && logic.isNearScrollEnd(listViewport);
-        const partition = logic.partitionGroups(logic.groupCandidates(state.candidates), { showSegments: state.showSegments });
-        state.groups = partition.visible;
+            && (oldestFirst
+                ? logic.isNearScrollEnd(listViewport)
+                : logic.isNearScrollStart(listViewport));
+        const partition = logic.partitionGroups(
+            logic.groupCandidates(state.candidates, { order: state.sortOrder || "newest" }),
+            { showSegments: state.showSegments }
+        );
+        // 搜索是**组级**过滤：选择、草稿与批量勾选仍按未过滤的集合维护，清空搜索后
+        // 勾选与当前项都还在；不预先筛原始候选（`filterCandidates` 会丢掉无地址条目）。
+        const visibleGroups = partition.visible;
         state.hiddenSegmentCount = partition.hiddenSegmentCount;
-        for (const group of state.groups) {
+        for (const group of visibleGroups) {
             state.selections.set(group.id, logic.createDefaultSelection(group, state.selections.get(group.id)));
             if (!state.drafts.has(group.id)) {
                 state.drafts.set(group.id, { outputName: logic.defaultOutputName(group, state.selections.get(group.id)) });
@@ -1011,7 +1123,7 @@
         }
         // 轮播帖子的逐条媒体选择：丢弃本次重建后已不存在的条目（索引/清单变了的情况）。
         const liveMediaKeys = new Set();
-        for (const group of state.groups) {
+        for (const group of visibleGroups) {
             const entries = logic.groupMediaEntries(group);
             if (entries.length <= 1) continue;
             for (const entry of entries) liveMediaKeys.add(mediaSelectionKey(group, entry));
@@ -1019,9 +1131,13 @@
         for (const key of state.mediaSelections.keys()) {
             if (!liveMediaKeys.has(key)) state.mediaSelections.delete(key);
         }
-        state.selectedGroupIds = new Set([...state.selectedGroupIds].filter(id => state.groups.some(group => (
+        state.selectedGroupIds = new Set([...state.selectedGroupIds].filter(id => visibleGroups.some(group => (
             group.id === id && !group.segmentOnly && !group.technicalOnly
         ))));
+        const query = String(state.searchQuery || "").trim();
+        state.groups = query
+            ? visibleGroups.filter(group => logic.groupMatchesTextQuery(group, query))
+            : visibleGroups;
         state.activeGroupId = followLatest
             ? logic.defaultActiveGroupId(state.groups, "")
             : logic.defaultActiveGroupId(state.groups, previousId);
@@ -1030,11 +1146,12 @@
         candidateList.controller?.setItems(state.groups);
         // 候选为空时列表里没有任何行，必须单独给空态（详情列显示占位说明）。
         renderCandidateEmpty();
-        // B-206：滚动位置保持——只有跟随最新时才滚到底部。
+        // B-206：滚动位置保持——只有跟随最新时才滚到最新那一条所在的一端
+        // （最新在前 → 顶部；最旧在前 → 底部）。
         if (followLatest && state.groups.length) {
             requestAnimationFrame(() => {
                 if (state.disposed || !listViewport) return;
-                listViewport.scrollTop = listViewport.scrollHeight;
+                listViewport.scrollTop = oldestFirst ? listViewport.scrollHeight : 0;
             });
         }
         patchSidebarTitle();
@@ -1064,29 +1181,78 @@
             batchButton.setAttribute("aria-pressed", String(state.batchMode));
             batchButton.classList.toggle("is-on", state.batchMode);
         }
+        // 排序 chip：文案随当前顺序切换，`aria-pressed` 反映是否为「最早在前」。
+        const sortButton = root.querySelector("#bridgeSortButton");
+        if (sortButton) {
+            const oldestFirst = state.sortOrder === "oldest";
+            sortButton.textContent = oldestFirst ? t("sortOldest") : t("sortNewest");
+            sortButton.setAttribute("aria-pressed", String(oldestFirst));
+        }
+        // 清空 chip：候选为空时禁用。
+        const clearButton = root.querySelector("#bridgeClearMediaButton");
+        if (clearButton) clearButton.disabled = state.candidates.length === 0;
+        patchCaptureNotice();
     }
 
     /**
-     * 列表底部的「显示被折叠的 N 个分片」入口（v2：从标题后缀挪到这里，可点开/收起）。
-     * 没有分片且未展开时整行隐藏，不留空白。
+     * 列表底部：分片折叠入口（v2：从标题后缀挪到这里，可点开/收起）
+     * 与「其它标签页的媒体」（标签页列表 + 一键跳转，不把别的标签页候选混进当前列表）。
+     * 两者都没有时整行隐藏，不留空白。
      */
     function renderListFoot() {
         const foot = root.querySelector("#bridgeListFoot");
         if (!foot) return;
         clearChildren(foot);
-        if (!state.showSegments && !state.hiddenSegmentCount) {
-            foot.hidden = true;
-            return;
+        const showSegmentsRow = state.showSegments || state.hiddenSegmentCount > 0;
+        const otherTabs = Array.isArray(state.otherTabs) ? state.otherTabs : [];
+        foot.classList.toggle("has-other-tabs", otherTabs.length > 0);
+        foot.hidden = !showSegmentsRow && !otherTabs.length;
+        if (foot.hidden) return;
+        if (showSegmentsRow) {
+            foot.appendChild(el("button", {
+                className: "bridge-link",
+                attrs: { type: "button" },
+                dataset: { action: "toggle-segments" },
+                text: state.showSegments
+                    ? t("segmentsHide")
+                    : t("segmentsShow", { count: state.hiddenSegmentCount })
+            }));
         }
-        foot.hidden = false;
-        foot.appendChild(el("button", {
-            className: "bridge-link",
-            attrs: { type: "button" },
-            dataset: { action: "toggle-segments" },
-            text: state.showSegments
-                ? t("segmentsHide")
-                : t("segmentsShow", { count: state.hiddenSegmentCount })
-        }));
+        if (otherTabs.length) foot.appendChild(buildOtherTabs(otherTabs));
+    }
+
+    /** 「其它标签页的媒体」：每行一个标签页（标题 / 域名 / 候选条数），点击即跳转。 */
+    function buildOtherTabs(tabs) {
+        const box = el("div", { className: "bridge-other-tabs" });
+        box.appendChild(el("div", { className: "bridge-other-tabs-title", text: t("otherTabsTitle") }));
+        for (const tab of tabs) {
+            box.appendChild(el("button", {
+                className: "bridge-other-tab",
+                attrs: { type: "button", title: tab.title || tab.domain || "" },
+                dataset: {
+                    action: "jump-tab",
+                    tabId: String(tab.tabId),
+                    ...(tab.windowId ? { windowId: String(tab.windowId) } : {})
+                },
+                children: [
+                    el("span", {
+                        className: "bridge-other-tab-title",
+                        text: tab.title || tab.domain || t("notGrouped")
+                    }),
+                    el("span", {
+                        className: "bridge-other-tab-meta",
+                        text: [tab.domain, t("otherTabsCount", { count: tab.count })].filter(Boolean).join(" · ")
+                    })
+                ]
+            }));
+        }
+        return box;
+    }
+
+    /** 捕获已暂停的提示：只在捕获总开关关闭时显示在列表列顶部。 */
+    function patchCaptureNotice() {
+        const notice = root.querySelector("#bridgeCaptureNotice");
+        if (notice) notice.hidden = state.captureEnabled !== false;
     }
 
     /**
@@ -1103,17 +1269,25 @@
         const split = root.querySelector(".bridge-split");
         if (split) split.classList.toggle("is-empty", isEmpty);
         if (!isEmpty) return;
-        const loading = state.connection === "checking";
+        // 「搜索无匹配」（候选本身非空）与「暂未发现媒体」是两种状态，文案必须分开。
+        const noMatch = Boolean(String(state.searchQuery || "").trim()) && state.candidates.length > 0;
+        const loading = !noMatch && state.connection === "checking";
         clearChildren(empty);
         contact(empty,
             el("div", { className: "bridge-empty-icon", attrs: { "aria-hidden": "true" } }),
-            el("h2", { text: loading ? t("loadingMedia") : t("noMedia") }),
-            el("p", { text: loading ? t("loadingMediaBody") : t("noMediaBody") }),
-            el("button", {
-                className: "bridge-small-button",
-                attrs: { type: "button", "data-action": "refresh" },
-                text: t("refresh")
-            }));
+            el("h2", { text: noMatch ? t("searchNoMatch") : loading ? t("loadingMedia") : t("noMedia") }),
+            el("p", { text: noMatch ? t("searchNoMatchBody") : loading ? t("loadingMediaBody") : t("noMediaBody") }),
+            noMatch
+                ? el("button", {
+                    className: "bridge-small-button",
+                    attrs: { type: "button", "data-action": "clear-search" },
+                    text: t("searchClear")
+                })
+                : el("button", {
+                    className: "bridge-small-button",
+                    attrs: { type: "button", "data-action": "refresh" },
+                    text: t("refresh")
+                }));
     }
 
     function renderBatchBar() {
@@ -1148,6 +1322,8 @@
         const footer = root.querySelector("#bridgeCandidateFooter");
         if (!footer) return;
         const delivery = logic.deliveryCapabilities(state);
+        // 同详情面板：探测期间不显示「请先启动留底桌面端」，按钮仍按不可下载禁用。
+        const desktopUnavailable = !delivery.canDownload && state.connection !== "checking";
         const group = activeGroup();
         const selection = state.selections.get(group?.id);
         // 轮播帖子：底部主按钮变成「全部下载（N）」，单个视频的按钮在详情面板里。
@@ -1204,7 +1380,7 @@
                 text: t("downloadAll", { n: mediaEntries.length })
             }));
             const mediaNote = protocolMismatch() ? t("protocolMismatch", { expected: EXPECTED_API_PROTOCOL, actual: state.apiProtocol })
-                : !delivery.canDownload ? t("desktopUnavailableHint")
+                : desktopUnavailable ? t("desktopUnavailableHint")
                     : delivery.preferLocal ? t("eagleOptionalHint") : "";
             if (mediaNote) footer.appendChild(el("p", { className: "bridge-legal-note", text: mediaNote }));
             return;
@@ -1228,12 +1404,23 @@
         contact(footer, primary, secondary);
 
         const note = protocolMismatch() ? t("protocolMismatch", { expected: EXPECTED_API_PROTOCOL, actual: state.apiProtocol })
-            : !delivery.canDownload ? t("desktopUnavailableHint")
+            : desktopUnavailable ? t("desktopUnavailableHint")
                 : delivery.preferLocal ? t("eagleOptionalHint") : "";
         if (note) footer.appendChild(el("p", { className: "bridge-legal-note", text: note }));
     }
 
     function renderBatchInspector(inspector) {
+        // 批量面板整块重建：必须先清掉详情面板的签名——否则「看单条详情 A → 进批量 →
+        // 退出批量且 A 仍是当前项」时 renderInspector 命中旧签名直接 return，批量列表残留。
+        inspector.dataset.signature = "";
+        // 每次勾选都会整块重建：重建前记下滚动位置、重建后恢复，否则右侧列表每次都弹回顶部。
+        const previousScrollTop = inspector.scrollTop;
+        const previousListScrollTop = inspector.querySelector(".bridge-batch-list")?.scrollTop || 0;
+        const restoreScroll = () => {
+            inspector.scrollTop = previousScrollTop;
+            const batchList = inspector.querySelector(".bridge-batch-list");
+            if (batchList) batchList.scrollTop = previousListScrollTop;
+        };
         clearChildren(inspector);
         const picked = state.groups.filter(group => state.selectedGroupIds.has(group.id));
         inspector.appendChild(el("h2", { className: "bridge-detail-title", text: t("batchTitleText") }));
@@ -1243,6 +1430,7 @@
         }));
         if (!picked.length) {
             inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("batchHint") }));
+            restoreScroll();
             return;
         }
         const list = el("div", { className: "bridge-batch-list" });
@@ -1279,6 +1467,7 @@
             }));
         }
         contact(inspector, list);
+        restoreScroll();
     }
 
     function renderInspector() {
@@ -1319,7 +1508,10 @@
         const qualityOptions = !multiMedia && selection?.mode === "manifest" ? manifestQualityOptionsFor(group, selection) : [];
         const draft = state.drafts.get(group.id) || { outputName: logic.defaultOutputName(group, selection) };
         const delivery = logic.deliveryCapabilities(state);
-        const validation = !delivery.canDownload
+        // 探测未完成时不能断言「桌面端未连接」：候选快照先到就会先画一次错误框，
+        // 探针回来后 refreshConnection() 会重绘——探测期间不显示这句，避免每次开弹窗闪一次。
+        const desktopUnavailable = !delivery.canDownload && state.connection !== "checking";
+        const validation = desktopUnavailable
             ? { ok: false, message: t("desktopUnavailableHint") }
             : multiMedia ? { ok: true } : logic.validateSelection(group, selection, { desktopAvailable: true });
         const outputValidation = multiMedia ? { ok: true } : logic.normalizeOutputName(draft.outputName);
@@ -1339,7 +1531,12 @@
             qualityOptions.map(option => option.value),
             delivery.preferLocal, delivery.canDownload, delivery.canImport,
             effective.ok, effective.message || "",
-            protocolMismatch() ? "proto" : "ok", state.connection
+            protocolMismatch() ? "proto" : "ok", state.connection,
+            // 封面来源本身也是渲染结果的一部分：`requestPreviewFrame()` 拿到帧后只调
+            // `renderInspector()`，帧地址与封面地址不进签名的话签名相同、直接 return，
+            // 没有 http 封面的候选详情里就永远是占位图。
+            cachedPreviewFrame(group.groupKey),
+            logic.rowThumbUrl(group), String(group.thumbnailUrl || "")
         ]);
         if (inspector.dataset.signature === signature && inspector.childElementCount) return;
         inspector.dataset.signature = signature;
@@ -1418,7 +1615,7 @@
 
         // v2：不再在详情里重复一段"将在本机下载…"的说明（底栏已有同样的话）；
         // 只有桌面端不可用时才需要在这里说明原因。
-        if (!delivery.canDownload) {
+        if (desktopUnavailable) {
             inspector.appendChild(el("p", { className: "bridge-legal-note", text: t("desktopUnavailableHint") }));
         }
         if (!effective.ok) {
@@ -1777,6 +1974,7 @@
     }
 
     function renderTasks() {
+        invalidateTaskViews();
         const tasks = taskViews();
         taskList.controller?.setItems(tasks);
         const warning = root.querySelector("#bridgeSyncWarning");
@@ -1822,12 +2020,33 @@
         });
     }
 
+    /**
+     * 开关被后台拒绝或出错时强制重绘：签名没变时 `renderSettings` 会整块跳过，
+     * 控件会停在用户刚点过的位置上，与真实状态不符。
+     */
+    function repaintSettings() {
+        const body = root.querySelector("#bridgeSettingsBody");
+        if (body) body.dataset.signature = "";
+        renderSettings();
+    }
+
     function renderSettings() {
+        const body = root.querySelector("#bridgeSettingsBody");
+        if (!body) return;
+        // 内容签名覆盖所有会改变渲染结果的字段：`refreshConnection` 每次探测都调这里，
+        // 但结果没变时整块重绘只会打断用户正在点的开关/正在看的 ⓘ。签名未变且已有内容
+        // 就直接跳过，签名变了才重绘（渲染结果本身不变）。
+        const signature = JSON.stringify([
+            state.connection, state.desktopAvailable, state.desktopVersion, state.port,
+            state.apiProtocol, state.eagleAvailable, state.browserDownloadMode, state.modeBusy,
+            state.showSegments, state.debugCapture, state.debugCaptureBusy,
+            state.captureEnabled, state.sidePanel
+        ]);
+        if (body.dataset.signature === signature && body.childElementCount) return;
+        body.dataset.signature = signature;
         // 重绘会替换掉 ⓘ 锚点，锚点消失时 mouseout 不会触发——先把气泡收掉，
         // 否则设置每刷新一次就多留一个气泡（用户实测：一直挂着不消失）。
         hideTooltip();
-        const body = root.querySelector("#bridgeSettingsBody");
-        if (!body) return;
         clearChildren(body);
         const connectionLabel = state.connection === "connected" ? t("desktopStatus")
             : state.connection === "checking" ? t("desktopStatusChecking") : t("desktopStatusOffline");
@@ -1926,7 +2145,51 @@
             el("span", { className: "bridge-setting-value", text: t("fileNameRule") })
         ));
 
-        // 分组 3：诊断
+        // 分组 3：捕获与窗口
+        body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsGroupCapture") }));
+        body.appendChild(settingsRow(
+            t("captureEnabled"),
+            t("captureEnabledHint"),
+            el("span", {
+                className: "bridge-switch",
+                children: [el("input", {
+                    attrs: {
+                        type: "checkbox",
+                        role: "switch",
+                        "data-setting": "captureEnabled",
+                        ...(state.captureEnabled ? { checked: "checked" } : {})
+                    }
+                })]
+            }),
+            t("captureEnabledInfo")
+        ));
+        body.appendChild(settingsRow(
+            t("sidePanel"),
+            t("sidePanelHint"),
+            el("span", {
+                className: "bridge-switch",
+                children: [el("input", {
+                    attrs: {
+                        type: "checkbox",
+                        role: "switch",
+                        "data-setting": "sidePanel",
+                        ...(state.sidePanel ? { checked: "checked" } : {})
+                    }
+                })]
+            }),
+            t("sidePanelInfo")
+        ));
+        body.appendChild(settingsRow(
+            t("sidePanelWindow"),
+            t("openSidePanelHint"),
+            el("button", {
+                className: "bridge-small-button",
+                attrs: { type: "button", "data-action": "open-sidepanel" },
+                text: t("openSidePanel")
+            })
+        ));
+
+        // 分组 4：诊断
         body.appendChild(el("h2", { className: "bridge-sect", text: t("settingsGroupDiagnostics") }));
         // 开发者调试：显式 opt-in，默认关闭；开关状态是扩展侧唯一权威
         // （chrome.storage.local），桌面端只在收到 POST 时落盘。
@@ -2066,6 +2329,10 @@
         if (next.browserDownloadMode !== undefined && next.browserDownloadMode !== null) state.browserDownloadMode = next.browserDownloadMode;
         patchHeader();
         renderSettings();
+        // 连接状态是详情面板的渲染输入（`canDownload` / `connection` 都在它的签名里），
+        // 但候选快照通常先到：面板先按「桌面端未连接」画一次，探针回来后必须重绘，
+        // 否则「已连接」与「请先启动留底桌面端」会长期同屏（真机实测：全新打开也复现）。
+        renderInspector();
         renderCandidateFooter();
         renderTaskHeader();
         return state.desktopAvailable;
@@ -2091,8 +2358,12 @@
         const snapshot = await send(logic.candidateSnapshotRequest()).catch(() => null);
         if (state.disposed || ticket !== frames.candidateTicket) return false;
         if (requestedTabId !== String(state.tab?.id || "")) return false;
-        const items = logic.candidateItemsFromSnapshot(snapshot, requestedTabId).slice(-400);
+        const items = logic.capCandidates(logic.candidateItemsFromSnapshot(snapshot, requestedTabId), 400);
         state.candidates = items.map(item => ({ ...item, __scope: "current" }));
+        // 其它标签页的候选只做「标签页列表 + 一键跳转」，不混进当前列表。
+        state.otherTabs = await collectOtherTabs(snapshot, requestedTabId);
+        if (state.disposed || ticket !== frames.candidateTicket) return false;
+        if (requestedTabId !== String(state.tab?.id || "")) return false;
         rebuildGroups();
         return true;
     }
@@ -2273,21 +2544,24 @@
      */
     function enqueueBrowserDownload(plan, items) {
         const selected = Array.isArray(items) ? items : [];
-        selected.forEach((item, index) => {
-            const track = ["video", "audio"].includes(item.role)
-                ? item.role
-                : selected.length === 1 ? "main" : index === 0 ? "video" : "audio";
-            send({
-                eagleBridge: "runUpload",
-                task: {
-                    planId: plan.id,
-                    track,
-                    declaredBytes: Number(item.size || 0),
-                    contentType: item.type || "application/octet-stream",
-                    sourceUrl: item.url
-                }
-            }).catch(() => undefined);
-        });
+        if (!selected.length) return;
+        // 轨道键由 Service Worker 统一算（`eagleBridgeTrackKeys`：单条非字幕恒为 `main`，
+        // 多条按 `role` 命中 `video`/`audio`，字幕按出现顺序编号为 `subtitle`/`subtitle2`……）。
+        // 弹窗不再自己判轨——两侧各算一套时字幕会撞上 `audio`，多条字幕会撞成同一个键。
+        // 这里只发一条消息，Worker 发起全部上传后立即应答。
+        send({
+            eagleBridge: "runUpload",
+            task: {
+                planId: plan.id,
+                items: selected.map(item => ({
+                    url: item.url,
+                    role: item.role,
+                    size: item.size,
+                    type: item.type,
+                    requestHeaders: item.requestHeaders
+                }))
+            }
+        }).catch(() => undefined);
     }
 
     async function downloadForActiveGroup(importToEagle) {
@@ -2687,7 +2961,8 @@
     }
 
     async function clearCurrentMedia() {
-        if (!window.confirm(t("clearConfirm"))) return;
+        // v2「清空本页」chip：点一次即清空，不弹确认框；清空后重新拉一次全量快照，
+        // 既确认后台真的清掉了，也让「其它标签页的媒体」跟着刷新。
         frames.candidateTicket += 1;
         await send({ Message: "clearData", tabId: state.tab?.id, type: true }).catch(() => undefined);
         await send({ Message: "ClearIcon", type: true, tabId: state.tab?.id }).catch(() => undefined);
@@ -2696,8 +2971,189 @@
         state.drafts.clear();
         state.selectedGroupIds.clear();
         state.activeGroupId = "";
-        rebuildGroups();
+        const refreshed = await refreshCandidates().catch(() => false);
+        if (!refreshed) rebuildGroups();
         showToast(t("clearMediaDone"));
+    }
+
+    // ---------------------------------------------------------------- 搜索 / 排序 / 其它标签页 / 捕获与侧边栏
+
+    let searchDebounceTimer = null;
+
+    /** 写入查询串并重排（去抖窗口结束或清空搜索时调用）。 */
+    function applySearchQuery(value) {
+        state.searchQuery = String(value ?? "");
+        rebuildGroups();
+    }
+
+    /** 清空搜索：输入框、state 与待触发的去抖定时器一起清。 */
+    function clearCandidateSearch() {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+        const input = root.querySelector("#bridgeCandidateSearch");
+        if (input) input.value = "";
+        if (!state.searchQuery) return;
+        applySearchQuery("");
+    }
+
+    function toggleSortOrder() {
+        state.sortOrder = state.sortOrder === "oldest" ? "newest" : "oldest";
+        saveSortOrder(state.sortOrder);
+        rebuildGroups();
+    }
+
+    /** 启动时读一次排序；只接受 "newest" / "oldest"，其它值按 "newest"。 */
+    function loadSortOrder() {
+        try {
+            chrome.storage.local.get([SORT_ORDER_STORAGE_KEY], items => {
+                if (state.disposed) return;
+                const value = items ? items[SORT_ORDER_STORAGE_KEY] : "";
+                const next = value === "oldest" ? "oldest" : "newest";
+                if (next === state.sortOrder) return;
+                state.sortOrder = next;
+                rebuildGroups();
+            });
+        } catch (_error) {
+            // 读不到就按默认「最新在前」。
+        }
+    }
+
+    function saveSortOrder(order) {
+        try {
+            const pending = chrome.storage.local.set({ [SORT_ORDER_STORAGE_KEY]: order });
+            if (pending && typeof pending.catch === "function") pending.catch(() => undefined);
+        } catch (_error) {
+            // 持久化失败不影响本次切换。
+        }
+    }
+
+    function domainOfUrl(url) {
+        try { return new URL(String(url || "")).hostname; } catch (_error) { return ""; }
+    }
+
+    /**
+     * 其它标签页的媒体：来自全量快照 + `chrome.tabs.query({})`，只列**其它**有候选的
+     * 标签页（标题 / 域名 / 条数），按条数降序取前 10 个。不改动当前标签页的取数路径。
+     */
+    async function collectOtherTabs(snapshot, currentTabId) {
+        if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return [];
+        const counts = new Map();
+        for (const [key, value] of Object.entries(snapshot)) {
+            const tabId = Number(key);
+            if (!Number.isInteger(tabId) || tabId <= 0) continue;
+            if (String(tabId) === String(currentTabId ?? "")) continue;
+            const count = Array.isArray(value) ? value.length : 0;
+            if (count > 0) counts.set(tabId, count);
+        }
+        if (!counts.size) return [];
+        let tabs = [];
+        try {
+            tabs = await chrome.tabs.query({});
+        } catch (_error) {
+            return [];
+        }
+        const rows = [];
+        for (const tab of tabs) {
+            const count = counts.get(Number(tab?.id));
+            if (!count) continue;
+            rows.push({
+                tabId: Number(tab.id),
+                windowId: Number(tab.windowId) || 0,
+                title: String(tab.title || "").trim(),
+                domain: domainOfUrl(tab.url),
+                count
+            });
+        }
+        rows.sort((left, right) => right.count - left.count || left.title.localeCompare(right.title));
+        return rows.slice(0, OTHER_TABS_LIMIT);
+    }
+
+    async function jumpToTab(tabId, windowId) {
+        const id = Number(tabId);
+        if (!Number.isInteger(id) || id <= 0) {
+            showToast(t("jumpTabFailed"), "error", 4200);
+            return;
+        }
+        try {
+            await chrome.tabs.update(id, { active: true });
+        } catch (_error) {
+            showToast(t("jumpTabFailed"), "error", 4200);
+            return;
+        }
+        const target = Number(windowId);
+        try {
+            if (Number.isInteger(target) && target > 0) await chrome.windows.update(target, { focused: true });
+        } catch (_error) {
+            // 标签页已激活；窗口聚焦失败不影响跳转本身。
+        }
+    }
+
+    /** 启动时读一次后台的捕获总开关与侧边栏开关。 */
+    async function loadButtonState() {
+        let response = null;
+        try {
+            response = await send({ Message: "getButtonState" });
+        } catch (_error) {
+            return;
+        }
+        if (state.disposed || !response) return;
+        state.captureEnabled = Boolean(response.enable);
+        state.sidePanel = Boolean(response.sidePanel);
+        patchCaptureNotice();
+        if (state.settingsOpen) renderSettings();
+    }
+
+    async function changeCaptureEnabled(enabled) {
+        const next = Boolean(enabled);
+        let response = null;
+        try {
+            response = await send({ Message: "setCaptureEnabled", enabled: next });
+        } catch (error) {
+            showToast(String(error?.message || error), "error", 4200);
+            repaintSettings();
+            return;
+        }
+        if (!response?.ok) {
+            showToast(t("settingFailed"), "error", 4200);
+            repaintSettings();
+            return;
+        }
+        state.captureEnabled = Boolean(response.enable);
+        patchCaptureNotice();
+        renderSettings();
+    }
+
+    async function changeSidePanel(enabled) {
+        const next = Boolean(enabled);
+        let response = null;
+        try {
+            response = await send({ Message: "setSidePanel", enabled: next });
+        } catch (error) {
+            showToast(String(error?.message || error), "error", 4200);
+            repaintSettings();
+            return;
+        }
+        if (!response?.ok) {
+            showToast(t("settingFailed"), "error", 4200);
+            repaintSettings();
+            return;
+        }
+        state.sidePanel = Boolean(response.sidePanel);
+        renderSettings();
+    }
+
+    /** 在侧边栏打开：必须在用户手势里调用（`chrome.sidePanel.open` 的手势要求）。 */
+    async function openSidePanel() {
+        if (!chrome.sidePanel?.open) {
+            showToast(t("openSidePanelFailed"), "error", 4200);
+            return;
+        }
+        try {
+            const current = await chrome.windows.getCurrent();
+            await chrome.sidePanel.open({ windowId: current?.id });
+        } catch (_error) {
+            showToast(t("openSidePanelFailed"), "error", 4200);
+        }
     }
 
     // ---------------------------------------------------------------- 事件委托
@@ -2828,11 +3284,29 @@
             else if (action === "clear-tasks") clearTasks();
             else if (action === "open-download-folder") openDownloadFolder();
             else if (action === "clear-media") clearCurrentMedia();
+            else if (action === "sort-toggle") toggleSortOrder();
+            else if (action === "clear-search") clearCandidateSearch();
+            else if (action === "open-sidepanel") openSidePanel();
+            else if (action === "jump-tab") {
+                const jumpButton = event.target.closest("[data-action='jump-tab']");
+                jumpToTab(jumpButton?.dataset.tabId, jumpButton?.dataset.windowId);
+            }
             else if (action === "copy-diagnostics") copyDiagnostics();
             else if (action === "capture-debug-now") captureDebugNow();
         });
 
         root.addEventListener("input", event => {
+            // 搜索框：容器委托 + 120ms 去抖，写入 state.searchQuery 后重排。
+            if (event.target.matches("[data-role='candidate-search']")) {
+                const value = event.target.value;
+                clearTimeout(searchDebounceTimer);
+                searchDebounceTimer = setTimeout(() => {
+                    searchDebounceTimer = null;
+                    if (state.disposed) return;
+                    applySearchQuery(value);
+                }, SEARCH_DEBOUNCE_MS);
+                return;
+            }
             if (!event.target.matches("[data-draft]")) return;
             const group = activeGroup();
             if (!group) return;
@@ -2851,6 +3325,14 @@
                 state.showSegments = event.target.checked;
                 rebuildGroups();
                 renderSettings();
+                return;
+            }
+            if (event.target.matches("[data-setting='captureEnabled']")) {
+                changeCaptureEnabled(event.target.checked);
+                return;
+            }
+            if (event.target.matches("[data-setting='sidePanel']")) {
+                changeSidePanel(event.target.checked);
                 return;
             }
             if (event.target.matches("[data-setting='debugCapture']")) {
@@ -2909,6 +3391,11 @@
 
         document.addEventListener("keydown", event => {
             if (event.key !== "Escape") return;
+            // 搜索框内按 Esc 只清空查询，不关设置抽屉。
+            if (event.target?.matches?.("[data-role='candidate-search']")) {
+                clearCandidateSearch();
+                return;
+            }
             if (tooltipBubble) {
                 hideTooltip();
                 return;
@@ -2985,6 +3472,8 @@
         delete item.frameDataUrl;
         if (index >= 0) state.candidates[index] = item;
         else state.candidates.push(item);
+        // 实时推送与快照两条路径共用同一个上限（保留末尾 400 条，末尾为最新）。
+        state.candidates = logic.capCandidates(state.candidates, 400);
         // 数据侧合并突发捕获；渲染仍在下一帧统一发生（P-106）。
         clearTimeout(candidateCoalesceTimer);
         candidateCoalesceTimer = setTimeout(() => {
@@ -3021,6 +3510,8 @@
         clearTimeout(taskPollTimer);
         clearTimeout(candidateCoalesceTimer);
         clearTimeout(snapshotCoalesceTimer);
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
         taskPollTimer = null;
         frames.tabTicket += 1;
         frames.connectionTicket += 1;
@@ -3066,6 +3557,8 @@
         // 首帧后再量一次：弹窗此时才按内容定完尺寸（侧边栏则本来就是最终尺寸）。
         scheduleFitCanvas();
         loadDebugCaptureState();
+        loadSortOrder();
+        loadButtonState().catch(() => undefined);
         await refreshAll();
     })().catch(error => {
         if (state.disposed) return;

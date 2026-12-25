@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Ly233ly/download_video_new/internal/logging"
+	"golang.org/x/net/publicsuffix"
 )
 
 // 计划阶段（`plans.phase`，[05 §2]）。只在 `running` 内推进，不改变 `status`。
@@ -153,10 +155,14 @@ type Request struct {
 //
 // 与 [Request] 一样：URL 与请求头**只在内存**（B-303）。
 type Track struct {
-	Kind       string // video / audio（[03 §2.1.1] 的 stream_plan.track）
+	Kind       string // video / audio / subtitle（[03 §2.1.1] 的 stream_plan.kind）
 	URL        string
 	Headers    http.Header
 	TotalBytes int64 // 0 = 未声明字节数（[04 §3.3.3] 的 bytes 可省略）
+
+	// Container 是该轨声明的容器 / 扩展名（[03 §2.1.1] 的 `container`）。
+	// 只用于**字幕轨**的旁挂命名（[05 §4.3]）；音视频轨的合并不看它。
+	Container string
 
 	// LocalPath 是 P6 已经落盘的轨道文件（[05 §4.4]，见 [UploadTrackPath]）。
 	// 只在 [Request.BrowserMode] 下使用；非空时本包不下载这条轨。
@@ -306,27 +312,107 @@ func DefaultHTTPClient() *http.Client {
 // 上层只好落成可重试的 download_failed。文案固定，**不含 URL**（B-303 / [12 §3.3] 的 E3）。
 var errCrossOriginRedirect = errors.New("重定向到不同来源，已中止以保护请求凭据")
 
-// sameHostRedirectOnly 只允许重定向到**与初始请求完全同一个源**（scheme + host + port）。
+// redirectDefaultPorts 是各 scheme 的默认端口。
 //
-// 这是 B-304 的落实（"[05 §4.2] 页面解析凭据不得转发给不同主机的媒体 CDN"）：
-// 媒体 CDN 与本机服务往往只是端口不同，所以"源"必须含端口，
-// 否则"同主机不同端口"的重定向仍会把 Cookie/Authorization 送出去。
+// 只在 URL 没有显式端口时用到：否则 https://a.com → https://b.a.com:443
+// 会被误判成"换了端口"，而它们其实是同一个端口。
+var redirectDefaultPorts = map[string]string{
+	"http":  "80",
+	"https": "443",
+}
+
+// credentialHeaders 是主机名变化时必须从**即将发出的请求**里删掉的凭据头。
 //
-// 发现跨源时**中止重定向并报错**，而不是"去掉凭据继续跟随"：
-// 后者会把"用户给的地址其实指向别处"这件事藏起来，用户只看到下载失败；
-// 而它更可能是链接被改写或链路被劫持，值得报错而不是静默降级。
+// net/http 自己会按"是否同域"剥一部分，但剥多少随标准库版本而变；
+// 这里显式删掉，保证行为可测、不依赖标准库实现（ADR-007）。
+// Referer / User-Agent 等非凭据头保留：它们不含会话秘密，
+// 且部分 CDN 按它们判断"这是不是播放器请求"。
+var credentialHeaders = []string{"Cookie", "Authorization", "Proxy-Authorization"}
+
+// effectivePort 取 URL 的有效端口：显式端口优先，缺省时按 scheme 归一化。
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	return redirectDefaultPorts[strings.ToLower(u.Scheme)]
+}
+
+// registrableDomain 取主机名的可注册域（eTLD+1），取不到时 ok 为假。
 //
-// 跨源分支返回**哨兵错误** [errCrossOriginRedirect] 而不是普通 `errors.New`：
-// 上层要能在洗错之后仍用 `errors.Is` 认出它、映射成专用的不可重试码
+// 两种情况刻意**不给** eTLD+1，让调用方退回"主机名必须完全相同"的旧行为
+// （ADR-007）：
+//   - IP 字面量（含 IPv6）：它没有注册域可言，放宽会让 127.0.0.1 与
+//     127.0.0.2、本机与内网地址互相放行；
+//   - publicsuffix.EffectiveTLDPlusOne 报错（localhost 这类单标签主机、
+//     空标签、带首尾点）：拿不到可注册域就没有"同一个注册域"这个事实。
+func registrableDomain(host string) (string, bool) {
+	if host == "" || net.ParseIP(host) != nil {
+		return "", false
+	}
+	// publicsuffix 的表是全小写且不做大小写归一化，所以这里先降格。
+	domain, err := publicsuffix.EffectiveTLDPlusOne(strings.ToLower(host))
+	if err != nil || domain == "" {
+		return "", false
+	}
+	return domain, true
+}
+
+// stripCredentialHeaders 从下一跳请求里删掉凭据头（[credentialHeaders]）。
+func stripCredentialHeaders(header http.Header) {
+	for _, name := range credentialHeaders {
+		header.Del(name)
+	}
+}
+
+// sameHostRedirectOnly 是取字节路径的重定向边界（[05 §4.1]、ADR-007）。
+//
+// 允许跟随的条件：**scheme 与初始请求相同** 且 **有效端口与初始请求相同** 且
+// （**主机名完全相同**，或 **两边的可注册域 eTLD+1 相同且都不为空**）。
+//
+// 为什么不是"同源（scheme + host + port 全等）"：抖音直链的 CDN 会从
+// v11-weba.douyinvod.com 302 到 v26-web.douyinvod.com，同源口径会把详情页 /
+// 精选页下载整体判成 download_redirect_cross_origin（docs/17 的 K36）。
+// 这两个主机同属 douyinvod.com 这个注册域，与"跳到别的站点"不是一回事；
+// 页面凭据本来也不会转发给媒体 CDN（[scopedMediaHeaders] 只在媒体地址与页面
+// 地址**同主机**时才带会话头），放宽到 eTLD+1 不涉及凭据泄漏。
+//
+// 为什么仍然要求 scheme 与端口相同：换 scheme 是降级（https → http），
+// 换端口则可能是本机另一个服务（127.0.0.1:8080 → 127.0.0.1:9090），
+// 两者都是"地址跳向了别处"，不是 CDN 的分片调度。
+//
+// 为什么一律相对**初始请求** via[0] 判断而不是上一跳：逐跳放宽会让
+// a.com → b.a.com → c.other.com 这种多跳漂移一步步把边界推出去。
+//
+// 主机名不同（即使放行）时**必须**从即将发出的请求里删掉凭据头
+// （[stripCredentialHeaders]）：放行的是"同一个注册域的另一个主机"，
+// 会话秘密不该跟着走。
+//
+// 越界时**中止重定向并报错**，而不是"去掉凭据继续跟随"：后者会把"用户给的地址
+// 其实指向别处"这件事藏起来，用户只看到下载失败；而它更可能是链接被改写或
+// 链路被劫持，值得报错而不是静默降级。
+//
+// 越界分支返回**哨兵错误** [errCrossOriginRedirect] 而不是普通 errors.New：
+// 上层要能在洗错之后仍用 errors.Is 认出它、映射成专用的不可重试码
 // （[17 §4.2]）。文案固定且**不含 URL**（B-303 / [12 §3.3] 的 E3）。
 func sameHostRedirectOnly(req *http.Request, via []*http.Request) error {
 	if len(via) >= MaxRedirects {
 		return errors.New("重定向次数过多")
 	}
 	origin := via[0].URL
-	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) ||
+		effectivePort(req.URL) != effectivePort(origin) {
 		return errCrossOriginRedirect
 	}
+	reqHost, originHost := req.URL.Hostname(), origin.Hostname()
+	if strings.EqualFold(reqHost, originHost) {
+		return nil
+	}
+	reqDomain, reqOK := registrableDomain(reqHost)
+	originDomain, originOK := registrableDomain(originHost)
+	if !reqOK || !originOK || reqDomain != originDomain {
+		return errCrossOriginRedirect
+	}
+	stripCredentialHeaders(req.Header)
 	return nil
 }
 
@@ -649,6 +735,9 @@ func (d *Downloader) downloadDirect(
 	// 下面每个状态码分支都会显式赋值，这里的零值只是兜底。
 	var total int64
 	appendMode := false
+	// rangeTotal 是 206 响应里 `Content-Range` 给出的**文件总长**（0 = 服务端没给）。
+	// 截断判据优先用它：那是服务端对"整个文件"的声明，与 written 同口径。
+	var rangeTotal int64
 
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
@@ -664,6 +753,7 @@ func (d *Downloader) downloadDirect(
 		// 只有"接着上次的分片写"才是追加；`bytes=0-` 的 206 是整段内容，
 		// 从头写与全量下载等价（新片场 CDN 就要求用这种请求换 206）。
 		appendMode = resumeAt > 0
+		rangeTotal = size
 		switch {
 		case size > 0:
 			total = size
@@ -752,13 +842,39 @@ func (d *Downloader) downloadDirect(
 		return d.mapWriteError(req, fmt.Errorf("关闭临时文件失败: %w", closeErr))
 	}
 
+	// expected 是"写完之后分片**应有**的总长"——与 [streamTo] 返回的 written
+	// **同口径**（written 含续传起点 resumeAt，不是本次读到的字节数）。
+	//
+	// 为什么必须换算：206 续传时 `Content-Length` 只是**本次分段**的长度。
+	// 拿累计落盘长度去比它，判据恒为假（只有短读超过 resumeAt 字节才会被发现），
+	// resumeAt 越大漏检窗口越大——残缺分片会直接进 [Downloader.validate]，
+	// 而结构校验拦不住 moov 在前的残缺 MP4，于是残缺文件被标记为已完成。
+	//
+	// -1 表示本次响应**没给** `Content-Length`：此时不得凭长度判截断
+	// （[05 §4.1]：长度未知时只能靠连接错误 / EOF）。
+	expected := int64(-1)
+	if resp.ContentLength >= 0 {
+		if appendMode {
+			// 追加：本次分段接在 resumeAt 之后，应有总长 = 续传起点 + 本次分段长度；
+			// `Content-Range` 给了文件总长就优先用它（那是服务端对整个文件的声明）。
+			expected = resumeAt + resp.ContentLength
+			if rangeTotal > 0 {
+				expected = rangeTotal
+			}
+		} else {
+			// 非追加（200，或 `bytes=0-` 的 206）：resumeAt 已归零、从头写，
+			// 累计长度与本次 `Content-Length` 本来就是同一个口径。
+			expected = resp.ContentLength
+		}
+	}
+
 	// 响应声明了长度、实际却读少了：说明连接被截断。
 	// 此时**保留**分片——它就是下次续传的起点（[05 §4.1]）。
 	//
 	// 只在"读少了"时报错：`resp.Uncompressed` 为真表示传输层做过透明解压，
 	// 那时 `Content-Length` 说的是压缩后长度，"读多了"是正常的。
 	// 反向的要求（必须读满 `Content-Length`）不成立——服务端本来就允许发更少。
-	if resp.ContentLength >= 0 && written < resp.ContentLength {
+	if expected >= 0 && written < expected {
 		// 视频号读短了就是“下载不完整”（[05 §6] 的 `wechat_incomplete`）：
 		// 它与“字节数与 feed 声明不符”是两件事，分开记才知道该重试还是该换地址。
 		code := CodeDownloadFailed
@@ -766,7 +882,7 @@ func (d *Downloader) downloadDirect(
 			code = CodeWechatIncomplete
 		}
 		return d.fail(req, code,
-			fmt.Errorf("响应体长度不足：声明 %d 字节，实得 %d 字节", resp.ContentLength, written))
+			fmt.Errorf("响应体长度不足：应有 %d 字节，实得 %d 字节", expected, written))
 	}
 
 	slog.Info("直链下载完成",

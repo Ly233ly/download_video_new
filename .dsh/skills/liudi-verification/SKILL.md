@@ -20,7 +20,7 @@ description: 留底下载器 2.0 的验证与站点攻克流程。用于：验�
 2. Chrome 状态：Cookie 解密要求 Chrome **完全关闭**；调试采集要求 Chrome 开着且页面已播放。
 3. 桌面端：`build\bin\留底下载器.exe`；启动后读 `%LOCALAPPDATA%\LiudiDownloader\api-port.json`（`{"port":47652,"pid":N}`）。开发环境必须设 `LIUDI_TOOLS_DIR=E:\AIWork\DSH\download_refactor`（语义是"**包含** media-tools 的目录"）。
 4. 媒体工具：`media-tools\ffmpeg.exe`、`ffprobe.exe`；health 返回 `mediaToolsReady:true`。
-5. 扩展：`chrome://extensions` 加载 `extension\`（ID `cfefnmhhollflhbgbdmphgnpeaeipfil`）。改过扩展代码必须点「重新加载」+ 页面 F5。
+5. 扩展：`chrome://extensions` 加载 `extension\`（ID `cfefnmhhollflbhgbdmphgnpeaeipfil`）。改过扩展代码必须点「重新加载」+ 页面 F5。
 
 ## 2. 验证协议（首选）
 
@@ -40,6 +40,8 @@ description: 留底下载器 2.0 的验证与站点攻克流程。用于：验�
 - 轮询 `GET /api/plans?limit=5` → `data.items[]`；终态 completed/failed，失败看 `errorCode`（[05 §7](../../../docs/05-DOWNLOAD.md)）。
 - 校验：文件大小 == downloadedBytes == 源 Content-Length；`ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,duration -of json <file>`——**合成分轨必须同时有 video 与 audio**。
 - 清理：`POST /api/plan/stop` → `POST /api/plan/remove`（queued 计划直接 remove 会 409）。
+- **页面计划的当前载荷形状**（扩展实际发送的形态，`internal/api/data.go` 里两套字段名并存）：`{pageUrl, pageTitle, outputName, outputContainer, mergeMode, mediaKind:"page", route:"desktop", qualityLabel, streams:[{clientIndex,url,role,name,extension,mimeType,resolver}], runtimeHeaders:[{referer,origin,"user-agent",authorization,cookie,extra}]}`。**不带 `runtimeHeaders`** 就是一条「无凭据对照计划」。
+- **判定「解析是否通过」用不可能的画质档**：给对照计划声明 `qualityLabel:"9999p"`（`pickVideoFormat` 匹配不到就不退档），它会在**解析成功之后**的选轨阶段报 `manifest_no_matching_stream`——既证明 yt-dlp 那一段通了，又**不产生任何下载**。判据：报 `manifest_no_matching_stream` = 解析通过；报 `page_resolve_failed` = 解析本身失败。
 
 ## 3. 全自动攻克新站点（五步）
 
@@ -83,7 +85,7 @@ with StealthySession(headless=True, record_requests=True) as s:
 **步骤 4 · 交产品下载**
 
 - 用 `/api/plan`（同 §2），`mediaKind:"direct"`、`headers` 带 Referer/UA、`mergeMode:"single"`。
-- 失败查 `errorCode`：`douyin_session_expired`（cookie 不新鲜）、`download_redirect_cross_origin`（跨源 301 被安全中止）、`blocked_local_target`（本机/内网地址）、`output_no_video`（只有音频）。
+- 失败查 `errorCode`：`douyin_session_expired`（适配器把 yt-dlp 的 `Fresh cookies` 映射而来；**2026-12-25 定论：抖音精选页的页面占位失败是 `aweme/detail` 签名墙，带齐 Cookie / Origin / Referer 仍 `site_error`，补 Cookie 或刷新页面都无效**——签名墙这一条来自外部资料、本机未复核，见 [17 K61](../../../docs/17-VERIFICATION.md)）、`download_redirect_cross_origin`（跨注册域 / 换 scheme / 换端口的重定向被安全中止；同注册域（eTLD+1）内的跨主机跳转自 2026-12-24 起剥离 `Cookie` / `Authorization` / `Proxy-Authorization` 后跟随，IP 字面量主机仍要求主机完全相同，见 [ADR-007](../../../docs/adr/ADR-007-redirect-same-registrable-domain.md)）、`blocked_local_target`（本机/内网地址）、`output_no_video`（只有音频）。
 
 **步骤 5 · 沉淀为声明式适配器**（产品要正式支持时）
 
@@ -105,10 +107,10 @@ with StealthySession(headless=True, record_requests=True) as s:
 - PowerShell 5.1 解析 UTF-8 **无 BOM** 的 .ps1 会报假语法错（"字符串缺少终止符"）：脚本存带 BOM；`write`/`edit` 会丢 BOM，改完用 `[System.IO.File]::WriteAllText($p,$c,(New-Object System.Text.UTF8Encoding($true)))` 转换。
 - `GET /api/plans` 漏 `X-Liudi-Client: 1` → `forbidden_origin`；响应是 `data.items`（不是数组）。
 - 产品拒绝本机/内网直链（`blocked_local_target`）：e2e 用公网素材，如 `https://media.w3.org/2010/05/sintel/trailer.mp4`（4,372,373 B）。
-- 跨源 301 被 `download_redirect_cross_origin` 安全中止（B-304 设计），不是 bug。
+- 跨**注册域**重定向（换注册域 / 换 scheme / 换端口）被 `download_redirect_cross_origin` 安全中止（B-304 设计），不是 bug；同注册域（eTLD+1）内的跨主机 302 自 2026-12-24 起剥离 `Cookie` / `Authorization` / `Proxy-Authorization` 后跟随（[ADR-007](../../../docs/adr/ADR-007-redirect-same-registrable-domain.md)）。
 - 抖音：纯 HTTP 必被 JSVM 挑战页拦（yt-dlp 报 `Fresh cookies`），必须浏览器；`aweme detail` 需 `a_bogus` 签名，扩展用 `pageData.hooks` 拦页面自身响应；**分轨必须同时声明视频与音频**（`play_addr` + `bit_rate_audio[]`），默认选择同组有音频即合并、同分辨率优先 H.264。
 - hooks 的数组字段 `path` 要写 `[]`（如 `aweme_detail.video.bit_rate_audio[]`），否则拿到的是整个数组而不是元素。
-- 改 `extension/` 代码后必须重载扩展 + F5；只 F5 跑的还是旧代码。
+- 改 `extension/` 代码后必须重载扩展 + F5；只 F5 跑的还是旧代码。**重载还会清空已捕获候选**：`chrome.runtime.onInstalled`（`reason=update`）会 `chrome.storage.session.clear()`，所以重载 + F5 之后必须**重新播放页面**才会有候选（2026-12-24 实测）。
 - 系统代理开着时产品下载可能被限速（实测 84 KB/s vs 直连 7.8 MB/s）——测速前确认代理状态。
 - `LIUDI_TOOLS_DIR` = 包含 media-tools 的目录，不是 media-tools 本身。
 - `build\bin\adapters` 不会自动同步：需 `robocopy adapters build\bin\adapters /MIR`。
@@ -121,6 +123,11 @@ with StealthySession(headless=True, record_requests=True) as s:
 - **改弹窗布局先跑离线验收，别开浏览器对图**：`python design\preview\shoot.py` 用真实 CSS/JS + `chrome` 桩 + 六套夹具在 `file://` 渲染六态（普通/轮播/批量/空态/任务/设置），对 `design/spec-v2.json` 做 124 项几何断言（±2px）+ 59 项行为断言（含「设置是右列抽屉、左侧候选仍可见」「点设置外面即关闭」「候选增长后轮播列表滚动不回顶 60/60/60」「ⓘ 气泡只留一个、离开即收」），输出 `design/screens/actual-*.png`（与 `v2-*.png` 参考图同尺寸）。断言选择器必须取自实现（`.bridge-nav`/`.bridge-nav-gear`/`.bridge-inspector-preview`/`#bridgeCandidateFooter` 等），照抄设计稿类名会得到一片 MISSING（[17 K16](../../../docs/17-VERIFICATION.md)）。**源码只用编辑工具改**：用 PowerShell `Set-Content -NoNewline` 拼过一次 `eagle-bridge-ui.js`，把 3000 行压成一行、`//` 注释吞掉后续代码，只能 `git checkout` + 压缩转录重放恢复。
 - **界面上的"连接状态"可能是写死的，不是探测结果**（2026-12-05 实测）：Eagle 正在运行、`GET /health` 也返回 `eagleAvailable:true`，桌面端顶栏却一直显示「Eagle 未连接」——`TopBar.tsx` 那段 pill 是硬编码文案。验证这类状态时先拿**后端权威值**（`/health`、`AppStatus` 绑定）与**界面文案**对一次，再看它们是否同源；修法是三态 store（unknown/connected/disconnected，读失败保留上一轮结论）+ 启动/聚焦/可见性刷新，点击可重探（[17 K28](../../../docs/17-VERIFICATION.md)）。
 - **改 `.ps1` 之后要确认 BOM**：`edit` 工具写回 PowerShell 脚本会丢 UTF-8 BOM，Windows PowerShell 5.1 于是按 ANSI 读中文，注释/字符串被拆坏、整脚本报「意外的标记 }」。改完用 `[System.IO.File]::WriteAllText($p, $s, (New-Object System.Text.UTF8Encoding($true)))` 补 BOM 再跑。
+- **`page_resolve_failed` 看不到 cause**（B-722 既定决策）：桌面端不记录 yt-dlp 的 stderr，失败日志只有 `plan_retry_scheduled code=page_resolve_failed`，连退出码都没有。要判定「是解析失败还是选轨失败 / 是不是会话头导致」，用 §2 的**无凭据对照计划 + 不可能画质档**；不要指望从日志里读出原因。
+- **P4 带会话头解析失败会先去头重试一次**（2026-12-24 起）：桌面端带 `runtimeHeaders` 解析失败时去掉全部运行时请求头再试一次；只重试「yt-dlp 非零退出且适配器未翻译出站点错误码」与「解析输出无法理解」两类，调用方取消、工具超时或启动失败、输出超限被截断、适配器已翻译出站点错误、本来就没有请求头**不重试**；两次都失败返回第一次的错误并注明两次退出码。排查 `page_resolve_failed` 时先按这条排除会话头（[17 K56](../../../docs/17-VERIFICATION.md)）。
+- **进程内诊断用 `go test -overlay`（仓库零改动）**：把临时 `*_test.go` 写到 `%TEMP%`，写一份 `overlay.json`（`{"Replace":{"<包目录>/zz_diag_test.go":"<临时文件绝对路径>"}}`），再 `go test -overlay <overlay.json> -run <TestName> -v ./internal/media`。这样能直接调用**包内未导出函数**（`parsePageInfo`、`fetchPageInfo`、`writeResolveConfig`…）并用真实工具复现，不用复制整个包，也不会在仓库里留下删不掉的临时文件。
+- **后台桌面里的 Chrome 只接受后台点击**：`computer_*` 的键盘组合键、文本输入、滚轮在后台桌面 Chrome 上会判 `background_unavailable`，要 `delivery_mode: "foreground"`（后台桌面是独立会话，不影响用户自己的桌面）；**扩展图标别按坐标点**——工具栏并排多个扩展，坐标容易点到别的（实测点成了 Eagle for Chrome 的菜单），用无障碍树按名字定位：`computer_app_state` 带 `query: "留底浏览器扩展"` 取 token，再 `element_token` 点击；弹窗里的大按钮用桌面域前台点击（`scope: "desktop"`）。
+- **抖音页面刷新可能弹滑块验证码**（人机验证）：不得绕过，按 computer-use 规矩请用户接管后台桌面完成（回复末尾 `<genui-computer-takeover reason="…" />` 并结束本轮等待），接管回来后先重新观察再继续。刷新前先确认页面确实需要刷新——验证码会让当轮真机验证中断（2026-12-24 实测）。
 
 ## 6. 门禁（改代码后）
 
@@ -129,7 +136,7 @@ gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
 & '.\tools\Check-ContractCoverage.ps1'    # 期望 RESULT: OK
 & '.\tools\Check-BrandVersion.ps1'        # 期望 OK（4 源版本一致）
 & '.\build\gen-site-adapters.ps1' -Check  # 期望 OK（适配器生成物最新）
-node tests\js\<file>.js                   # 扩展 27 个测试逐个跑（全部 test_*.js）
+node tests\js\<file>.js                   # 扩展 34 个测试逐个跑（全部 test_*.js）
 ```
 
 前端（`frontend\`）：`$env:CI='true'; pnpm install; pnpm test`。

@@ -262,3 +262,24 @@ func TestUpload_RequiresOriginGate(t *testing.T) {
 		t.Fatalf("状态码 = %d，期望 403；响应 %s", res.StatusCode, payload)
 	}
 }
+
+// TestUploadFinish_ForwardsReason：可选的 `reason` 必须原样交给 Service
+// （它只写日志，[05 §4.4.3]）——handler 丢字段的话，扩展报上来的失败原因就查不到了。
+func TestUploadFinish_ForwardsReason(t *testing.T) {
+	svc := &stubService{uploadFinishView: service.UploadFinishView{OK: true}}
+	_, handler := newServer(t, svc)
+
+	body, _ := json.Marshal(map[string]any{
+		"planId": "p_1", "track": "video", "state": "aborted", "reason": "媒体地址返回 403",
+	})
+	res, payload := doRequest(t, handler, http.MethodDelete, PathUpload, testOrigin, body)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("状态码 = %d，期望 200；响应 %s", res.StatusCode, payload)
+	}
+	if svc.uploadFinishReq.State != "aborted" {
+		t.Errorf("state = %q，期望 aborted", svc.uploadFinishReq.State)
+	}
+	if svc.uploadFinishReq.Reason != "媒体地址返回 403" {
+		t.Errorf("reason = %q，期望原样转发", svc.uploadFinishReq.Reason)
+	}
+}

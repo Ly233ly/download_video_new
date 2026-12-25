@@ -176,7 +176,7 @@ describe('卡片投影', () => {
     // 取值原样显示，界面不另编中文名
     expect(proxyValueText('system')).toBe('system');
     expect(proxyValueText('direct')).toBe('direct');
-    expect(proxyValueText('same_origin_only')).toBe('same_origin_only');
+    expect(proxyValueText('same_registrable_domain')).toBe('same_registrable_domain');
     expect(proxyValueText(undefined)).toBe('未接入');
     expect(proxyValueText('')).toBe('未接入');
   });

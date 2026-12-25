@@ -34,7 +34,7 @@ const uploadSingleTrackStaging = "main.bin"
 //
 // 命名规则**只有这一处**：Service 的会话管理按它写、本包的
 // [Downloader.executeUploaded] 按它读。单轨用 `main.bin`（[05 §11]），
-// 多条轨按轨道名 `<video|audio>.bin` 区分——轨道名是 [05 §2] 的稳定标识，
+// 多条轨按轨道名 `<video|audio|subtitle>.bin` 区分——轨道名是 [05 §2] 的稳定标识，
 // 不是用户输入，因此可以直接拼进文件名。
 func UploadTrackPath(tempDir, planID, track string) string {
 	name := strings.TrimSpace(track)
@@ -82,10 +82,19 @@ func (d *Downloader) executeUploaded(
 		uploaded += size
 	}
 
+	// 字幕轨旁挂交付、**不并入合并**（[05 §4.3]）——与 P3 走同一条路
+	// （见 [splitSubtitleTracks]）。全是字幕轨的计划保持既有行为：那种计划没有
+	// 可交付的主媒体，改判只会让旧数据换一种失败方式。
+	mediaTracks, mediaPaths, subtitleTracks, subtitlePaths := splitSubtitleTracks(req.Tracks, paths)
+	if len(mediaTracks) == 0 {
+		mediaTracks, mediaPaths = req.Tracks, paths
+		subtitleTracks, subtitlePaths = nil, nil
+	}
+
 	// 单轨没有合并步骤。它可能是"用户只选了一条完整媒体"，但计划容器仍按
 	// [05 §6] 的同一套判据校验——P6 不因为字节来源不同就放宽交付门槛。
-	if len(paths) == 1 {
-		dirs.staging = paths[0]
+	if len(mediaPaths) == 1 {
+		dirs.staging = mediaPaths[0]
 		reportPhase(onProgress, PhaseMerging, uploaded, req.TotalBytes)
 		probe, err := d.validate(ctx, req, dirs, onProgress)
 		if err != nil {
@@ -98,6 +107,7 @@ func (d *Downloader) executeUploaded(
 		}
 		result := Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}
 		d.attachSubtitles(req, dirs, &result)
+		d.attachTrackSubtitles(req, subtitleTracks, subtitlePaths, &result)
 		return result, nil
 	}
 
@@ -108,7 +118,10 @@ func (d *Downloader) executeUploaded(
 	// 合并本身就是 [05 §2.1] 的 merging 阶段。
 	reportPhase(onProgress, PhaseMerging, uploaded, req.TotalBytes)
 
-	if err := d.mergeTracks(ctx, req, paths, merged.staging); err != nil {
+	// `-map` 的序号必须与 `-i` 的输入一一对应，所以连请求一起过滤。
+	mergeReq := req
+	mergeReq.Tracks = mediaTracks
+	if err := d.mergeTracks(ctx, mergeReq, mediaPaths, merged.staging); err != nil {
 		return Result{}, err
 	}
 
@@ -124,5 +137,6 @@ func (d *Downloader) executeUploaded(
 
 	result := Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}
 	d.attachSubtitles(req, dirs, &result)
+	d.attachTrackSubtitles(req, subtitleTracks, subtitlePaths, &result)
 	return result, nil
 }

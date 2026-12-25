@@ -10,11 +10,49 @@ import (
 	"sync"
 )
 
-// 轨道的类型（[03 §2.1.1] 的 `stream_plan.track` 里 P3 会出现的两种）。
+// 轨道的类型（[03 §2.1.1] 的 `stream_plan.kind`）。
 const (
 	trackKindVideo = "video"
 	trackKindAudio = "audio"
+	// trackKindSubtitle 是**字幕轨**：它不参与合并，按 [05 §4.3] 旁挂交付
+	// （见 [isSubtitleTrack] 与 [splitSubtitleTracks]）。
+	trackKindSubtitle = "subtitle"
 )
+
+// isSubtitleTrack 报告这条轨是不是字幕轨。
+//
+// 判据是 `Kind` 而不是轨道名：库里已有的旧计划把字幕记成
+// `track = audio` + `kind = subtitle`（[03 §2.1.1] 的历史取值），
+// 按名字判会把它们当成音频轨塞进合并。
+func isSubtitleTrack(track Track) bool {
+	return strings.EqualFold(strings.TrimSpace(track.Kind), trackKindSubtitle)
+}
+
+// splitSubtitleTracks 把轨道按"是否字幕"分成两组（各自保持原有相对顺序）：
+// 参与合并的音视频轨，以及旁挂交付的字幕轨（[05 §4.3]）。
+//
+// 字幕轨**不并入 FFmpeg 合并**：[mergeTracks] 只 `-map` 视频与音频，而字幕是
+// 旁挂交付的附加物——P3 与 P6 走同一条路。`paths` 与 `tracks` 按下标一一对应。
+func splitSubtitleTracks(tracks []Track, paths []string) ([]Track, []string, []Track, []string) {
+	mediaTracks := make([]Track, 0, len(tracks))
+	mediaPaths := make([]string, 0, len(tracks))
+	subtitleTracks := make([]Track, 0, len(tracks))
+	subtitlePaths := make([]string, 0, len(tracks))
+	for index, track := range tracks {
+		path := ""
+		if index < len(paths) {
+			path = paths[index]
+		}
+		if isSubtitleTrack(track) {
+			subtitleTracks = append(subtitleTracks, track)
+			subtitlePaths = append(subtitlePaths, path)
+			continue
+		}
+		mediaTracks = append(mediaTracks, track)
+		mediaPaths = append(mediaPaths, path)
+	}
+	return mediaTracks, mediaPaths, subtitleTracks, subtitlePaths
+}
 
 // trackProgress 汇总各轨的字节数，按 [05 §4.6.3] 的**字节口径**上报。
 //
@@ -118,7 +156,13 @@ func (d *Downloader) executeTracks(
 	sum, total := progress.sum()
 	reportPhase(onProgress, PhaseMerging, sum, total)
 
-	if err := d.mergeTracks(ctx, req, paths, merged.staging); err != nil {
+	// 字幕轨旁挂交付、**不并入合并**（[05 §4.3]）；`-map` 的序号必须与 `-i`
+	// 的输入一一对应，所以连请求一起过滤。
+	mediaTracks, mediaPaths, subtitleTracks, subtitlePaths := splitSubtitleTracks(req.Tracks, paths)
+	mergeReq := req
+	mergeReq.Tracks = mediaTracks
+
+	if err := d.mergeTracks(ctx, mergeReq, mediaPaths, merged.staging); err != nil {
 		return Result{}, err
 	}
 
@@ -134,6 +178,7 @@ func (d *Downloader) executeTracks(
 
 	result := Result{FinalPath: delivered.Path, Bytes: delivered.Bytes, Probe: probe}
 	d.attachSubtitles(req, dirs, &result)
+	d.attachTrackSubtitles(req, subtitleTracks, subtitlePaths, &result)
 	return result, nil
 }
 

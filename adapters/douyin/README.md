@@ -86,10 +86,10 @@ hook 只在 `/video/<id>` 详情页有 detail 响应；`jingxuan?modal_id=` 推�
 
 1. 打开抖音某视频详情页 → 扩展候选数 ≥ 1，标题为「昵称 - 描述」形态。
 2. 打开抖音首页信息流，滚动若干条 → **只上报当前播放的那一条**。
-3. 刷新页面后立即下载 → 不出现 `douyin_session_expired`。
+3. ~~刷新页面后立即下载 → 不出现 `douyin_session_expired`~~：**2026-12-25 定论——精选页的页面占位这条路径当前做不到**。页面占位走桌面端 yt-dlp 解析，适配器把 yt-dlp 的 `Fresh cookies` 映射成 `douyin_session_expired`；带齐 `Cookie` / `Origin` / `Referer` 仍然 `site_error`、刷新页面无效（「缺的是请求签名不是 Cookie」来自外部资料，本机未复核；见 §5 第 2 条与 [17 K61](../../docs/17-VERIFICATION.md)）。要下精选页的视频请走信息流卡片的直链。
 4. 点击"下载" → 桌面端完成下载，文件名与标题一致。
 5. **hook 通道**（2026-12-01 起）：打开 `https://www.douyin.com/video/<id>` 并播放 → 候选出现「1080P」视频 + 「音频」条目（`qualitySource=page_hook`）→ 默认选择为合并（`tracks`）→ 下载完成后 `ffprobe` 同时有 video 与 audio 流。
-6. **推荐流页兜底**：打开 `https://www.douyin.com/jingxuan?modal_id=<id>` 播放 → 裸流通道出候选（视频/音频分轨各一条，role 由 `unboundStreamRoles` 声明）→ 合并下载产物有声音。
+6. **推荐流页兜底**：打开 `https://www.douyin.com/jingxuan?modal_id=<id>` 播放 → 裸流通道出候选（视频/音频分轨各一条，role 由 `unboundStreamRoles` 声明）→ 合并下载产物有声音。**2026-12-25 实测**：精选页实际出的是 52 条直链（26 个 `groupKey`，属于 feed 里另外 26 条视频）+ 4 条页面占位，5 条直链计划全部 `completed`（ffprobe h264 1920×1080 + aac）；**正在播放的那条没有任何直链候选**，只有页面占位，提交必 `douyin_session_expired`（[17 K61 / K64](../../docs/17-VERIFICATION.md)）。
 
 ### 离线夹具
 
@@ -111,3 +111,4 @@ hook 只在 `/video/<id>` 详情页有 detail 响应；`jingxuan?modal_id=` 推�
 | 2026-10-02 | **层次由 L2 改为 L1**：`primarySelection: current-player` 就是选主播放器的声明式表达，按 A-101 不得写 L2；删除 `codeReason` 与 `extension.js`。补第三条 `identity.urlRules`（文本规则，覆盖旧实现里"从类名抽 ID"的形态），`identity.domSignals` 增加 `[class*="video_"]`。落地两个夹具与离线测试，并给扩展侧通用声明式引擎补上 `adapter*` 函数 | [14 §5.1](../../docs/14-SITE-ADAPTERS.md)、§5.4、§10；契约 A-101/A-102/A-112/A-113 |
 | 2026-12-01 | 新增 `pageData.hooks` 页面 hook 通道（`page-hook.js` 拦截 `aweme/v1/web/aweme/detail` 响应）；新增 `tests/js/test_page_hook.js` 与真实响应夹具；补 `capture.allowUnboundStream` + `unboundStreamRoles`（推荐流页裸流兜底） | [14 §5.5](../../docs/14-SITE-ADAPTERS.md)、[17 §3.7](../../docs/17-VERIFICATION.md)、[liudi-verification skill](../../.dsh/skills/liudi-verification/SKILL.md)；契约 A-120/A-121/A-122 |
 | 2026-12-02 | 分轨默认合并修复（T14）：`pageData.hooks[0].streams` 补音频轨声明（`bit_rate_audio[]`→`audio_meta.url_list.main_url`/`backup_url`，m4a）；扩展默认选择改为同组有音频即合并、同分辨率优先 H.264 | [17 §3.7/§3.8 K10](../../docs/17-VERIFICATION.md)；真机 PASS（219,927,039 B，h264 1920×1080 + aac 192 kbps） |
+| 2026-12-25 | **仅文档**：§5 第 2 条与 §6 手工步骤 3 / 6 补 2026-12-25 真机结论——精选页直链批量通过、页面占位未通过（本轮未改 `adapter.json`） | [17 §3.7 / K61 / K62 / K64](../../docs/17-VERIFICATION.md) |

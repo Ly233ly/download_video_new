@@ -50,41 +50,54 @@
         const visibleRows = Math.max(1, Math.floor(number(options.visibleRows) || VISIBLE_ROWS));
         const above = Math.max(0, Math.floor(number(options.overscanAbove ?? OVERSCAN_ABOVE_ROWS)));
         const below = Math.max(0, Math.floor(number(options.overscanBelow ?? OVERSCAN_BELOW_ROWS)));
-        if (!total) return { start: 0, end: 0, first: 0, last: 0, totalHeight: 0, virtual: false };
-        const virtual = total > VIRTUALIZE_THRESHOLD;
-        if (!virtual) {
-            return {
-                start: 0,
-                end: total,
-                first: 0,
-                last: Math.max(0, total - 1),
-                totalHeight: total * rowHeight,
-                virtual: false
-            };
+        if (!total) {
+            return { start: 0, end: 0, first: 0, last: 0, loadStart: 0, loadEnd: 0, totalHeight: 0, virtual: false };
         }
+        const virtual = total > VIRTUALIZE_THRESHOLD;
         // 视口高度按整行折算：`clientHeight` 常带零头（内边距、边框、缩放），
         // 直接用它会多渲染一行，把 `PF-A7` 的 60 节点上界顶破。
         const wholeRows = Math.max(1, Math.floor(viewportHeight / rowHeight) || visibleRows);
         const first = Math.max(0, Math.min(total - 1, Math.floor(scrollTop / rowHeight)));
         const last = Math.max(first, Math.min(total - 1, first + wholeRows - 1));
-        const start = Math.max(0, first - above);
-        const end = Math.min(total, last + 1 + below);
+        // P-107：缩略图只加载「视口 ± 上下缓冲」，**两种模式同一条规则**——
+        // 非虚拟模式（≤50 行）此前对所有行返回真，等于 50 张缩略图全量加载。
+        const loadStart = Math.max(0, first - above);
+        const loadEnd = Math.min(total, last + 1 + below);
+        if (!virtual) {
+            // 非虚拟模式仍渲染全部行（`start`/`end` 不变），只有加载区间收窄。
+            return {
+                start: 0,
+                end: total,
+                first,
+                last,
+                loadStart,
+                loadEnd,
+                totalHeight: total * rowHeight,
+                virtual: false
+            };
+        }
         return {
-            start,
-            end,
+            start: loadStart,
+            end: loadEnd,
             first,
             last,
+            loadStart,
+            loadEnd,
             totalHeight: total * rowHeight,
             virtual: true
         };
     }
 
     /**
-     * P-107：只对可视区内的行赋 `src`。
-     * 该行的 `img` 不在可视区时清空 `src`（交给浏览器回收），绝不留 base64。
+     * P-107：只对「视口 ± 上下缓冲」内的行赋 `src`（两种模式同一条规则）。
+     * 该行的 `img` 不在加载区间时清空 `src`（交给浏览器回收），绝不留 base64。
+     * 旧窗口对象没有 `loadStart`/`loadEnd` 时退回渲染区间 `start`/`end`。
      */
     function shouldLoadImage(index, window) {
-        return index >= window.first && index <= window.last;
+        if (!window) return false;
+        const start = number(window.loadStart ?? window.start);
+        const end = number(window.loadEnd ?? window.end);
+        return index >= start && index < end;
     }
 
     function isImageUrl(value) {
@@ -186,8 +199,10 @@
         const idByIndex = [];
         const imageLoader = createImageLoader(options.imageConcurrency || IMAGE_CONCURRENCY);
         const listeners = [];
+        // P-107：已经加载成功的图不再重复请求（行滚出窗口再滚回来时直接复用）。
+        const loadedImages = new Set();
 
-        // 行高固定值：候选列表用 P-105 的 56px；任务行包含状态/进度/操作按钮，
+        // 行高固定值：候选列表用 P-105 的 80px（由调用方传入）；任务行包含状态/进度/操作按钮，
         // 由调用方传入更高的**固定**值（仍是固定值而不是测量，虚拟滚动的前提不变）。
         const rowHeight = Math.max(1, number(options.rowHeight) || ROW_HEIGHT_PX);
 
@@ -279,25 +294,32 @@
             if (!holder) return;
             const url = options.getImageUrl(index);
             if (!shouldLoadImage(index, window)) {
-                // 不在可视区：立刻清空，不留悬挂请求也不留 base64。
+                // 不在加载区间：保持占位，不发请求也不留 base64。
                 if (holder.style.backgroundImage) holder.style.backgroundImage = "";
                 holder.dataset.imageUrl = "";
                 return;
             }
-            if (holder.dataset.imageUrl === url) return;
+            if (holder.dataset.imageUrl === url && holder.style.backgroundImage) return;
             holder.dataset.imageUrl = String(url || "");
             const safe = isImageUrl(url) ? String(url) : String(options.placeholderUrl || "");
             if (!safe) {
                 holder.style.backgroundImage = "";
                 return;
             }
+            const key = `${options.listId || "list"}:${safe}`;
+            if (loadedImages.has(key)) {
+                // 已经加载过：不再发请求，直接把结果挂回去（浏览器缓存仍在）。
+                holder.style.backgroundImage = `url("${safe}")`;
+                return;
+            }
             // P-107：图片请求并发上限 4，由 loader 统一排队（浏览器缓存由同一
             // URL 命中；loader 只负责"同时在飞的不超过 4 个"）。
             imageLoader
-                .request(`${options.listId || "list"}:${safe}`, safe)
+                .request(key, safe)
                 .then(loaded => {
                     if (disposed) return;
                     if (holder.dataset.imageUrl !== String(url || "")) return;
+                    if (loaded) loadedImages.add(key);
                     holder.style.backgroundImage = loaded
                         ? `url("${safe}")`
                         : `url("${String(options.placeholderUrl || "")}")`;
@@ -328,6 +350,11 @@
                 entry.detached = true;
             }
 
+            // 非虚拟模式（≤50 行）行按文档流排：DOM 顺序必须与数据顺序一致
+            // （弹窗把新任务 / 新候选插到数组头部，追加节点会让新条目落到末尾）。
+            // 用 `insertBefore` 增量校正，不重建节点；`spacer` 是第一个子节点，
+            // 行一律排在它之后。虚拟模式保持绝对定位，DOM 顺序无关。
+            let reference = window.virtual ? null : spacer.nextSibling;
             for (let index = window.start; index < window.end; index += 1) {
                 const id = idByIndex[index];
                 let entry = nodesById.get(id);
@@ -339,6 +366,10 @@
                 } else if (entry.detached || !entry.row.isConnected) {
                     container.appendChild(entry.row);
                     entry.detached = false;
+                }
+                if (!window.virtual) {
+                    if (entry.row === reference) reference = reference.nextSibling;
+                    else container.insertBefore(entry.row, reference);
                 }
                 entry.index = index;
                 placeRow(entry.row, index);
@@ -400,6 +431,7 @@
                 }
                 pending = false;
                 imageLoader.dispose();
+                loadedImages.clear();
                 for (const [target, type, handler, opts] of listeners) {
                     target.removeEventListener(type, handler, opts);
                 }

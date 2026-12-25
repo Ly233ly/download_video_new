@@ -146,7 +146,7 @@ export function proxyEnabledText(enabled: boolean | undefined): string {
 
 /**
  * 本次取字节的代理路径 / 重定向策略：**原样显示**后端给的取值（`system` / `direct` /
- * `same_origin_only`），界面不另编一套中文名；后端没给就写「未接入」。
+ * `same_registrable_domain`），界面不另编一套中文名；后端没给就写「未接入」。
  */
 export function proxyValueText(value: string | undefined): string {
   return typeof value === 'string' && value !== '' ? value : '未接入';

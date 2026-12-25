@@ -80,6 +80,12 @@ class Element {
     }
 
     get firstChild() { return this.childNodes[0] || null; }
+    get nextSibling() {
+        const siblings = this.parentNode?.childNodes;
+        if (!siblings) return null;
+        const index = siblings.indexOf(this);
+        return index >= 0 ? siblings[index + 1] || null : null;
+    }
     get firstElementChild() {
         return this.childNodes.find(node => node instanceof Element) || null;
     }
@@ -550,6 +556,142 @@ async function testThumbnails() {
         `P-107: a missing thumbnail must fall back to a placeholder image URL; got ${placeholderBackground}`);
 }
 
+// ================================================== 非虚拟模式：DOM 顺序
+
+// 非虚拟模式（≤50 行）行按文档流排，DOM 顺序必须跟数据顺序走——弹窗把新任务 /
+// 新候选**插到数组头部**，只追加节点会让新条目落到列表底部。
+function testNonVirtualOrder() {
+    innerHtmlWrites.length = 0;
+    const { viewport, container } = buildContainer(672);
+    const controller = makeController(container, viewport, []);
+    const groups = makeGroups(12);
+    controller.setItems(groups);
+    flushFrame();
+
+    assert.strictEqual(controller.window.virtual, false, "12 行必须走非虚拟模式");
+    const rowTexts = () => container.querySelectorAll(".bridge-row")
+        .map(row => row.querySelector(".bridge-row-text")?.textContent || "");
+    const textOf = item => `${item.title} · ${item.summary}`;
+
+    assert.deepStrictEqual(rowTexts(), groups.map(textOf),
+        "非虚拟模式：DOM 子节点顺序必须与数据索引顺序一致");
+    assert.ok(container.firstElementChild.classList.contains("bridge-list-spacer"),
+        "行必须排在占位元素之后（占位是第一个子节点）");
+
+    // 头部插入一条 + 去掉最后一条：数据顺序变了，DOM 顺序必须跟着变。
+    const nodesBefore = container.querySelectorAll(".bridge-row");
+    const newest = {
+        id: "group-new",
+        title: "新候选",
+        thumbnailUrl: "https://cdn.example/thumb-new.webp",
+        summary: "1080P · 新条目",
+        duration: 61
+    };
+    const reordered = [newest, ...groups.slice(0, 11)];
+    assert.strictEqual(controller.setItems(reordered), true,
+        "ID 序列变了必须报告集合变化");
+    flushFrame();
+
+    assert.deepStrictEqual(rowTexts(), reordered.map(textOf),
+        "数据顺序变化后 DOM 顺序必须跟着变（新条目在顶部）");
+    assert.strictEqual(container.querySelectorAll(".bridge-row").length, 12);
+
+    // 复用的行不得被重建（P-103），只允许新增 / 移除节点。
+    const nodesAfter = container.querySelectorAll(".bridge-row");
+    for (const row of nodesBefore) {
+        const text = row.querySelector(".bridge-row-text").textContent;
+        if (!reordered.some(item => textOf(item) === text)) continue;
+        assert.ok(nodesAfter.includes(row), "P-103: 存活的行必须复用原节点，而不是重建");
+    }
+    assert.deepStrictEqual(innerHtmlWrites, [], "P-102: 重排不得走整体重建");
+}
+
+// ================================================== P-107：按视口懒加载
+
+// 两种模式都只对「视口 ± overscan」内的行发图片请求；滚出窗口的行保持占位，
+// 滚回来时复用已加载结果、不重复请求。
+async function testLazyThumbnails() {
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const requests = [];
+    class FakeImage {
+        set src(value) {
+            requests.push(String(value));
+            Promise.resolve().then(() => { if (typeof this.onload === "function") this.onload(); });
+        }
+    }
+    const hadImage = typeof globalThis.Image === "function";
+    globalThis.Image = FakeImage;
+    try {
+        innerHtmlWrites.length = 0;
+        const { viewport, container } = buildContainer(672);
+        const controller = makeController(container, viewport, []);
+        const drain = async () => {
+            for (let round = 0; round < 20; round += 1) {
+                await settle();
+                const activity = controller.imageActivity;
+                if (!activity.active && !activity.queued) break;
+            }
+        };
+        const indexOfUrl = url => Number(String(url).match(/thumb-(\d+)\.webp$/)?.[1]);
+        const rowsByIndex = () => new Map(container.querySelectorAll(".bridge-row")
+            .map(row => [Number(row.dataset.index), row]));
+
+        controller.setItems(makeGroups(30));
+        flushFrame();
+        await drain();
+
+        const first = controller.window;
+        assert.strictEqual(first.virtual, false, "30 行必须走非虚拟模式");
+        assert.strictEqual(container.querySelectorAll(".bridge-row").length, 30,
+            "非虚拟模式仍渲染全部行");
+        assert.ok(requests.length > 0, "可视行必须发起图片请求");
+        assert.ok(requests.length < 30,
+            `视口外的行不得加载图片；30 行只请求了 ${requests.length} 张`);
+        for (const url of requests) {
+            const index = indexOfUrl(url);
+            assert.ok(index >= first.loadStart && index < first.loadEnd,
+                `只有加载区间 [${first.loadStart}, ${first.loadEnd}) 内的行可以请求图片；越界索引 ${index}`);
+        }
+        for (const [index, row] of rowsByIndex()) {
+            const inside = index >= first.loadStart && index < first.loadEnd;
+            if (inside) assert.ok(hasImageUrl(row), `加载区间内的行 ${index} 必须有图片`);
+            else assert.strictEqual(thumbBackground(row), "", `视口外的行 ${index} 必须保持占位`);
+        }
+
+        // 滚动：滚进视口才加载；已经加载过的行不得重复请求。
+        const requestedBefore = requests.length;
+        viewport.scrollTop = 56 * 20;
+        controller.render();
+        await drain();
+        const second = controller.window;
+        const newlyRequested = requests.slice(requestedBefore).map(indexOfUrl);
+        assert.ok(newlyRequested.length > 0, "滚进视口的行必须补发图片请求");
+        for (const index of newlyRequested) {
+            assert.ok(index >= second.loadStart && index < second.loadEnd,
+                `滚动后只允许加载区间 [${second.loadStart}, ${second.loadEnd}) 内的行发请求；越界索引 ${index}`);
+            assert.ok(index >= first.loadEnd,
+                `已经加载过的行不得重复请求；重复索引 ${index}`);
+        }
+
+        // 滚回顶部：先前加载过的行直接复用结果，一个新请求都不许发。
+        const requestedBeforeReturn = requests.length;
+        viewport.scrollTop = 0;
+        controller.render();
+        await drain();
+        assert.strictEqual(requests.length, requestedBeforeReturn,
+            "回到顶部时已经加载过的行不得重复请求");
+        for (const [index, row] of rowsByIndex()) {
+            if (index >= first.loadStart && index < first.loadEnd) {
+                assert.ok(hasImageUrl(row), `回到顶部后行 ${index} 必须恢复图片`);
+            }
+        }
+        assert.deepStrictEqual(innerHtmlWrites, [], "P-102: 懒加载路径不得走整体重建");
+    } finally {
+        if (hadImage) globalThis.Image = undefined;
+        else delete globalThis.Image;
+    }
+}
+
 // ================================================================ T-EXT-19
 
 {
@@ -624,6 +766,8 @@ async function testThumbnails() {
 }
 
 testThumbnails()
+    .then(() => testNonVirtualOrder())
+    .then(() => testLazyThumbnails())
     .then(() => {
         process.stdout.write("Extension list rendering (P-101..P-109) OK\n");
     })

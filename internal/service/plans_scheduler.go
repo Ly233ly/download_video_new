@@ -778,7 +778,7 @@ func fallbackFor(hint string, runErr error, pageURL string) (next string, addres
 			// 一种清单换成另一种清单不属 §4.0 的三种情形。
 			return "", "", false
 		}
-		// 表格第 1 行：用**该清单的地址**（发生过同源重定向时是重定向后的地址）。
+		// 表格第 1 行：用**该清单的地址**（发生过同注册域内重定向时是重定向后的地址）。
 		return string(mismatch.Actual), mismatch.Address, true
 	case media.KindPage:
 		// 表格第 2、3 行：改用**页面地址**重新解析；页面地址不可用时不许降。

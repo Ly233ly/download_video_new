@@ -243,7 +243,7 @@ func Bootstrap(opts Options) (*Core, error) {
 			return service.FetchPathInfo{
 				SystemProxyEnabled: systemProxyEnabled(),
 				ProxyMode:          wiring.ProxyMode,
-				RedirectPolicy:     media.RedirectPolicySameOrigin,
+				RedirectPolicy:     media.RedirectPolicySameRegistrableDomain,
 			}
 		},
 		// 站点适配器集合（[04 §3.2] 的 SitesList）。

@@ -103,7 +103,7 @@ Referer、Range…）、`document.cookie`、Web Storage、页面 HTML（≤256 K
 回归门禁在 [`../tests/js/`](../tests/js/)：
 
 ```powershell
-# 全部 17 个文件（CommonJS、无框架、不需装依赖；部分门禁依赖可选资产，缺失时自动 SKIP）
+# 全部 33 个文件（CommonJS、无框架、不需装依赖；部分门禁依赖可选资产，缺失时自动 SKIP）
 Get-ChildItem tests/js/*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE  $($_.Name)" }
 
 # 只跑可直接判定的（`test_candidate_snapshot_channel` 用假 `chrome.*` 起真身 SW）
@@ -121,6 +121,10 @@ node tests/js/test_adapter_xinpianchang.js
 node tests/js/test_page_hook.js
 node tests/js/test_candidate_thumbnails.js
 node tests/js/test_debug_capture.js
+node tests/js/test_background_capture_state.js
+node tests/js/test_browser_upload_chain.js
+node tests/js/test_subtitle_drm_candidates.js
+node tests/js/test_popup_ui_controls.js
 ```
 
 `test_adapter_douyin.js` 守"事实源与生成物一致 + 公共代码里没有站点名"，
@@ -136,6 +140,13 @@ node tests/js/test_debug_capture.js
 `test_debug_capture.js` 守调试采集逻辑（快照裁剪与上限），
 `test_candidate_thumbnails.js` 守封面与占位图的三条规则（列表行只认 http 封面 P-107、
 详情面板可退到 SW 帧缓存、无封面用占位块）。
+`test_background_capture_state.js` 守 Service Worker 侧的捕获状态契约（捕获开关只合并写 `storage.local.captureOptions`、
+`getButtonState` 回 `{ enable, sidePanel }`、去重 LRU 上限 5000、`clearData` 当前标签分支重置去重、
+pageData 主世界注入的在飞 / 1 s 最小间隔 / 熔断三重闸门、清单 DRM 识别），
+`test_browser_upload_chain.js` 守中转上传链路（分片身份头、续传 `Range` / 206 / 200 / 416 处置、越界不写坏文件、
+失败落盘真实进度、请求头白名单与 6 KiB 预算、`runtimeHeaders[].extra`、版本检查的重载护栏、`runUpload` 的 `items` 形状与轨道键），
+`test_subtitle_drm_candidates.js` 守字幕流（`role: "subtitle"`）、清单字幕轨 `subtitleTracks` 与 page_api / page_hook 的 `drmPaths` 透传。
+`test_popup_ui_controls.js` 守弹窗搜索过滤的两个纯函数（条目级与组级子串命中、大小写不敏感、空查询不过滤、不改动组）。
 `test_candidate_snapshot_channel.js` 守弹窗 ↔ Service Worker 的候选快照通道：
 用假 `chrome.*`（含 `chrome.windows`）在 `vm` 里加载真身 `js/background.js`，
 断言共享构造器发出的请求得到**原始 `cacheData`**（无 `{ ok, data }` 外壳），

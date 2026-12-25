@@ -536,15 +536,21 @@
         for (const rule of rules) {
             if (!rule || typeof rule !== "object") continue;
             const match = String(rule.match || "").trim();
-            const role = String(rule.role || "").trim();
-            if (!match || (role !== "video" && role !== "audio")) continue;
+            const role = String(rule.role || "").trim().toLowerCase();
+            // 与 `normalizePageDataStream` 同一套判据：声明的 role 允许 video / audio / subtitle。
+            if (!match || (role !== "video" && role !== "audio" && role !== "subtitle")) continue;
             let hit = false;
             try {
                 hit = new RegExp(match).test(parsed.pathname);
             } catch (_error) {
                 hit = false;
             }
-            if (hit) return role;
+            if (!hit) continue;
+            // 字幕只按声明的 role + 地址扩展名判定（裸流没有 MIME 可依）：地址后缀不是字幕
+            // 扩展名时不得判成字幕，否则一条宽泛的规则会把普通视频/音频流误标成字幕。
+            const extension = role === "subtitle" ? mediaExtensionFromUrl(mediaUrl) : "";
+            if (role === "subtitle" && !SUBTITLE_EXTENSIONS.includes(extension) && extension !== "ttml") continue;
+            return role;
         }
         return "";
     }
@@ -940,6 +946,252 @@
         });
     }
 
+    // ——— 清单字幕轨（HLS `#EXT-X-MEDIA:TYPE=SUBTITLES` / DASH 字幕 AdaptationSet）———
+    //
+    // **独立函数**：不碰 `parseManifestQualities` 的返回值形状，也不改既有 `qualities` 语义；
+    // 结果挂到清单候选的新字段 `subtitleTracks`。上限 20 条，地址必须是 http(s) 绝对地址
+    // （相对地址按清单地址解析，解析不出就丢弃）。
+    const SUBTITLE_TRACK_LIMIT = 20;
+    /** 字幕扩展名白名单（`.srt` / `.vtt` / `.ass` / `.ssa`）。 */
+    const SUBTITLE_EXTENSIONS = ["srt", "vtt", "ass", "ssa"];
+    /** 字幕 MIME → 扩展名（地址上没有可识别后缀时兜底）。 */
+    const SUBTITLE_MIME_EXTENSIONS = [
+        ["text/vtt", "vtt"],
+        ["text/srt", "srt"],
+        ["application/x-subrip", "srt"],
+        ["application/ttml", "ttml"],
+        ["ttml", "ttml"]
+    ];
+
+    /**
+     * 数据自带的 DRM 信号：`drm` / `pssh` / `keySystem` 任一为真值即视为加密（只认这三个字段）。
+     *
+     * 真值判据与 `pagePathFlag` 同一套：`true` / 非空（trim 后）字符串 / 非零数字 / 非空数组才算
+     * 命中；**对象值（含空对象）不算命中**——`request.drm` 是对象、`request.drm.asset` 是恒存在的
+     * 字符串这类结构会把非 DRM 内容判死，复杂结构一律交给声明的 `drmPaths` 表达。
+     */
+    function intrinsicDrmSignal(value) {
+        if (!value || typeof value !== "object") return false;
+        let keys;
+        try {
+            keys = Object.keys(value);
+        } catch (_error) {
+            return false;
+        }
+        for (const key of keys) {
+            const name = String(key).toLowerCase();
+            if (name !== "drm" && name !== "pssh" && name !== "keysystem") continue;
+            const flag = value[key];
+            if (flag === true) return true;
+            if (typeof flag === "string" && flag.trim()) return true;
+            if (typeof flag === "number" && flag !== 0) return true;
+            if (Array.isArray(flag) && flag.length) return true;
+        }
+        return false;
+    }
+
+    /** 没有画质标签时的兜底标签（音频 / 字幕）；视频留空由展示层处理。 */
+    function streamRoleFallbackLabel(role) {
+        return role === "audio" ? "音频" : role === "subtitle" ? "字幕" : "";
+    }
+
+    /** 清单候选才带 `subtitleTracks`（新字段）：非清单候选的形状保持逐字不变。 */
+    function attachSubtitleTracks(candidate, seed) {
+        if (candidate && seed && Array.isArray(seed.subtitleTracks) && seed.subtitleTracks.length) {
+            candidate.subtitleTracks = seed.subtitleTracks;
+        }
+    }
+
+    /** 字幕地址：相对地址按清单地址解析；结果不是 http(s) 绝对地址就丢弃。 */
+    function subtitleTrackUrl(value, baseUrl) {
+        const raw = String(value === undefined || value === null ? "" : value).trim();
+        if (!raw || raw.length > DECLARED_URL_LIMIT) return "";
+        const base = /^https?:/i.test(String(baseUrl || "")) ? String(baseUrl) : "";
+        if (!/^https?:/i.test(raw) && !base) return "";
+        try {
+            const url = new URL(raw, base || undefined);
+            return ["http:", "https:"].includes(url.protocol) ? url.href : "";
+        } catch (_error) {
+            return "";
+        }
+    }
+
+    /** 字幕轨扩展名：优先地址后缀（字幕扩展名白名单），其次按 MIME 兜底。 */
+    function subtitleTrackExtension(url, mimeType) {
+        const fromUrl = mediaExtensionFromUrl(url);
+        if (SUBTITLE_EXTENSIONS.includes(fromUrl) || fromUrl === "ttml") return fromUrl;
+        const mime = String(mimeType === undefined || mimeType === null ? "" : mimeType).trim().toLowerCase();
+        for (const [token, extension] of SUBTITLE_MIME_EXTENSIONS) {
+            if (mime.includes(token)) return extension;
+        }
+        return "";
+    }
+
+    /** 收一条字幕轨：地址合法且没重复才入列。 */
+    function appendSubtitleTrack(list, seen, track) {
+        if (!track || !track.url || seen.has(track.url)) return;
+        seen.add(track.url);
+        list.push(track);
+    }
+
+    /** HLS 属性列表（`KEY="value"` / `KEY=value`），键统一大写、只取第一个。 */
+    function parseHlsAttributes(text) {
+        const attributes = {};
+        const pattern = /([A-Za-z0-9-]+)\s*=\s*("([^"]*)"|([^,]*))/g;
+        const source = String(text || "");
+        let match = pattern.exec(source);
+        while (match) {
+            const name = match[1].toUpperCase();
+            if (!Object.prototype.hasOwnProperty.call(attributes, name)) {
+                attributes[name] = match[3] !== undefined ? match[3] : String(match[4] || "").trim();
+            }
+            match = pattern.exec(source);
+        }
+        return attributes;
+    }
+
+    /** HLS 字幕 rendition：`#EXT-X-MEDIA:TYPE=SUBTITLES` 的 `URI` / `LANGUAGE` / `NAME`。 */
+    function parseHlsSubtitleTracks(text, baseUrl) {
+        const tracks = [];
+        const seen = new Set();
+        for (const line of String(text || "").split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!/^#EXT-X-MEDIA:/i.test(trimmed)) continue;
+            const attributes = parseHlsAttributes(trimmed.slice(trimmed.indexOf(":") + 1));
+            if (String(attributes.TYPE || "").toUpperCase() !== "SUBTITLES") continue;
+            const url = subtitleTrackUrl(attributes.URI, baseUrl);
+            if (!url) continue;
+            appendSubtitleTrack(tracks, seen, {
+                url,
+                label: cleanAdapterText(attributes.NAME || attributes.LANGUAGE || "").slice(0, 60),
+                language: cleanAdapterText(attributes.LANGUAGE || "").slice(0, 20),
+                ext: subtitleTrackExtension(url, "")
+            });
+            if (tracks.length >= SUBTITLE_TRACK_LIMIT) break;
+        }
+        return tracks;
+    }
+
+    /** DASH 字幕 AdaptationSet：contentType / mimeType 命中字幕类型，取 BaseURL / Representation 地址。 */
+    function isSubtitleAdaptation(adaptation, representation) {
+        const values = [
+            adaptation && adaptation.mimetype,
+            adaptation && adaptation.contenttype,
+            representation && representation.mimetype,
+            representation && representation.contenttype
+        ];
+        for (const raw of values) {
+            const value = String(raw === undefined || raw === null ? "" : raw).trim().toLowerCase();
+            if (!value) continue;
+            if (value === "text" || value === "subtitle") return true;
+            for (const [token] of SUBTITLE_MIME_EXTENSIONS) {
+                if (value.includes(token)) return true;
+            }
+        }
+        return false;
+    }
+
+    function appendDashSubtitleTrack(tracks, seen, adaptation, representation, rawUrl, baseUrl) {
+        if (!isSubtitleAdaptation(adaptation, representation)) return false;
+        const url = subtitleTrackUrl(rawUrl, baseUrl);
+        if (!url) return false;
+        const mime = (representation && representation.mimetype) || (adaptation && adaptation.mimetype) || "";
+        appendSubtitleTrack(tracks, seen, {
+            url,
+            label: cleanAdapterText((representation && representation.label) || (adaptation && adaptation.label) || "").slice(0, 60),
+            language: cleanAdapterText((representation && representation.lang) || (adaptation && adaptation.lang) || "").slice(0, 20),
+            ext: subtitleTrackExtension(url, mime)
+        });
+        return true;
+    }
+
+    function parseDashSubtitleTracks(xml, baseUrl) {
+        const tracks = [];
+        const seen = new Set();
+        const text = String(xml || "");
+        if (!text || text.length > DASH_MANIFEST_LIMIT) return tracks;
+        const pattern = new RegExp(DASH_TAG_SOURCE, "g");
+        let adaptation = null;
+        let adaptationBaseUrl = "";
+        let adaptationEmitted = false;
+        let representation = null;
+        let representationBaseUrl = "";
+        let capturing = "";
+        let cursor = 0;
+        let match = pattern.exec(text);
+        while (match) {
+            const between = text.slice(cursor, match.index);
+            if (capturing && between.trim()) {
+                const value = decodeXmlText(between.trim());
+                if (capturing === "representation") representationBaseUrl = value;
+                else adaptationBaseUrl = value;
+                capturing = "";
+            }
+            cursor = match.index + match[0].length;
+            const closing = match[1] === "/";
+            const name = match[2].toLowerCase();
+            let attributeText = match[3] || "";
+            let selfClosing = match[4] === "/";
+            if (!selfClosing && /\/\s*$/.test(attributeText)) {
+                selfClosing = true;
+                attributeText = attributeText.replace(/\/\s*$/, "");
+            }
+            const attributes = closing ? {} : parseXmlAttributes(attributeText);
+            if (name === "adaptationset") {
+                if (closing) {
+                    // 整段 AdaptationSet 只给了 BaseURL（没有 Representation）时也出一条。
+                    if (!adaptationEmitted && adaptationBaseUrl) {
+                        appendDashSubtitleTrack(tracks, seen, adaptation, null, adaptationBaseUrl, baseUrl);
+                    }
+                    adaptation = null;
+                    adaptationBaseUrl = "";
+                    adaptationEmitted = false;
+                } else {
+                    adaptation = attributes;
+                    adaptationBaseUrl = "";
+                    adaptationEmitted = false;
+                }
+            } else if (name === "representation") {
+                if (closing || selfClosing) {
+                    const current = closing ? representation : attributes;
+                    const parentBase = adaptationBaseUrl
+                        ? (subtitleTrackUrl(adaptationBaseUrl, baseUrl) || baseUrl)
+                        : baseUrl;
+                    if (appendDashSubtitleTrack(tracks, seen, adaptation, current,
+                        representationBaseUrl || adaptationBaseUrl, parentBase)) {
+                        adaptationEmitted = true;
+                    }
+                    representation = null;
+                    representationBaseUrl = "";
+                } else {
+                    representation = attributes;
+                    representationBaseUrl = "";
+                }
+            } else if (name === "baseurl") {
+                if (closing) capturing = "";
+                else capturing = representation ? "representation" : (adaptation ? "adaptation" : "");
+            }
+            if (tracks.length >= SUBTITLE_TRACK_LIMIT) break;
+            match = pattern.exec(text);
+        }
+        return tracks;
+    }
+
+    /**
+     * 清单字幕 rendition：`[{ url, label, language, ext }]`，上限 `SUBTITLE_TRACK_LIMIT`。
+     * `kind` 传 `mpd`（或文本本身是 MPD）按 DASH 解析，否则按 HLS 解析；地址必须是 http(s)
+     * 绝对地址（相对地址按 `baseUrl` 解析）。
+     */
+    function parseManifestSubtitleTracks(source, kind = "", baseUrl = "") {
+        const text = String(source || "");
+        if (!text || text.length > 2_000_000) return [];
+        const manifestKind = String(kind || "").toLowerCase();
+        const tracks = manifestKind.includes("mpd") || /<MPD(?:\s|>)/i.test(text)
+            ? parseDashSubtitleTracks(text, baseUrl)
+            : parseHlsSubtitleTracks(text, baseUrl);
+        return tracks.slice(0, SUBTITLE_TRACK_LIMIT);
+    }
+
     /** `metadata.<key>` 声明（`nickname` / `description` / `cover`）。取不到或写法不合法即返回 null（A-122）。 */
     function adapterMetadataField(adapter, key) {
         const metadata = adapter && adapter.metadata;
@@ -1089,7 +1341,9 @@
     function normalizePageDataStream(item) {
         if (!item || typeof item !== "object") return null;
         const role = String(item.role || "").trim().toLowerCase();
-        if (role !== "video" && role !== "audio") return null;
+        // `subtitle`：字幕流（`.srt` / `.vtt` / `.ass` / `.ssa`）与音视频流同形状，
+        // 扩展名走声明的 `ext` 或地址后缀（`mediaExtensionFromUrl`）。
+        if (role !== "video" && role !== "audio" && role !== "subtitle") return null;
         const path = declaredPath(item.path);
         // `dashPath` 指向 DASH MPD 字符串；`path` 与 `dashPath` 至少声明一个。
         const dashPath = declaredPath(item.dashPath);
@@ -1222,6 +1476,8 @@
             coverPaths: declaredPaths(value.coverPaths),
             groupKeyPaths: declaredPaths(value.groupKeyPaths),
             durationPaths: declaredPaths(value.durationPaths),
+            // `drmPaths`（可选）：接口返回体上的 DRM 标记路径，与 pageData 通道同一语义。
+            drmPaths: declaredPaths(value.drmPaths),
             streams,
             usable: resolvable && streams.length > 0
         };
@@ -1486,7 +1742,10 @@
         if (stream.dashPath) {
             const manifest = rawPagePathFirst(element, stream.dashPath, DASH_MANIFEST_LIMIT);
             if (manifest) {
-                for (const representation of pageDataDashRepresentations(manifest, manifestBaseUrl || pageUrl)) {
+                const manifestUrl = manifestBaseUrl || pageUrl;
+                // 清单里的字幕 rendition：挂到每条清单候选的新字段 `subtitleTracks` 上。
+                const subtitleTracks = parseManifestSubtitleTracks(manifest, "mpd", manifestUrl);
+                for (const representation of pageDataDashRepresentations(manifest, manifestUrl)) {
                     if (representation.role !== stream.role) continue;
                     // label 只用 FBQualityLabel / 高度；音频这两个都没有 → 由调用方兜底成"音频"。
                     const rawLabel = representation.label
@@ -1496,7 +1755,10 @@
                         label: (rawLabel && stream.qualityMap[rawLabel]) || rawLabel,
                         // 稳定身份：label 优先，其次带宽，最后序号；与签名地址无关。
                         identity: rawLabel || (representation.bandwidth ? String(representation.bandwidth) : String(seeds.length + 1)),
-                        size: 0
+                        size: 0,
+                        // 清单 Representation 自身没有 DRM 字段；数据自带信号由条目 / 流元素判定。
+                        drm: false,
+                        subtitleTracks
                     });
                 }
             }
@@ -1519,7 +1781,9 @@
                     url,
                     label: (id && stream.qualityMap[id]) || "",
                     identity: id || String(position + 1),
-                    size: declaredSizeOf(child, stream.sizePath)
+                    size: declaredSizeOf(child, stream.sizePath),
+                    // 数据自带信号：流元素上的 `drm` / `pssh` / `keySystem`。
+                    drm: intrinsicDrmSignal(child)
                 });
             }
         }
@@ -1562,7 +1826,7 @@
                         role: stream.role,
                         url: seed.url,
                         extraExt: stream.ext || mediaExtensionFromUrl(seed.url),
-                        label: seed.label || (stream.role === "audio" ? "音频" : ""),
+                        label: seed.label || streamRoleFallbackLabel(stream.role),
                         streamId,
                         groupKey,
                         title,
@@ -1571,6 +1835,7 @@
                         size: seed.size,
                         duration
                     });
+                    attachSubtitleTracks(candidates[candidates.length - 1], seed);
                     if (candidates.length >= PAGE_DATA_STREAM_LIMIT) return candidates;
                 }
             }
@@ -1678,7 +1943,9 @@
         const duration = Number.isFinite(declaredDuration) && declaredDuration > 0
             ? Math.round(declaredDuration)
             : (Number.isFinite(Number(context.duration)) && Number(context.duration) > 0 ? Math.round(Number(context.duration)) : 0);
-        const drm = context.drm === true;
+        // 声明的 `drmPaths`（可选）与数据自带信号（`drm` / `pssh` / `keySystem`）叠加；
+        // 声明没写 `drmPaths` 时不改变既有候选（`pagePathFlag` 对空数组恒为 false）。
+        const drm = pagePathFlag(source, request.drmPaths) || context.drm === true || intrinsicDrmSignal(source);
         const requestHeaders = pageDataApiMediaHeaders(request, pageUrl);
         const candidates = [];
         const seen = new Set();
@@ -1694,18 +1961,19 @@
                     role: stream.role,
                     url: seed.url,
                     extraExt: stream.ext || mediaExtensionFromUrl(seed.url),
-                    label: seed.label || (stream.role === "audio" ? "音频" : ""),
+                    label: seed.label || streamRoleFallbackLabel(stream.role),
                     streamId,
                     groupKey,
                     title,
                     thumbnailUrl: cover,
-                    drm,
+                    drm: drm || Boolean(seed.drm),
                     size: seed.size,
                     duration,
                     requestHeaders: { ...requestHeaders },
                     qualitySource: "page_api",
                     dedupeKey: `page_api:${streamId}`
                 });
+                attachSubtitleTracks(candidates[candidates.length - 1], seed);
                 if (candidates.length >= PAGE_DATA_STREAM_LIMIT) return candidates;
             }
         }
@@ -1738,6 +2006,8 @@
             coverPaths: declaredPaths(value.coverPaths),
             groupKeyPaths: declaredPaths(value.groupKeyPaths),
             durationPaths: declaredPaths(value.durationPaths),
+            // `drmPaths`（可选）：hook 数据元素上的 DRM 标记路径，与 pageData 通道同一语义。
+            drmPaths: declaredPaths(value.drmPaths),
             // 时长单位换算：声明值是毫秒就写 1000（秒 = 声明值 / divisor）；缺省 1。
             durationDivisor: Number.isFinite(declaredDivisor) && declaredDivisor > 0 ? declaredDivisor : 1,
             streams,
@@ -1813,6 +2083,8 @@
                     ? Math.round(declaredDuration / hook.durationDivisor)
                     : (Number.isFinite(Number(context.duration)) && Number(context.duration) > 0 ? Math.round(Number(context.duration)) : 0);
                 const mediaPosition = pageDataHookMediaPosition(hook, item, owner);
+                // 声明的 `drmPaths`（可选）与数据自带信号叠加；声明没写时不改变既有候选。
+                const hookDrm = pagePathFlag(item, hook.drmPaths) || context.drm === true || intrinsicDrmSignal(item);
                 // 轮播内层多个视频可能共享父 media 的组键（轮播 hook 的 groupKeyPaths 只声明
                 // `code`，内层 code 为 null 时回退父 media 的 code）：把 1-based 视频序号并入
                 // streamId，否则同一父 media 下两个视频的同档位流会按同一键互相去重。
@@ -1829,12 +2101,12 @@
                             role: stream.role,
                             url: seed.url,
                             extraExt: stream.ext || mediaExtensionFromUrl(seed.url),
-                            label: seed.label || (stream.role === "audio" ? "音频" : ""),
+                            label: seed.label || streamRoleFallbackLabel(stream.role),
                             streamId,
                             groupKey,
                             title,
                             thumbnailUrl: cover,
-                            drm: context.drm === true,
+                            drm: hookDrm || Boolean(seed.drm),
                             size: seed.size,
                             duration,
                             // 同一父 media 下多个视频的区分：1-based 视频序号 / 视频总数。
@@ -1846,6 +2118,7 @@
                             qualitySource: "page_hook",
                             dedupeKey: `page_hook:${streamId}`
                         });
+                        attachSubtitleTracks(candidates[candidates.length - 1], seed);
                         hookCount += 1;
                         // 只有到整次调用的总上限才结束；单条 hook 到上限只跳过该 hook。
                         if (candidates.length >= PAGE_DATA_HOOK_TOTAL_LIMIT) return candidates;
@@ -2050,6 +2323,7 @@
         shouldClearCapturedCandidates,
         ensureContentDiscovery,
         parseManifestQualities,
+        parseManifestSubtitleTracks,
         selectThumbnail,
         waitForSnapshot,
         boundedMediaSnapshot,

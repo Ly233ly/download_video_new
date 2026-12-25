@@ -107,21 +107,21 @@ Windows 本机媒体下载与归档工具。**无登录、无账号、无配对�
 ```text
 download_refactor/
 ├── main.go / app.go / wails.json    Wails 主包（必须在仓库根）
-├── internal/                        Go 业务代码（11 包）
+├── internal/                        Go 业务代码（16 包）
 │   ├── service/                     唯一业务入口（计划 / 设置 / 上传 / 事件）
 │   ├── media/                       下载引擎（直链 / 清单 / 双轨 / 页面 / 浏览器中转 / 合并 / 校验）
 │   ├── api/                         回环 HTTP API（127.0.0.1:47652，Origin 白名单）
 │   ├── adapter/                     声明式站点适配器加载与校验
 │   ├── store/                       SQLite（modernc，纯 Go）
-│   └── platform/ proxy/ logging/ app/ ui/ debug/
+│   └── platform/ proxy/ logging/ app/ ui/ debug/ capture/ cert/ diagnostics/ eagle/ wechat/
 ├── frontend/                        React 19 前端（Vite + Tailwind）；dist/ 被 embed 进 exe
 ├── extension/                       MV3 浏览器扩展（源码即产物，无构建步骤）
 │   ├── js/page-hook.js              MAIN world 页面钩子（站点 pageData.hooks 驱动）
 │   └── site-adapters.json           由 adapters/*/adapter.json 生成（勿手改）
-├── adapters/                        站点声明（behance / bilibili / ccv / douyin / generic / instagram / vimeo / xinpianchang）
+├── adapters/                        站点声明（behance / bilibili / ccv / douyin / generic / instagram / vimeo / wechat-channels / xinpianchang）
 ├── tools/                           门禁脚本（Check-All / Check-Docs / Check-ContractCoverage / Check-BrandVersion）+ verify/
 ├── build/                           构建产物（bin/）、check-go.ps1、gen-site-adapters.ps1、installer/
-├── tests/js/                        扩展 27 个 CommonJS 测试（不依赖 npm）
+├── tests/js/                        扩展 34 个 CommonJS 测试（不依赖 npm）
 ├── media-tools/                     FFmpeg / FFprobe / yt-dlp / Deno（不入库，随安装包分发）
 ├── design/                          界面设计稿（不参与构建）
 ├── docs/                            规范 01–18 + adr/ + baseline.md / handover.md

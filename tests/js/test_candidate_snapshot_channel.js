@@ -288,6 +288,30 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
         "候选快照必须用 send() 读原始应答"
     );
 
+    /* ---------- 4. 源码扫描：连接状态变化后详情面板必须重绘 ---------- */
+
+    // 真机缺陷（2026-12-24）：候选快照先到 → 详情面板按「桌面端未连接」渲染一次；连接探针
+    // 回来后 refreshConnection() 只重绘头部 / 设置 / 底栏 / 任务头，漏了详情面板，于是
+    // 「已连接」与「请先启动留底桌面端」长期同屏（全新打开弹窗也复现）。
+    const connection = popupSource.match(/async function refreshConnection\(\)\s*\{[\s\S]*?\n {4}\}/);
+    assert.ok(connection, "找不到 refreshConnection，源码扫描需要更新");
+    assert.ok(
+        connection[0].includes("renderInspector()"),
+        "连接状态变化后必须重绘详情面板，否则「已连接」与「请先启动留底桌面端」会长期同屏"
+    );
+    const inspector = popupSource.match(/function renderInspector\(\)\s*\{[\s\S]*?\n {4}\}/);
+    assert.ok(inspector, "找不到 renderInspector，源码扫描需要更新");
+    assert.ok(
+        inspector[0].includes('state.connection !== "checking"'),
+        "探测未完成时详情面板不得断言「桌面端未连接」（否则每次开弹窗都闪一次错误框）"
+    );
+    const footer = popupSource.match(/function renderCandidateFooter\(\)\s*\{[\s\S]*?\n {4}\}/);
+    assert.ok(footer, "找不到 renderCandidateFooter，源码扫描需要更新");
+    assert.ok(
+        footer[0].includes('state.connection !== "checking"'),
+        "探测未完成时底栏不得显示「请先启动留底桌面端」"
+    );
+
     console.log("test_candidate_snapshot_channel: OK");
     // SW 自己带 25s 心跳与调度器，事件循环不会自然退出。
     process.exit(0);

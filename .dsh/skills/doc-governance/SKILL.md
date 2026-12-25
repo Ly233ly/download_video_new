@@ -37,7 +37,7 @@ description: 留底下载器 2.0 的任务收尾与文档治理流程。用于�
 | 改动 | 至少跑 |
 | --- | --- |
 | Go 源码（`internal/`、`main.go`、`app.go`） | `go build ./...` + `go test -count=1 ./...` + 契约/品牌检查 |
-| 扩展 / adapters / 生成器 | 扩展 17 个 node 测试 + `gen-site-adapters.ps1 -Check` |
+| 扩展 / adapters / 生成器 | 扩展 34 个 node 测试 + `gen-site-adapters.ps1 -Check` |
 | 前端 `frontend/` | `$env:CI='true'` + `pnpm test` |
 | 仅文档（`.md`） | `Check-Docs.ps1` + markdownlint |
 | 门禁脚本本身 | 先做负向测试（注入违规文件必须报错），再跑全量 |

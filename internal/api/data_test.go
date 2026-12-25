@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Ly233ly/download_video_new/internal/store"
@@ -405,5 +406,102 @@ func TestCreatePlanBody_VideoStreamKeepsRequestedContainer(t *testing.T) {
 	req := body.toServiceRequest()
 	if req.OutputContainer != store.PlanContainerMP4 {
 		t.Errorf("视频流不得被降级，实际 %q", req.OutputContainer)
+	}
+}
+
+// TestCreatePlanBody_MultiStreamSubtitleGetsItsOwnTrack：多流计划里字幕必须**独立成轨**。
+//
+// 回归：字幕轨曾经沿用 `audio` 这个轨道名，而 [04 §2.5] 的中转会话键是
+// `planId + track`——字幕与音频撞同一个键，字幕要么被音频覆盖、
+// 要么被当成"已复用的同一条轨"丢掉。
+func TestCreatePlanBody_MultiStreamSubtitleGetsItsOwnTrack(t *testing.T) {
+	body := decodePlanBody(t, `{
+		"pageUrl": "https://www.bilibili.com/video/BV1xx411c7mD",
+		"outputName": "片子",
+		"outputContainer": "mkv",
+		"mergeMode": "local_streamcopy",
+		"streams": [
+			{ "clientIndex": 0, "url": "https://cdn.example.com/v.m4s", "role": "video", "extension": "mp4" },
+			{ "clientIndex": 1, "url": "https://cdn.example.com/a.m4s", "role": "audio", "extension": "m4a" },
+			{ "clientIndex": 2, "url": "https://cdn.example.com/s.vtt", "role": "subtitle", "extension": "vtt" }
+		]
+	}`)
+	req := body.toServiceRequest()
+
+	if len(req.Tracks) != 3 {
+		t.Fatalf("必须映射出三条轨道，实际 %d", len(req.Tracks))
+	}
+	kinds := map[string]string{}
+	for _, track := range req.Tracks {
+		if previous, ok := kinds[track.Track]; ok {
+			t.Fatalf("轨道名 %q 撞车（%s 与 %s）：中转会话键会互相覆盖", track.Track, previous, track.Kind)
+		}
+		kinds[track.Track] = track.Kind
+	}
+	if kinds["video"] != "video" || kinds["audio"] != "audio" || kinds["subtitle"] != "subtitle" {
+		t.Fatalf("轨道名/类型 = %+v，期望 video / audio / subtitle 各自独立", kinds)
+	}
+	if req.MergeMode != store.PlanMergeAV {
+		t.Errorf("多流计划的合并方式应为 %q，实际 %q", store.PlanMergeAV, req.MergeMode)
+	}
+}
+
+// TestCreatePlanBody_RuntimeHeaderExtra：`runtimeHeaders[].extra` 的补充头必须透传；
+// 五个固定头**优先**（同名键忽略），平铺的 `headers` 仍然最优先。
+func TestCreatePlanBody_RuntimeHeaderExtra(t *testing.T) {
+	body := decodePlanBody(t, `{
+		"url": "https://example.com/a.mp4",
+		"outputContainer": "mp4",
+		"mergeMode": "single",
+		"runtimeHeaders": [{
+			"referer": "https://from-runtime.example.com/",
+			"cookie": "a=1",
+			"extra": {
+				"x-requested-with": "XMLHttpRequest",
+				"X-Trace-Id": "  trace-1  ",
+				"referer": "https://from-extra.example.com/",
+				"cookie": "b=2",
+				"x-empty": "   "
+			}
+		}],
+		"headers": { "X-Flat": "flat" }
+	}`)
+	req := body.toServiceRequest()
+
+	if req.Headers["x-requested-with"] != "XMLHttpRequest" {
+		t.Errorf("补充头必须透传，实际 %q", req.Headers["x-requested-with"])
+	}
+	if req.Headers["x-trace-id"] != "trace-1" {
+		t.Errorf("补充头的键名必须小写、值去空白，实际 %q", req.Headers["x-trace-id"])
+	}
+	if req.Headers["referer"] != "https://from-runtime.example.com/" {
+		t.Errorf("固定头必须优先于 extra 的同名键，实际 %q", req.Headers["referer"])
+	}
+	if req.Headers["cookie"] != "a=1" {
+		t.Errorf("extra 不得改写凭据头，实际 %q", req.Headers["cookie"])
+	}
+	if _, ok := req.Headers["x-empty"]; ok {
+		t.Error("空值的补充头不得写入")
+	}
+	if req.Headers["x-flat"] != "flat" {
+		t.Errorf("平铺头必须仍然保留，实际 %q", req.Headers["x-flat"])
+	}
+}
+
+// TestCreatePlanBody_ExtraHeadersAreNotTrimmedForBudget：补充头**不**为了塞进预算
+// 而被悄悄丢弃或截断——6 KB 预算与 `headers_too_large` 仍由下游按 [05 §4.2] 判定
+// （见 internal/media 的预算用例）。
+func TestCreatePlanBody_ExtraHeadersAreNotTrimmedForBudget(t *testing.T) {
+	big := strings.Repeat("a", 8<<10)
+	body := createPlanBody{
+		URL:             "https://example.com/a.mp4",
+		OutputContainer: "mp4",
+		MergeMode:       "single",
+		RuntimeHeaders:  []createPlanRuntimeHeaders{{Extra: map[string]string{"x-big": big}}},
+	}
+
+	req := body.toServiceRequest()
+	if req.Headers["x-big"] != big {
+		t.Fatalf("超预算的补充头必须原样交给下游判定，实际长度 %d", len(req.Headers["x-big"]))
 	}
 }

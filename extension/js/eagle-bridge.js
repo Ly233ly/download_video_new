@@ -38,7 +38,15 @@ const EAGLE_BRIDGE_CLIENT_HEADER = "X-Liudi-Client";
 const EAGLE_BRIDGE_UPLOAD_CHUNK_BYTES = 1024 * 1024;
 const EAGLE_BRIDGE_UPLOAD_TRACK_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 const EAGLE_BRIDGE_UPLOAD_STREAM_FALLBACK_BYTES = 64 * 1024 * 1024;
-const EAGLE_BRIDGE_UPLOAD_TRACKS = ["main", "video", "audio"];
+// 中转上传的轨道键**基名**取值域（04 §2.5）。键 = 基名 + **可选的数字后缀**
+// （`subtitle`、`subtitle2`、`video2`……，见 `eagleBridgeTrackKeys`），因此白名单
+// 判定走 `eagleBridgeUploadTrackAllowed` 的正则，而不是这里的 `includes`。
+const EAGLE_BRIDGE_UPLOAD_TRACKS = ["main", "video", "audio", "subtitle"];
+
+// 版本检查的重载护栏（AD-6 / B-104）：同一清单版本 24 小时内只允许
+// `chrome.runtime.reload()` 一次，避免"桌面端比扩展新"时反复重载。
+const EAGLE_BRIDGE_RELOAD_GUARD_KEY = "eagleBridgeReloadGuard";
+const EAGLE_BRIDGE_RELOAD_GUARD_TTL_MS = 24 * 60 * 60 * 1000;
 
 let eagleBridgeStateWriter = null;
 const eagleBridgeSiteCache = new Map();
@@ -316,12 +324,39 @@ async function eagleBridgeCheckDesktopVersion() {
             { cache: "no-store" },
             EAGLE_BRIDGE_HEALTH_TIMEOUT_MS
         );
-        const version = health.result?.version;
-        if (health.response?.ok && eagleBridgeIsNewerVersion(version, chrome.runtime.getManifest().version)) {
-            chrome.runtime.reload();
-        }
+        // 04 §2.3.1：成功外壳是 `{ ok: true, data: <T> }`，`version` 在 `data` 里；
+        // 兼容旧壳（字段平铺在 `result` 上）。
+        const version = health.result?.data?.version ?? health.result?.version;
+        const manifestVersion = chrome.runtime.getManifest().version;
+        if (!health.response?.ok || !eagleBridgeIsNewerVersion(version, manifestVersion)) return;
+        if (await eagleBridgeAllowReload(manifestVersion)) chrome.runtime.reload();
     } catch (_error) {
         // 桌面端离线时保持当前扩展，下一次唤醒再检查。
+    }
+}
+
+/**
+ * 重载护栏：同一清单版本 24 小时内只放行一次 `chrome.runtime.reload()`。
+ * 状态放 `chrome.storage.local`：`storage.session` 是内存区，**不跨 `chrome.runtime.reload()`
+ * 存活**——重载后护栏记录就没了，"桌面端比扩展新"时会立刻再判一次、再重载一次，形成
+ * 循环重载。`chrome.storage.local` 不可用或读写抛错时**不重载**——宁可不重载，也不要循环重载。
+ */
+async function eagleBridgeAllowReload(manifestVersion) {
+    const local = globalThis.chrome?.storage?.local;
+    if (!local || typeof local.get !== "function" || typeof local.set !== "function") return false;
+    try {
+        const stored = await local.get(EAGLE_BRIDGE_RELOAD_GUARD_KEY);
+        const guard = stored?.[EAGLE_BRIDGE_RELOAD_GUARD_KEY] || {};
+        const at = Number(guard.at) || 0;
+        if (String(guard.manifestVersion || "") === String(manifestVersion || "")
+            && at > 0 && Date.now() - at < EAGLE_BRIDGE_RELOAD_GUARD_TTL_MS) {
+            return false;
+        }
+        // 先落盘再重载：即使重载后再次判定"桌面端更新"，24 小时内也不会再放行。
+        await local.set({ [EAGLE_BRIDGE_RELOAD_GUARD_KEY]: { manifestVersion: String(manifestVersion || ""), at: Date.now() } });
+        return true;
+    } catch (_error) {
+        return false;
     }
 }
 
@@ -373,15 +408,73 @@ function eagleBridgePublicStream(data, index) {
     };
 }
 
+// 请求头放行名单（07 §3：只放行会话凭据类头，且绝不写入任何 storage 区域）。
+// 5 个固定头 + 全部 `x-` 前缀 + 常见签名/令牌头；头名统一小写。
+//
+// 常量放在**使用它的函数之前**而不是文件顶部：既有测试按片段切片加载本文件
+// （起点在 `eagleBridgeSafeExtension` / `eagleBridgePublicStream`），放在顶部会落在
+// 切片之外，函数一被调用就报 ReferenceError。
+const EAGLE_BRIDGE_PRIVATE_HEADER_NAMES = ["referer", "origin", "authorization", "cookie", "user-agent"];
+const EAGLE_BRIDGE_PRIVATE_HEADER_EXTRA_NAMES = new Set([
+    "token", "api-key", "apikey", "access-token", "refresh-token", "auth", "sign", "signature",
+    "client-id", "client-version", "device-id", "platform", "version", "session", "sessionid",
+    "csrf-token", "accept", "accept-language"
+]);
+// 保留头总量预算：按 `name + ": " + value + CRLF` 的 UTF-8 字节数合计 ≤ 6 KiB，
+// 超预算时按优先级从低到高丢弃（保留优先级：referer > origin > authorization >
+// cookie > user-agent > x-* > 其余）。
+const EAGLE_BRIDGE_HEADER_BUDGET_BYTES = 6144;
+
+/** UTF-8 字节数（预算按字节算，不按字符数）。 */
+function eagleBridgeUtf8Bytes(text) {
+    const value = String(text || "");
+    let bytes = 0;
+    for (let index = 0; index < value.length; index += 1) {
+        const code = value.charCodeAt(index);
+        if (code < 0x80) bytes += 1;
+        else if (code < 0x800) bytes += 2;
+        else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+            bytes += 4;
+            index += 1;
+        } else bytes += 3;
+    }
+    return bytes;
+}
+
+/** 保留优先级（数值越小越先保留）：referer > origin > authorization > cookie > user-agent > x-* > 其余。 */
+function eagleBridgeHeaderPriority(name) {
+    const fixed = EAGLE_BRIDGE_PRIVATE_HEADER_NAMES.indexOf(name);
+    if (fixed >= 0) return fixed;
+    return name.startsWith("x-") ? EAGLE_BRIDGE_PRIVATE_HEADER_NAMES.length : EAGLE_BRIDGE_PRIVATE_HEADER_NAMES.length + 1;
+}
+
 function eagleBridgePrivateHeaders(data) {
     const source = { ...(data.requestHeaders || {}) };
     if (data.cookie) source.cookie = data.cookie;
-    const allowed = {};
+    const candidates = [];
     for (const [key, value] of Object.entries(source)) {
-        const lower = key.toLowerCase();
-        if (["referer", "origin", "authorization", "cookie", "user-agent"].includes(lower) && typeof value === "string") {
-            allowed[lower] = value;
-        }
+        const lower = String(key || "").toLowerCase();
+        if (typeof value !== "string") continue;
+        const isAllowed = EAGLE_BRIDGE_PRIVATE_HEADER_NAMES.includes(lower)
+            || lower.startsWith("x-")
+            || EAGLE_BRIDGE_PRIVATE_HEADER_EXTRA_NAMES.has(lower);
+        if (!isAllowed) continue;
+        candidates.push({
+            name: lower,
+            value,
+            bytes: eagleBridgeUtf8Bytes(`${lower}: ${value}\r\n`),
+            priority: eagleBridgeHeaderPriority(lower)
+        });
+    }
+    // 预算：按优先级从高到低保留，一旦放不下就丢弃该头及其后所有更低优先级的头。
+    candidates.sort((left, right) => left.priority - right.priority
+        || (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    const allowed = {};
+    let used = 0;
+    for (const candidate of candidates) {
+        if (used + candidate.bytes > EAGLE_BRIDGE_HEADER_BUDGET_BYTES) break;
+        used += candidate.bytes;
+        allowed[candidate.name] = candidate.value;
     }
     return allowed;
 }
@@ -455,13 +548,22 @@ async function eagleBridgeCreatePlan(items, options = {}) {
         streams: items.map(eagleBridgePublicStream),
         runtimeHeaders: items.map(item => {
             const headers = eagleBridgePlanHeaders(item);
-            return {
+            const entry = {
                 referer: headers.referer,
                 origin: headers.origin,
                 "user-agent": headers["user-agent"],
                 authorization: headers.authorization,
                 cookie: (headers.cookie || sessionCookie) || undefined
             };
+            // 5 个固定头之外的白名单头放进 `extra`（键名小写）。为空对象时**不发**
+            // 这个字段，保持既有请求体形状（既有契约测试按现有形状断言）。
+            const extra = {};
+            for (const [name, value] of Object.entries(headers)) {
+                if (EAGLE_BRIDGE_PRIVATE_HEADER_NAMES.includes(name)) continue;
+                extra[name] = value;
+            }
+            if (Object.keys(extra).length) entry.extra = extra;
+            return entry;
         })
     };
     const plan = await eagleBridgeApi("/api/plan", {
@@ -472,19 +574,57 @@ async function eagleBridgeCreatePlan(items, options = {}) {
     if (options.browserDownloadMode === true) {
         // 浏览器下载模式的地址只驻留内存（B-223）：Worker 被回收即丢失，
         // 已声明的中转会话由桌面端按会话空闲超时收尾（04 §2.5）。
+        const trackKeys = eagleBridgeTrackKeys(items);
         items.forEach((item, index) => {
-            const track = eagleBridgeTrackOf(item, index, items.length);
-            eagleBridgeMediaUrls.set(eagleBridgeUploadKey(plan.id, track), String(item.url || ""));
+            eagleBridgeMediaUrls.set(eagleBridgeUploadKey(plan.id, trackKeys[index]), String(item.url || ""));
         });
     }
     return plan;
 }
 
-function eagleBridgeTrackOf(item, index, total) {
-    const role = String(item?.role || "").toLowerCase();
-    if (EAGLE_BRIDGE_UPLOAD_TRACKS.includes(role)) return role;
-    if (total === 1) return "main";
-    return index === 0 ? "video" : "audio";
+/**
+ * 轨道键（整组计算，返回值与 `items` 等长、按下标一一对应）。
+ *
+ * 桌面端是同一份规则的镜像实现：`internal/service/upload.go` 的 `uploadTrackKeys`
+ * （两侧注释互相指认）。规则：
+ *   1. **基名**：`role === "subtitle"` → `subtitle`；其余轨道在**只有一条**时恒为
+ *      `main`（与桌面端 `trackRole(kind, multi=false)` 一致：单条 audio 也是
+ *      `main`、单条字幕仍是 `subtitle`）；多条时 `role === "audio"` → `audio`，
+ *      **其余一律 `video`**（含未知 role，与桌面端 api 侧 `streamKind` 同口径）。
+ *   2. **编号**：基名按在 `items` 数组中的**出现顺序**编号——第 1 次出现就是基名
+ *      本身，第 n 次是 `基名 + n`（十进制、无分隔符：`subtitle2`、`video2`、
+ *      `audio2`……）。
+ *   3. **唯一**：返回值在一次调用内**两两不同**——已经发过的键不再复用。
+ *
+ * 键撞车是**静默交付错文件**（docs/17-VERIFICATION.md 的 K45 同类）：字幕必须与
+ * 真实音频分开，也必须**各占一个键**——撞键时后一条会被 `eagleBridgeUploadLoops`
+ * 短路成 `{ ok: true, reused: true }`、一个字节都不传，`eagleBridgeMediaUrls` 也会
+ * 被覆盖；桌面端则两条轨共用同一个会话与同一个落盘文件。
+ *
+ * **不得**按单条推断（序号依赖整组顺序），也**不得**再假定轨道键只有
+ * main / video / audio / subtitle 四个取值。
+ */
+function eagleBridgeTrackKeys(items) {
+    const list = Array.isArray(items) ? items : [];
+    const total = list.length;
+    // seen 记每个基名已出现几次（决定编号），used 记已经发出去的键（保证唯一）。
+    const seen = new Map();
+    const used = new Set();
+    return list.map(item => {
+        const role = String(item?.role || "").trim().toLowerCase();
+        const base = role === "subtitle"
+            ? "subtitle"
+            : (total === 1 ? "main" : (role === "audio" ? "audio" : "video"));
+        let order = (seen.get(base) || 0) + 1;
+        let key = order === 1 ? base : `${base}${order}`;
+        while (used.has(key)) {
+            order += 1;
+            key = `${base}${order}`;
+        }
+        seen.set(base, order);
+        used.add(key);
+        return key;
+    });
 }
 
 /**
@@ -498,10 +638,23 @@ function eagleBridgeUploadKey(planId, track) {
     return `${String(planId)}:${String(track)}`;
 }
 
+// 轨道键是四个基名（`main` / `video` / `audio` / `subtitle`）各自加**可选的数字后缀**
+// （`subtitle`、`subtitle2`、`video2`、`audio2`……，见 `eagleBridgeTrackKeys`）。
+// 常量与函数放在**使用它的函数之前**而不是文件顶部：既有测试按片段切片加载本文件
+// （起点在 `eagleBridgeSafeExtension` / `eagleBridgePublicStream`），放在顶部会落在
+// 切片之外，函数一被调用就报 ReferenceError。**必须自包含**：这里的正则不得引用
+// 切片之外的 `EAGLE_BRIDGE_UPLOAD_TRACKS`，否则切片测试一加载就 ReferenceError。
+const EAGLE_BRIDGE_UPLOAD_TRACK_PATTERN = /^(?:main|video|audio|subtitle)[0-9]*$/;
+
+/** 轨道键是否合法：四个基名 + 可选数字后缀（`video2`、`subtitle3`……）。 */
+function eagleBridgeUploadTrackAllowed(track) {
+    return EAGLE_BRIDGE_UPLOAD_TRACK_PATTERN.test(String(track || ""));
+}
+
 async function eagleBridgeBeginUpload(payload = {}) {
     const planId = String(payload.planId || "");
     const track = String(payload.track || "main");
-    if (!planId || !EAGLE_BRIDGE_UPLOAD_TRACKS.includes(track)) {
+    if (!planId || !eagleBridgeUploadTrackAllowed(track)) {
         throw new Error("中转上传参数无效");
     }
     const declaredBytes = Math.max(0, Math.floor(Number(payload.declaredBytes) || 0));
@@ -540,7 +693,13 @@ async function eagleBridgePushChunk(planId, track, offset, bytes) {
         `${eagleBridgeBaseUrl(state)}/api/upload?${query.toString()}`,
         {
             method: "POST",
-            headers: { "Content-Type": "application/octet-stream" },
+            headers: {
+                "Content-Type": "application/octet-stream",
+                // 桌面端 `/api/upload` 的 POST 同样过 `originGate`：扩展 Service Worker
+                // 的请求是 CORS-exempt、**不带 Origin**，必须带上与 `eagleBridgeApi`
+                // 相同的身份头才会被放行（否则每个分片都是 403）。
+                [EAGLE_BRIDGE_CLIENT_HEADER]: "1"
+            },
             body: bytes
         },
         EAGLE_BRIDGE_API_TIMEOUT_MS * 6
@@ -557,10 +716,26 @@ async function eagleBridgePushChunk(planId, track, offset, bytes) {
     return Math.max(0, Math.floor(Number(result?.data?.received ?? result?.received) || 0));
 }
 
-async function eagleBridgeFinishUpload(planId, track, uploadState) {
+/**
+ * 收敛一条失败原因（[05 §4.4.3]）：它只随 `DELETE /api/upload` 交给桌面端**写日志**，
+ * 不落库、不展示。地址一律换成 `<url>`、换行压成空格、限长 200——扩展绝不能把
+ * 签名地址或签名参数送出去（B-223、B-303）。
+ */
+function eagleBridgeUploadReason(value) {
+    const text = String(value ?? "")
+        .replace(/https?:\/\/\S+/gi, "<url>")
+        .replace(/\s+/g, " ")
+        .trim();
+    return text.slice(0, 200);
+}
+
+async function eagleBridgeFinishUpload(planId, track, uploadState, reason = "") {
+    const body = { planId, track, state: uploadState };
+    const note = eagleBridgeUploadReason(reason);
+    if (note) body.reason = note;
     return eagleBridgeApi("/api/upload", {
         method: "DELETE",
-        body: JSON.stringify({ planId, track, state: uploadState })
+        body: JSON.stringify(body)
     });
 }
 
@@ -581,6 +756,50 @@ async function eagleBridgeNoteUploadProgress(planId, track, received, declaredBy
     }).catch(() => undefined);
 }
 
+/** 续传前提不成立（源站内容比桌面端已收字节还短）时的统一错误。 */
+function eagleBridgeResumeOutOfRangeError() {
+    const error = new Error("源站内容比已上传的进度短，无法续传，请重新发起下载");
+    error.code = "upload_resume_out_of_range";
+    return error;
+}
+
+/**
+ * 拉源站。续传（`offset > 0`）时必须带 `Range: bytes=<offset>-`：源站永远从字节 0
+ * 开始，而分片按 `offset` 追加，不带 Range 会把文件写坏。
+ *
+ * 凭据：`credentials: "include"` 带上 Cookie；`Referer` 走 `referrer` 选项 +
+ * `referrerPolicy: "no-referrer-when-downgrade"`。**fetch 禁止直接设置 `Referer` /
+ * `Cookie` / `User-Agent` / `Origin` 请求头**——Cookie 靠 `credentials` 带，
+ * User-Agent 无法设置（浏览器用默认值），这里如实跳过，而不是假装能设。
+ *
+ * 返回 `null` 表示"已到齐，无需再拉"（源站回 416 且声明字节数已收满）。
+ */
+async function eagleBridgeFetchSource(sourceUrl, task, offset, declared) {
+    const allowed = eagleBridgePrivateHeaders(task);
+    const headers = {};
+    for (const [name, value] of Object.entries(allowed)) {
+        if (["referer", "origin", "cookie", "user-agent"].includes(name)) continue;
+        headers[name] = value;
+    }
+    if (offset > 0) headers.Range = `bytes=${offset}-`;
+    const options = { credentials: "include" };
+    if (Object.keys(headers).length) options.headers = headers;
+    // 只有带主机名的绝对 http(s) 地址才能当 `referrer`：相对地址 / `about:blank` / 空串会让
+    // `fetch` 直接抛 TypeError，整次中转上传因此失败——宁可不带 Referer，也不让整单失败。
+    if (/^https?:\/\/[^/\s]+/i.test(String(allowed.referer || ""))) {
+        options.referrer = allowed.referer;
+        options.referrerPolicy = "no-referrer-when-downgrade";
+    }
+    const response = await fetch(sourceUrl, options);
+    const status = Number(response.status) || 0;
+    if (status === 416) {
+        if (declared > 0 && offset >= declared) return null;
+        throw new Error(`媒体地址返回 ${status}`);
+    }
+    if (!response.ok) throw new Error(`媒体地址返回 ${response.status}`);
+    return response;
+}
+
 /**
  * 一次中转上传的完整循环。与列表渲染完全解耦（P-110）：进度只按节流写入
  * `storage.session`，不进入渲染帧预算。
@@ -592,19 +811,34 @@ async function eagleBridgeRunUpload(task = {}) {
     if (eagleBridgeUploadLoops.has(key)) return { ok: true, reused: true };
     const sourceUrl = String(task.sourceUrl || eagleBridgeMediaUrls.get(key) || "");
     if (!sourceUrl) {
-        // Worker 被回收后地址已丢失（B-223 的必然结果）：如实报告，桌面端按
-        // 会话空闲超时收尾，弹窗提示用户重新发起。
-        return { ok: false, code: "upload_source_lost", message: "中转地址已随 Service Worker 回收丢失，请重新发起下载" };
+        // Worker 被回收后地址已丢失（B-223 的必然结果）：如实报告，并**立刻**告诉
+        // 桌面端这条轨已经不可能完成——不报告的话它只能空等到会话超时
+        // （[05 §4.4.3] 要求扩展报告 aborted 即让计划转 failed）。
+        const message = "中转地址已随 Service Worker 回收丢失，请重新发起下载";
+        await eagleBridgeFinishUpload(planId, track, "aborted", message).catch(() => undefined);
+        return { ok: false, code: "upload_source_lost", message };
     }
     // 大文件中转期间主动保活（07 §6.3「Worker 回收风险」）；`alarms` 的最小
     // 周期不足以覆盖，这里用廉价的心跳调用维持 Worker 存活。
+    const declared = Math.max(0, Math.floor(Number(task.declaredBytes) || 0));
+    // `offset` 必须声明在外层：失败路径要按**真实**进度落盘。声明在 IIFE 内时外层
+    // `.catch` 读它会抛 `ReferenceError`，把真实错误换成一句无意义的报错。
+    let offset = 0;
     const keepAlive = setInterval(() => { chrome.runtime.getPlatformInfo(() => undefined); }, 20000);
     const loop = (async () => {
         const started = await eagleBridgeBeginUpload({ ...task, planId, track, sourceUrl });
-        let offset = started.received;
-        const declared = Math.max(0, Math.floor(Number(task.declaredBytes) || 0));
-        const response = await fetch(sourceUrl, { credentials: "include" });
-        if (!response.ok) throw new Error(`媒体地址返回 ${response.status}`);
+        offset = started.received;
+        // 续传时源站必须从 `offset` 开始：带 `Range` 拉源站；源站忽略 Range（回 200）
+        // 时丢弃流里前 `offset` 字节；已到齐（416 且声明字节数已收满）时直接收尾。
+        const response = await eagleBridgeFetchSource(sourceUrl, task, offset, declared);
+        if (!response) {
+            await eagleBridgeFinishUpload(planId, track, "complete");
+            await eagleBridgeNoteUploadProgress(planId, track, offset, declared, true);
+            return { ok: true, received: offset };
+        }
+        // 206 = 源站按 Range 从 `offset` 开始；其它（200）= 源站仍从字节 0 开始，必须
+        // 丢弃前 `offset` 字节——绝不能把源站第 0 字节写到 offset > 0 的位置。
+        const skipBytes = Number(response.status) === 206 ? 0 : offset;
         const reader = response.body?.getReader ? response.body.getReader() : null;
         if (!reader) {
             // 04 §2.5 降级：`ReadableStream` 请求体不可用时上限降到 64 MB。
@@ -614,15 +848,23 @@ async function eagleBridgeRunUpload(task = {}) {
                 error.code = "upload_stream_unavailable";
                 throw error;
             }
-            offset = await eagleBridgePushChunk(planId, track, offset, buffer);
+            if (skipBytes > buffer.byteLength) throw eagleBridgeResumeOutOfRangeError();
+            const payload = skipBytes > 0 ? buffer.slice(skipBytes) : buffer;
+            if (payload.byteLength) offset = await eagleBridgePushChunk(planId, track, offset, payload);
         } else {
             let pending = new Uint8Array(0);
+            let skip = skipBytes;
             for (;;) {
                 const chunk = await reader.read();
                 if (chunk.done) break;
-                const merged = new Uint8Array(pending.length + chunk.value.length);
+                let merged = new Uint8Array(pending.length + chunk.value.length);
                 merged.set(pending, 0);
                 merged.set(chunk.value, pending.length);
+                if (skip > 0) {
+                    const drop = Math.min(skip, merged.length);
+                    skip -= drop;
+                    merged = merged.subarray(drop);
+                }
                 let cursor = 0;
                 while (merged.length - cursor >= EAGLE_BRIDGE_UPLOAD_CHUNK_BYTES) {
                     const slice = merged.subarray(cursor, cursor + EAGLE_BRIDGE_UPLOAD_CHUNK_BYTES);
@@ -632,13 +874,23 @@ async function eagleBridgeRunUpload(task = {}) {
                 }
                 pending = merged.subarray(cursor);
             }
+            // 源站内容比桌面端已收字节还短：续传前提不成立，宁可报错也不写坏文件。
+            if (skip > 0) throw eagleBridgeResumeOutOfRangeError();
             if (pending.length) offset = await eagleBridgePushChunk(planId, track, offset, pending);
         }
         await eagleBridgeFinishUpload(planId, track, "complete");
         await eagleBridgeNoteUploadProgress(planId, track, offset, declared, true);
         return { ok: true, received: offset };
     })().catch(async error => {
-        await eagleBridgeNoteUploadProgress(planId, track, offset, task.declaredBytes, false, String(error?.message || error));
+        // `upload_offset_mismatch` 时桌面端会带回 `received`：以它为准落盘，下次 PUT
+        // 就能从正确偏移续传。
+        const serverReceived = Number(error?.received);
+        const noted = Number.isFinite(serverReceived) && serverReceived >= 0 ? Math.floor(serverReceived) : offset;
+        await eagleBridgeNoteUploadProgress(planId, track, noted, declared, false, String(error?.message || error));
+        // 失败**必须**让桌面端立刻知道（[05 §4.4.3]）：这条轨已经不可能完成，
+        // 不报告的话桌面端只能空等到会话超时，用户只看到一句"上传会话已超时"，
+        // 真实原因（例如源站 403）永远查不到。原因只进日志，且已脱敏。
+        await eagleBridgeFinishUpload(planId, track, "aborted", error?.message || error).catch(() => undefined);
         throw error;
     }).finally(() => {
         clearInterval(keepAlive);
@@ -797,8 +1049,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 return eagleBridgeWriteMode(message.enabled);
             case "beginUpload":
                 return eagleBridgeBeginUpload(message.payload || {});
-            case "runUpload":
-                return eagleBridgeRunUpload(message.task || {});
+            case "runUpload": {
+                const task = message.task || {};
+                const items = Array.isArray(task.items) ? task.items : [];
+                // 兼容旧形状（只有 `task.track`）：`eagleBridgeResumeUploads` 依赖它。
+                if (!items.length) return eagleBridgeRunUpload(task);
+                // 弹窗只传 items，轨道键在这里算（与 `eagleBridgeCreatePlan` 用同一个
+                // `eagleBridgeTrackKeys`，避免两侧各算一套）。**必须整组传入**：字幕的
+                // 序号依赖出现顺序。**不等上传循环跑完**：全部
+                // 发起后立即应答；单个失败由 `eagleBridgeRunUpload` 落盘进度并向桌面端报告 aborted。
+                const trackKeys = eagleBridgeTrackKeys(items);
+                let started = 0;
+                items.forEach((item, index) => {
+                    eagleBridgeRunUpload({
+                        planId: String(task.planId || ""),
+                        track: trackKeys[index],
+                        declaredBytes: item?.size,
+                        contentType: item?.type,
+                        sourceUrl: item?.url,
+                        requestHeaders: item?.requestHeaders
+                    }).catch(() => undefined);
+                    started += 1;
+                });
+                return { ok: true, started };
+            }
             case "debugCapture": {
                 // 开发者调试模式：只有用户在设置页打开开关后才会走到这里。
                 // 采集逻辑在 js/debug-capture.js（开关关闭时它会直接拒绝），

@@ -153,15 +153,18 @@ func ensureOutputExtension(name, container string) string {
 // 要求两条——浏览器中转的单轨计划只有一条 `main`。
 func toEngineTracks(req DownloadRequest, tempDir string) []media.Track {
 	if req.BrowserMode {
+		// 会话键与落盘名由 [uploadTrackKeys] 唯一给出：它与 [uploadRegistry.state]
+		// 用的是同一份规则，扩展侧的镜像实现是 `extension/js/eagle-bridge.js` 的
+		// `eagleBridgeTrackKeys`。这里**不得**再自己从 `track.Track` 取名字——旧计划
+		// 把字幕记成 `track = audio` + `kind = subtitle`，按名字取会把字幕轨指到
+		// `audio.bin`，音频字节随后被当字幕旁挂（docs/17-VERIFICATION.md 的 K45）。
+		keys := uploadTrackKeys(req.StreamPlan)
 		tracks := make([]media.Track, 0, len(req.StreamPlan))
-		for _, track := range req.StreamPlan {
-			name := strings.TrimSpace(track.Track)
-			if name == "" {
-				name = "main"
-			}
+		for index, track := range req.StreamPlan {
 			tracks = append(tracks, media.Track{
 				Kind:       track.Kind,
-				LocalPath:  media.UploadTrackPath(tempDir, req.PlanID, name),
+				Container:  track.Container,
+				LocalPath:  media.UploadTrackPath(tempDir, req.PlanID, keys[index]),
 				TotalBytes: track.Bytes,
 			})
 		}
@@ -177,8 +180,9 @@ func toEngineTracks(req DownloadRequest, tempDir string) []media.Track {
 			continue
 		}
 		tracks = append(tracks, media.Track{
-			Kind: track.Kind,
-			URL:  address,
+			Kind:      track.Kind,
+			Container: track.Container,
+			URL:       address,
 			// 两条轨是两次独立请求，各自带自己的凭据（B-304）：
 			// 这里传的是本次计划的会话上下文，引擎不会把它转给别的地址
 			// （重定向只允许同源，见 media.sameHostRedirectOnly）。

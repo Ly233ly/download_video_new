@@ -53,7 +53,7 @@ func (c *Core) newDiagnostics(
 				Mode:                proxyModeSetting(svcRef),
 				Enabled:             systemProxyEnabled(),
 				FetchProxyMode:      wiring.ProxyMode,
-				FetchRedirectPolicy: media.RedirectPolicySameOrigin,
+				FetchRedirectPolicy: media.RedirectPolicySameRegistrableDomain,
 			}
 		},
 		EagleStatus: func() diagnostics.EagleInfo {

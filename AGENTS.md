@@ -65,11 +65,11 @@ $cg = 'C:\Users\MSI\AppData\Local\codegraph\current\bin\codegraph.cmd'
 
 **实测教训（务必记住）**：MCP 侧虽然有文件 watcher（写入后约 1 秒入索引），但**不能依赖它**。2026-10-16 实测本项目索引停在 10/7：`internal/service/service.go` 新增的 `SetSettingInt` 在索引里完全搜不到，而 `codegraph_status` 仍显示"正常"。手动 `sync` 后补上 64 个变更文件（+26 新增 / 38 修改）。
 
-**索引基线**（2026-10-16 `sync` 后，供判断是否落后）：
+**索引基线**（2026-12-25 `status` 读数，供判断是否落后）：
 
 ```text
-Files 168 · Nodes 3,549 · Edges 8,202 · DB 7.50 MB
-go 103 · javascript 27 · typescript 20 · tsx 16
+Files 340 · Nodes 8,622 · Edges 26,376 · DB 37.85 MB
+go 227 · javascript 52 · typescript 31 · tsx 25 · python 3 · yaml 2
 ```
 
 节点/文件数长期不动而代码在改，就是该 sync 的信号。
@@ -84,12 +84,12 @@ gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
 & '.\tools\Check-BrandVersion.ps1'          # 期望 OK - all 4 sources report 2.0.0
 & '.\build\gen-site-adapters.ps1' -Check    # 期望 up to date with adapters/
 & '.\tools\Check-Docs.ps1'                  # 期望 RESULT: OK（文档卫生：断链/孤儿/索引/API 一致性）
-& '.\tools\Check-All.ps1'                   # 统一入口：上面全部 + markdownlint + 扩展 28 个测试
+& '.\tools\Check-All.ps1'                   # 统一入口：上面全部 + markdownlint + 扩展 34 个测试
 ```
 
 前端（在 `frontend\`）：先 `$env:CI='true'` 再 `pnpm install`（否则 `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY`），然后 `pnpm test`。
 
-扩展（在仓库根）：`node tests\js\<file>.js` 逐个跑（28 个文件、CommonJS、无框架、不需装依赖）。**`pnpm test` 不包含它们**——它只跑 `frontend\` 的 vitest。改过 `extension/`、`adapters/` 或 `build\gen-site-adapters.ps1` 之后必须跑这一组。
+扩展（在仓库根）：`node tests\js\<file>.js` 逐个跑（34 个文件、CommonJS、无框架、不需装依赖）。**`pnpm test` 不包含它们**——它只跑 `frontend\` 的 vitest。改过 `extension/`、`adapters/` 或 `build\gen-site-adapters.ps1` 之后必须跑这一组。
 
 **本机注意**：没有 `pwsh` 可执行名，用 `& '.\tools\X.ps1'` 直接调；PowerShell 读文件一律加 `-Encoding UTF8`（默认 ANSI 会把中文读成乱码且行号不可信）；用 .NET API 时传**绝对路径**（`[Environment]::CurrentDirectory` 是进程启动目录，不等于 `$PWD`）。
 

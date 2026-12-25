@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -70,13 +72,21 @@ type uploadRegistry struct {
 	// notify 按计划广播"会话状态变化"：executeBrowserPlan 用它醒来。
 	// 每个 planID 一个 channel，广播即 close 并换新 channel。
 	notify map[string]chan struct{}
+	// abortedPlans 记"扩展已报告 aborted"的计划。
+	//
+	// 为什么要有它：扩展报告中止的那条轨**可能还没有会话**（预检超限时一个字节都
+	// 没发、Worker 被回收后地址已丢失），只按会话判就永远等不到——而 [05 §4.4.3]
+	// 要求"扩展报告 aborted"即让计划转 failed。标记在 [uploadRegistry.release] 里
+	// 随计划结束清掉。
+	abortedPlans map[string]bool
 }
 
 // newUploadRegistry 构造空的会话表。
 func newUploadRegistry() *uploadRegistry {
 	return &uploadRegistry{
-		sessions: make(map[uploadKey]*uploadSession),
-		notify:   make(map[string]chan struct{}),
+		sessions:     make(map[uploadKey]*uploadSession),
+		notify:       make(map[string]chan struct{}),
+		abortedPlans: make(map[string]bool),
 	}
 }
 
@@ -145,6 +155,9 @@ type UploadFinishRequest struct {
 	PlanID string
 	Track  string
 	State  string // complete / aborted
+	// Reason 是可选的中止原因，**只写日志**（[05 §4.4.3]）：不落库、不展示，
+	// 写入前由 [sanitizeUploadReason] 去掉地址与换行并限长。
+	Reason string
 }
 
 // UploadFinishView 是 `DELETE /api/upload` 的返回。
@@ -252,6 +265,24 @@ func (s *Service) UploadChunk(ctx context.Context, req UploadChunkRequest) (Uplo
 	return UploadChunkView{Received: received}, nil
 }
 
+// uploadReasonURLPattern 匹配原因里的地址：它们可能是签名地址，绝不能进日志（B-303）。
+var uploadReasonURLPattern = regexp.MustCompile(`(?i)https?://\S+`)
+
+// sanitizeUploadReason 收敛扩展给的中止原因（[05 §4.4.3]）。
+//
+// 原因**只写日志**：不落库、不展示（[05 §7.4] 的文案必须可安全展示，而这是
+// 扩展传来的原始文本）。这里去掉地址、把换行压成空格（防止日志注入）、限长 200。
+func sanitizeUploadReason(reason string) string {
+	cleaned := uploadReasonURLPattern.ReplaceAllString(reason, "<url>")
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	const limit = 200
+	runes := []rune(cleaned)
+	if len(runes) > limit {
+		cleaned = string(runes[:limit])
+	}
+	return cleaned
+}
+
 // UploadFinish 结束一条轨道的会话（[04 §2.5] 的 `DELETE /api/upload`）。
 func (s *Service) UploadFinish(ctx context.Context, req UploadFinishRequest) (UploadFinishView, error) {
 	planID := strings.TrimSpace(req.PlanID)
@@ -267,9 +298,17 @@ func (s *Service) UploadFinish(ctx context.Context, req UploadFinishRequest) (Up
 		slog.Info("浏览器中转轨道完成", "component", "service", "event", "upload_complete",
 			"plan_id", planID, "track", track)
 	case "aborted":
+		// 迟到的报告（计划已结束 / 不存在 / 不是浏览器模式）只记日志：会话表里
+		// 不留任何标记，否则已结束的计划会永久占一个内存标记。
+		plan, planErr := s.store.GetPlan(ctx, planID)
+		if planErr != nil || uploadablePlan(plan) != nil {
+			slog.Info("浏览器中转中止报告被忽略", "component", "service", "event", "upload_abort_ignored",
+				"plan_id", planID, "track", track, "reason", sanitizeUploadReason(req.Reason))
+			return UploadFinishView{OK: true}, nil
+		}
 		s.uploads.abort(planID, track)
 		slog.Info("浏览器中转已中止", "component", "service", "event", "upload_aborted",
-			"plan_id", planID, "track", track)
+			"plan_id", planID, "track", track, "reason", sanitizeUploadReason(req.Reason))
 	default:
 		return UploadFinishView{}, newError(CodePlanStateChanged, errors.New("上传状态非法"))
 	}
@@ -399,15 +438,17 @@ func (r *uploadRegistry) state(planID string, tracks []StreamTrack) uploadState 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	// 计划级中止优先：报告 aborted 的那条轨可能还没有会话（见 abortedPlans 的说明）。
+	if r.abortedPlans[planID] {
+		return uploadState{aborted: true}
+	}
+
 	now := time.Now()
 	out := uploadState{declaredKnown: true}
 	pending := false
-	for _, track := range tracks {
-		name := normalizeUploadTrack(track.Track)
-		if name == "" {
-			name = "main"
-		}
-		session, ok := r.sessions[uploadKey{planID: planID, track: name}]
+	keys := uploadTrackKeys(tracks)
+	for index := range tracks {
+		session, ok := r.sessions[uploadKey{planID: planID, track: keys[index]}]
 		if !ok {
 			// 该轨道还没开始：可能是扩展还没发 PUT（正常），也可能是它永远不会来。
 			return uploadState{received: out.received, declared: out.declared, declaredKnown: out.declaredKnown}
@@ -591,8 +632,11 @@ func (r *uploadRegistry) complete(planID, track string) error {
 func (r *uploadRegistry) abort(planID, track string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// 计划级标记必须先落：这条轨可能还没有会话，只标会话的话 [state] 永远等不到。
+	r.abortedPlans[planID] = true
 	session, ok := r.sessions[uploadKey{planID: planID, track: track}]
 	if !ok {
+		r.broadcastLocked(planID)
 		return
 	}
 	session.aborted = true
@@ -617,6 +661,7 @@ func (r *uploadRegistry) release(planID string) {
 		}
 		delete(r.sessions, key)
 	}
+	delete(r.abortedPlans, planID)
 	r.broadcastLocked(planID)
 }
 
@@ -647,7 +692,7 @@ func uploadTracksOf(plan store.Plan) []StreamTrack {
 	return []StreamTrack{{Track: "main", Kind: "video"}}
 }
 
-// normalizeUploadTrack 把轨道名收敛到一个安全形状（[04 §2.5] 的 main/video/audio）。
+// normalizeUploadTrack 把轨道名收敛到一个安全形状（[04 §2.5] 的 main/video/audio/subtitle）。
 //
 // 轨道名会拼进临时文件名，所以不接受任意字符串：只留字母、数字、连字符，
 // 长度上限 32。非法名返回空串，由调用方报 `plan_state_changed`。
@@ -666,6 +711,83 @@ func normalizeUploadTrack(track string) string {
 		}
 	}
 	return trimmed
+}
+
+// uploadTrackKeys 给出每条轨道的**会话键与落盘名**（[04 §2.5]、[05 §4.4]）。
+//
+// 规则只有这一处，[uploadRegistry.state] 与 [toEngineTracks] 都按它算：
+//  1. **基名**：字幕轨（[isSubtitleStreamTrack]：`Kind` 优先，缺失才回退轨道名）
+//     恒为 `subtitle`；其余轨道在**只有一条轨**时恒为 `main`（[03 §2.1.1] 的单轨
+//     形态，与 api 侧 `trackRole(kind, multi=false)` 一致），多条时沿用轨道名
+//     [normalizeUploadTrack]，为空时用 `main`。
+//  2. **编号**：基名按在 tracks 数组中的**出现顺序**编号——第 1 次出现就是基名
+//     本身，第 n 次是 `基名 + n`（十进制、无分隔符：`subtitle2`、`video2`、
+//     `audio2`……）。
+//  3. **唯一**：返回值在一次调用内**两两不同**——已经发过的键不再复用。
+//
+// 为什么必须编号：会话键是 `planId + track`（[04 §2.5]），两条轨算出同一个键就是
+// **静默交付错文件**——它们共用同一个会话与同一个落盘文件，[uploadRegistry.state]
+// 会对同一个会话查两次、一条上传完就判 `done`，[toEngineTracks] 会让两条引擎轨
+// 指向同一个 `.bin`。这是 docs/17-VERIFICATION.md 的 K45 同类隐患（K45 是"字幕与
+// 音频撞键"，这里是"同类轨之间撞键"）。
+//
+// 两侧都必须以"这条轨是不是字幕"为准，**不得**各取各的字段：库里已有的旧计划
+// 把字幕记成 `track = audio` + `kind = subtitle`，桌面端按轨道名算、扩展按 `role`
+// 算时，两边会给同一条字幕算出两个不同的键——字幕会话永远查不到，计划在
+// video+audio 到齐时就 done，音频字节被当字幕旁挂（docs/17-VERIFICATION.md 的 K45）。
+//
+// 扩展侧是同一份规则的镜像实现：`extension/js/eagle-bridge.js` 的
+// `eagleBridgeTrackKeys`（两侧注释互相指认；那边未知 role 一律归 `video`，与
+// api 侧 `streamKind` 同口径）。任何一侧都不得再假定轨道名只有
+// main / video / audio / subtitle 四个取值。
+//
+// 返回值与 tracks 等长、按下标一一对应。
+func uploadTrackKeys(tracks []StreamTrack) []string {
+	keys := make([]string, len(tracks))
+	// seen 记每个基名已出现几次（决定编号），used 记已经发出去的键（保证唯一）。
+	seen := make(map[string]int, len(tracks))
+	used := make(map[string]bool, len(tracks))
+	for index, track := range tracks {
+		base := "main"
+		switch {
+		case isSubtitleStreamTrack(track):
+			base = "subtitle"
+		case len(tracks) > 1:
+			if name := normalizeUploadTrack(track.Track); name != "" {
+				base = name
+			}
+		}
+		order := seen[base] + 1
+		key := base
+		if order > 1 {
+			key = base + strconv.Itoa(order)
+		}
+		// 轨道名本身可以带数字（`video2`），编号结果仍可能与后面的基名撞上：
+		// 继续往后编号，直到这个键没被用过。
+		for used[key] {
+			order++
+			key = base + strconv.Itoa(order)
+		}
+		seen[base] = order
+		used[key] = true
+		keys[index] = key
+	}
+	return keys
+}
+
+// isSubtitleStreamTrack 报告这条轨是不是字幕轨。
+//
+// 判据与引擎侧 `internal/media` 的 `isSubtitleTrack` 一致：`Kind` 存在时它是**权威**
+// ——旧计划把字幕记成 `track = audio` + `kind = subtitle`，按名字判会把它们当音频
+// 塞进合并；反过来 `kind = video` 的轨也绝不能因为名字像字幕就被判成字幕，否则本层
+// 与引擎对同一条轨的判断会分叉。`Kind` 缺失（老数据 / 手写计划）才回退到轨道名，
+// 因为扩展发的键就是 `subtitle`。
+func isSubtitleStreamTrack(track StreamTrack) bool {
+	kind := strings.TrimSpace(track.Kind)
+	if kind != "" {
+		return strings.EqualFold(kind, "subtitle")
+	}
+	return strings.EqualFold(normalizeUploadTrack(track.Track), "subtitle")
 }
 
 // uploadFileSize 返回中转文件的当前长度；文件不存在时返回 0。

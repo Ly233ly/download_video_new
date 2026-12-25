@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -165,21 +166,17 @@ func (d *Downloader) resolvePage(
 //
 // 会话凭据经**受限临时文件**传入（[05 §4.2]），文件权限 0600 且用完即删——
 // 它含 Cookie，比 info JSON 本身更敏感（B-722）。
+//
+// **带会话头时最多跑两次**（[17 §3.8] 的 K53）：扩展带过来的浏览器会话头
+// （含 HttpOnly 与登录态 Cookie）会让 yt-dlp 被站点拒绝，而同一个地址**不带任何
+// 运行时请求头**就能解析成功——K53 的对照实验正是这么证明的。因此第一次按现状
+// 带凭据跑；只有失败属于"去掉头才可能好"的两类时，才去掉**全部**运行时请求头
+// 再跑一次：第二次不写配置、不传 `--config-locations`，其余参数与第一次完全相同。
 func (d *Downloader) fetchPageInfo(
 	ctx context.Context, req Request, dirs workDirs, pageURL string,
 ) (ytdlpInfo, error) {
+	// 两次尝试共用的参数：attempt 2 与 attempt 1 只差 `--config-locations <路径>` 这一对。
 	args := []string{"-J", "--no-playlist", "--no-warnings"}
-
-	if len(req.Headers) > 0 {
-		configPath := filepath.Join(dirs.planDir, resolveConfigName)
-		if err := writeResolveConfig(configPath, req.Headers); err != nil {
-			return ytdlpInfo{}, ErrorOf(CodePageResolveFailed, err)
-		}
-		defer removeOwnedFile(configPath)
-		// 放在靠前的位置：yt-dlp 按出现顺序解析，靠前可以确保它先于任何
-		// 会被配置文件影响的选项生效。
-		args = append([]string{"--config-locations", configPath}, args...)
-	}
 
 	// Deno 是解站点脚本挑战用的 JS 运行时。**显式给出路径**：
 	// 它随程序分发在 media-tools/ 下，不在 PATH 里，靠 yt-dlp 自己找是找不到的。
@@ -188,44 +185,195 @@ func (d *Downloader) fetchPageInfo(
 	}
 	args = append(args, pageURL)
 
+	// 没有会话头就没有"去掉头"这件事：这条路径的行为与今天完全一致，只跑一次。
+	if len(req.Headers) == 0 {
+		out, runErr := d.runPageResolve(ctx, args)
+		info, _, err := d.judgePageResolve(ctx, pageURL, out, runErr)
+		logPageResolveAttempt(req, 1, false, out, runErr, err)
+		return info, err
+	}
+
+	configPath := filepath.Join(dirs.planDir, resolveConfigName)
+	if err := writeResolveConfig(configPath, req.Headers); err != nil {
+		return ytdlpInfo{}, ErrorOf(CodePageResolveFailed, err)
+	}
+	defer removeOwnedFile(configPath)
+	// 放在靠前的位置：yt-dlp 按出现顺序解析，靠前可以确保它先于任何
+	// 会被配置文件影响的选项生效。
+	withConfig := append([]string{"--config-locations", configPath}, args...)
+
+	out, runErr := d.runPageResolve(ctx, withConfig)
+	info, retryable, err := d.judgePageResolve(ctx, pageURL, out, runErr)
+	logPageResolveAttempt(req, 1, true, out, runErr, err)
+	if err == nil {
+		return info, nil
+	}
+	if !retryable {
+		return ytdlpInfo{}, err
+	}
+	// 调用方已取消：不再发起第二次尝试，取消必须原样上抛（[05 §10] 的 canceled
+	// 不能被压成 failed）。
 	if ctx.Err() != nil {
 		return ytdlpInfo{}, ctx.Err()
 	}
 
-	out, err := d.runner.Run(ctx, ToolCall{
+	// attempt 2：去掉**全部**运行时请求头（K53 的对照实验：不带会话头时该地址可解析）。
+	// 不写配置、不传 `--config-locations`；其余参数与 attempt 1 完全相同。
+	out2, runErr2 := d.runPageResolve(ctx, args)
+	info2, _, err2 := d.judgePageResolve(ctx, pageURL, out2, runErr2)
+	logPageResolveAttempt(req, 2, false, out2, runErr2, err2)
+	if err2 == nil {
+		return info2, nil
+	}
+	if ctx.Err() != nil {
+		return ytdlpInfo{}, ctx.Err()
+	}
+
+	// 两次都失败：仍返回 attempt 1 的错误（码、适配器结论与退出码都留在错误链上），
+	// 只在 cause 里补一条可诊断事实——两次的退出码。
+	// **只放退出码与 attempt 序号**：stderr 原文、媒体地址、签名参数与任何请求头的
+	// 值都不得进错误文本、cause 或日志（B-722 / B-303 / [12 §3.3] 的 E2/E3）。
+	return ytdlpInfo{}, ErrorOf(CodePageResolveFailed, fmt.Errorf(
+		"去掉运行时请求头重试一次后仍未解析成功（attempt 1 退出码 %s，attempt 2 退出码 %s）: %w",
+		pageExitCodeText(out, runErr), pageExitCodeText(out2, runErr2), err))
+}
+
+// runPageResolve 发起一次 yt-dlp 解析调用。
+//
+// 超时与输出上限原样沿用今天的取值：重试只去掉运行时请求头，不改任何工具参数
+// （[17 §3.8] 的 K53 只要求"去掉会话头"，不改超时、不改输出上限）。
+func (d *Downloader) runPageResolve(ctx context.Context, args []string) (ToolOutput, error) {
+	if ctx.Err() != nil {
+		// 调用方已取消：连工具都不启动，取消原样上抛（[05 §10]）。
+		return ToolOutput{}, ctx.Err()
+	}
+	return d.runner.Run(ctx, ToolCall{
 		Path:        d.ytdlpPath,
 		Args:        args,
 		Timeout:     d.toolWait,
 		OutputLimit: pageResolveOutputLimit,
 	})
-	if err != nil {
+}
+
+// judgePageResolve 把一次解析调用的原始结果变成结论。
+//
+// 第二个返回值只回答一个问题：**去掉运行时请求头再跑一次有没有可能改变结果**
+// （[17 §3.8] 的 K53）。它只有两种成立的情形：
+//
+//  1. 工具跑完并报了非零退出，而适配器**没有**翻译出站点错误码；
+//  2. 拿到了输出，却解析不出 info JSON。
+//
+// 取消、超时与启动失败、输出被截断、适配器已给出站点结论这四种一律不成立：
+// 它们要么与会话头无关，要么再跑一次只会把用户的等待翻倍。
+func (d *Downloader) judgePageResolve(
+	ctx context.Context, pageURL string, out ToolOutput, runErr error,
+) (ytdlpInfo, bool, error) {
+	if runErr != nil {
 		if ctx.Err() != nil {
-			return ytdlpInfo{}, ctx.Err()
+			return ytdlpInfo{}, false, ctx.Err()
 		}
 		// 超时与启动失败都归为"解析没成功"：对用户而言两者都是"这次没解析出来，
 		// 稍后重试"，而 `page_resolve_failed` 在 [05 §7.1] 里是可重试的。
-		return ytdlpInfo{}, ErrorOf(CodePageResolveFailed, err)
+		return ytdlpInfo{}, false, ErrorOf(CodePageResolveFailed, runErr)
 	}
 	if out.ExitFailure {
 		// 站点适配器可以为这条原始输出声明一条更准确的失败码（[05 §4.2] 的
 		// 追加条款、[14 §5] 的 `errors`）。stderr 原文**只在内存里过一遍**。
 		if siteErr := d.translateResolveError(pageURL, out); siteErr != nil {
-			return ytdlpInfo{}, siteErr
+			return ytdlpInfo{}, false, siteErr
 		}
 		// **刻意不把 yt-dlp 的 stderr 放进 cause**：它经常整条带上媒体地址与
 		// 查询串（含签名参数），那是 [12 §3.3] 的 E2/E3 与 B-722 禁止进日志的内容。
-		return ytdlpInfo{}, ErrorOf(CodePageResolveFailed,
+		// 输出被截断时不重试：截断是"输出太大"，与会话头无关。
+		return ytdlpInfo{}, !out.Truncated, ErrorOf(CodePageResolveFailed,
 			fmt.Errorf("页面解析工具退出码 %d", out.ExitCode))
 	}
 	if out.Truncated {
-		return ytdlpInfo{}, ErrorOf(CodePageResolveFailed, errors.New("页面解析输出超出上限"))
+		return ytdlpInfo{}, false, ErrorOf(CodePageResolveFailed, errors.New("页面解析输出超出上限"))
 	}
 
 	info, err := parsePageInfo(out.Stdout)
 	if err != nil {
-		return ytdlpInfo{}, ErrorOf(CodePageResolveFailed, err)
+		return ytdlpInfo{}, true, ErrorOf(CodePageResolveFailed, err)
 	}
-	return info, nil
+	return info, false, nil
+}
+
+// pageExitCodeText 把一次尝试的退出码变成可以安全进 cause 的文本。
+//
+// 没取得退出码（工具没启动、超时或被取消）时如实写"未取得"，不猜数字：
+// 退出码是这条失败里唯一允许进日志的事实（B-722 / [12 §3.3] 的 E2/E3）。
+func pageExitCodeText(out ToolOutput, runErr error) string {
+	if runErr != nil {
+		return "未取得"
+	}
+	return strconv.Itoa(out.ExitCode)
+}
+
+// logPageResolveAttempt 记下一次页面解析尝试的可诊断事实（[17 §3.8] 的 K53）。
+//
+// 为什么必须有它：服务层按 [12 §3.3] 的 E2/E3 **刻意不回显引擎错误文案**，因此
+// 「带会话头失败、去头后成功」这件事在计划、界面与既有失败日志里都看不到——
+// 没有这条日志，排查只能反复猜「是网络、是工具、还是头」。
+//
+// 字段只放安全事实：attempt 序号、是否带运行时请求头、**请求头名**、退出码、耗时与结论。
+// 请求头的**值**、yt-dlp 的 stderr、页面地址、媒体地址与签名参数一律不进日志
+// （B-722 / B-303）。
+func logPageResolveAttempt(
+	req Request, attempt int, withHeaders bool, out ToolOutput, runErr, err error,
+) {
+	attrs := []any{
+		"component", "download",
+		"event", "page_resolve_attempt",
+		"plan_id", req.PlanID,
+		"attempt", attempt,
+		"with_runtime_headers", withHeaders,
+		"exit_code", out.ExitCode,
+		"duration_ms", out.Duration.Milliseconds(),
+		"outcome", pageResolveOutcome(out, runErr, err),
+	}
+	if withHeaders {
+		attrs = append(attrs, "header_names", headerNames(req.Headers))
+	}
+	if err == nil {
+		slog.Info("页面解析尝试完成", attrs...)
+		return
+	}
+	slog.Warn("页面解析尝试未成功", attrs...)
+}
+
+// pageResolveOutcome 把一次尝试归成一个稳定枚举（排查时按它分流，不看文案）。
+func pageResolveOutcome(out ToolOutput, runErr, err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case runErr != nil:
+		// 超时、启动失败与调用方取消都落在这一类：工具没给出可用的退出码。
+		return "tool_error"
+	case out.ExitFailure:
+		var siteErr *SiteError
+		if errors.As(err, &siteErr) {
+			return "site_error"
+		}
+		return "exit_failure"
+	case out.Truncated:
+		return "truncated"
+	default:
+		return "unparsable"
+	}
+}
+
+// headerNames 把请求头的**名**按字典序拼成一行——值一律不取（B-722）。
+func headerNames(headers http.Header) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(headers))
+	for key := range headers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
 }
 
 // canonicalPageURL 在启动解析工具**之前**把页面地址规范化（[14 §10] 的 M12）。

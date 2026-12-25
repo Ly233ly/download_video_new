@@ -9,6 +9,14 @@
     const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg", "ico"]);
     const SUBTITLE_EXTENSIONS = new Set(["vtt", "srt", "ass", "ssa", "ttml"]);
     const TRANSPORT_SEGMENT_EXTENSIONS = new Set(["m4s", "ts"]);
+    // 「结构上完整」的容器扩展名：未归属到页面播放器的裸请求只有落在这里（或本身是
+    // 清单、或带时长）才当候选，其余一律按传输分片处理（见 `isUnboundTransportFragment`）。
+    // 刻意不含 `aac`/`m4s`/`ts`：HLS 音轨分片与 DASH 分片都常用这些后缀，
+    // 没有轨道身份时无法证明它们是完整文件。
+    const COMPLETE_MEDIA_EXTENSIONS = new Set([
+        "mp4", "m4v", "mov", "webm", "mkv", "avi", "flv", "wmv", "ogv", "3gp", "mpeg", "mpg",
+        "mp3", "m4a", "wav", "flac", "ogg", "oga", "opus", "weba"
+    ]);
 // 有明显媒体扩展名的地址一律按媒体判型，不受 `resolver: "page"` 影响：页面声明通道
 // （pageData.streams / pageData.hooks）产出的候选带的是真实媒体地址，只是没带
 // `qualitySource` 的老数据/回放数据也不能被误当成"待解析页面"过滤掉。
@@ -627,23 +635,53 @@ const MEDIA_URL_EXTENSIONS = new Set([
         return normalized;
     }
 
+    // 内容 ID 的形态：纯数字（6~30 位）或字母数字混合的不透明 ID（6~64 位）。
+    // 纯字母的路径段（`/feed`、`/explore`、`/jingxuan`、`/user/profile`）不是内容 ID，
+    // 首页 / 信息流 / 列表页因此仍然放行不了。
+    function looksLikeContentId(value, minimumLength = 6) {
+        const text = String(value || "");
+        if (text.length < minimumLength || text.length > 64) return false;
+        if (!/^[A-Za-z0-9_-]+$/.test(text)) return false;
+        if (/^\d{6,30}$/.test(text)) return true;
+        return /[A-Za-z]/.test(text) && /\d/.test(text);
+    }
+
+    // 桌面端 `page` 解析器（yt-dlp）需要一个**内容页**：末段路径是不透明内容 ID
+    // （`/video/7523401234567890123`、`/shorts/QCZrgDgM6Ic`、`/p/Da9rBuVjAGK`），
+    // 或者地址带一个明确的 ID 查询参数（`/watch?v=QCZrgDgM6Ic`）。
+    const CONTENT_ID_QUERY_KEYS = new Set([
+        "v", "id", "vid", "video_id", "videoid", "item_id", "itemid",
+        "bvid", "aid", "mid", "p", "modal_id", "story_id", "post_id"
+    ]);
+
+    function isContentPageUrl(url) {
+        const segments = url.pathname.split("/").filter(Boolean);
+        if (looksLikeContentId(segments[segments.length - 1] || "")) return true;
+        for (const [key, value] of url.searchParams) {
+            if (!CONTENT_ID_QUERY_KEYS.has(String(key).toLowerCase())) continue;
+            // 查询参数里的 ID 要求更长（≥ 8）：搜索词、用户名之类的短串不该被当成内容 ID。
+            if (looksLikeContentId(value, 8)) return true;
+        }
+        return false;
+    }
+
     function isSupportedPageResolverCandidate(candidate) {
         if (candidate?.resolver !== "page") return true;
         // 只有真正的"页面地址占位"才需要内容页形态；声明通道产出的候选地址是媒体，
         // 按扩展名/MIME 判型即可（见 kindCode）。
         if (candidate?.kind !== "resolver" || declaredQualitySource(candidate)) return true;
-        // 站点无关的形态校验：桌面端 `page` 解析器需要一个**内容页**——
-        // 路径里必须带一个明确的数字内容 ID（`/video/7523401234567890123`、
-        // `/comments/abc123/…` 之类），首页、信息流、列表页一律不放行。
-        //
+        // 站点无关的形态校验（判据见 `isContentPageUrl`）：桌面端 `page` 解析器需要一个
+        // **内容页**——末段路径是不透明内容 ID（`/video/7523401234567890123`、
+        // `/shorts/QCZrgDgM6Ic`、`/p/Da9rBuVjAGK`），或地址带明确的 ID 查询参数
+        // （`/watch?v=QCZrgDgM6Ic`）；首页、信息流、列表页一律不放行。
+        // 2026-12-19 放宽：此前只认「末段 6~30 位纯数字」，YouTube / Instagram 这类
+        // 字母数字 ID 的站点永远出不了占位候选（未适配站点 0 候选的主因之一）。
         // 旧版在这里判断站点域名并只放行该站点的一种路径形态——那是站点判断，
-        // 已按 07 §2 移出扩展包。**已知代价**：纯字母数字的内容 ID（例如
-        // `/p/Da9rBuVjAGK`）在第一版会被这个通用规则挡掉，属阶段性功能回退，
-        // 阶段 3 由站点适配器提供精确判据。
+        // 已按 07 §2 移出扩展包。
         let url;
         try { url = new URL(candidate.url); } catch (_error) { return false; }
         if (!["http:", "https:"].includes(url.protocol)) return false;
-        return /^\/[^?#]*\d{6,30}\/?$/i.test(url.pathname);
+        return isContentPageUrl(url);
     }
 
     function manifestIdentity(candidate) {
@@ -745,16 +783,34 @@ const MEDIA_URL_EXTENSIONS = new Set([
         return false;
     }
 
+    /**
+     * 未归属到页面播放器的裸请求（B-205）是否是**传输分片**。
+     *
+     * 2026-12-19 起不再把「无归属」本身当分片：MSE / blob 播放器的媒体请求永远
+     * 不会与 `<video src>` 一一对应，把它们整类隐藏等于未适配站点永远 0 候选。
+     * 现在按结构判：清单与完整容器是候选；固定字节区间、`.m4s`/`.ts`、无时长的
+     * 小文件、以及无法证明完整的无扩展名地址才是分片。
+     */
+    function isUnboundTransportFragment(candidate) {
+        if (isManifest(candidate)) return false;
+        if (fixedByteRange(candidate)) return true;
+        if (TRANSPORT_SEGMENT_EXTENSIONS.has(candidate.extension)) return true;
+        // 探测 / 预加载用的小文件：没有时长就无法证明它是完整媒体。
+        if (candidate.size > 0 && candidate.size < 128 * 1024 && candidate.duration <= 0) return true;
+        if (candidate.duration > 0) return false;
+        return !COMPLETE_MEDIA_EXTENSIONS.has(candidate.extension);
+    }
+
     function isTransportSegment(candidate) {
-        return candidate.unboundPageMedia
-            || (!candidate.explicitRole
+        if (candidate.unboundPageMedia) return isUnboundTransportFragment(candidate);
+        return !candidate.explicitRole
             && (TRANSPORT_SEGMENT_EXTENSIONS.has(candidate.extension)
                 || fixedByteRange(candidate)
                 || (!candidate.groupKey
                     && ["video", "audio"].includes(candidate.kind)
                     && candidate.size > 0
                     && candidate.size < 128 * 1024
-                    && candidate.duration <= 0)));
+                    && candidate.duration <= 0));
     }
 
     function stableMediaPath(candidate) {
@@ -879,6 +935,9 @@ const MEDIA_URL_EXTENSIONS = new Set([
             resolvers,
             attachments,
             segmentOnly,
+            // 整组都没有播放器归属（未适配站点的裸请求）：界面据此标注「未归属播放器」，
+            // 提示用户它可能不是页面正在播放的那个视频。
+            unboundOnly: items.length > 0 && items.every(item => item.unboundPageMedia),
             fallbackOnly: items.length > 0 && items.every(item => item.reconstructedRange),
             transportSegmentCount: transportSegments.length,
             hiddenFragmentCount: hiddenByManifest.size
@@ -900,8 +959,37 @@ const MEDIA_URL_EXTENSIONS = new Set([
         }
     }
 
-    function filterCandidates(rawCandidates, filters = {}) {
+    // 文本查询：大小写不敏感的**子串**匹配（不是正则——查询串直接进正则有 ReDoS
+    // 风险，正则筛选仍走 `filters.regex` + `isSafeFilterRegex`）。命中字段：标题、
+    // 地址、文件名、标签、扩展名与清晰度标签。`filters.query` 与新增的
+    // `options.query` 都走这里，两者同时给出时取交集；查询为空时不做任何过滤。
+    function matchesTextQuery(candidate, textQuery) {
+        return [
+            candidate.title, candidate.url, candidate.name, candidate.label,
+            candidate.extension, candidate.type, candidate.codec, candidate.language,
+            candidate.sourceDomain, ...(candidate.availableQualities || [])
+        ].some(value => cleanText(value).toLowerCase().includes(textQuery));
+    }
+
+    // 组级文本查询：组自身的标题 / 来源域名 / 清晰度标签命中，或组内任一条目命中。
+    // 只读、不改动原始候选（与 `filterCandidates` 不同：后者会丢掉无地址/不支持的候选）。
+    // 查询为空时一律返回 true（不过滤）。
+    function groupMatchesTextQuery(group, textQuery) {
+        const query = cleanText(textQuery, 200).toLowerCase();
+        if (!query) return true;
+        if (matchesTextQuery({
+            title: group?.title,
+            label: group?.playbackQuality,
+            sourceDomain: group?.sourceDomain,
+            availableQualities: group?.availableQualities
+        }, query)) return true;
+        const items = Array.isArray(group?.items) ? group.items : [];
+        return items.some(item => matchesTextQuery(item, query));
+    }
+
+    function filterCandidates(rawCandidates, filters = {}, options = {}) {
         const query = cleanText(filters.query, 200).toLowerCase();
+        const textQuery = cleanText(options?.query, 200).toLowerCase();
         const mediaType = cleanText(filters.mediaType, 20).toLowerCase() || "all";
         const extensions = new Set(cleanText(filters.extension, 160).toLowerCase().split(/[\s,;|]+/).filter(Boolean));
         const minimumSize = Math.max(0, number(filters.minimumSize));
@@ -912,10 +1000,8 @@ const MEDIA_URL_EXTENSIONS = new Set([
         (Array.isArray(rawCandidates) ? rawCandidates : []).forEach((raw, index) => {
             const candidate = normalizeCandidate(raw, index);
             if (!candidate.url || !isSupportedPageResolverCandidate(candidate)) return;
-            if (query && ![
-                candidate.title, candidate.name, candidate.extension, candidate.type,
-                candidate.label, candidate.codec, candidate.language, candidate.sourceDomain
-            ].some(value => cleanText(value).toLowerCase().includes(query))) return;
+            if (query && !matchesTextQuery(candidate, query)) return;
+            if (textQuery && !matchesTextQuery(candidate, textQuery)) return;
             if (mediaType !== "all") {
                 const matchesType = mediaType === "manifest" ? isManifest(candidate)
                     : mediaType === "other" ? ["file", "image", "subtitle"].includes(candidate.kind)
@@ -935,7 +1021,16 @@ const MEDIA_URL_EXTENSIONS = new Set([
         return output;
     }
 
-    function groupCandidates(rawCandidates) {
+    // 候选上限：实时推送与快照两条路径共用同一个纯函数。数组**末尾为最新**，
+    // 所以保留最后 `limit` 条并保持原有相对顺序；`limit` 不是正整数时原样返回
+    // （不猜默认值，由调用方决定）。
+    function capCandidates(items, limit) {
+        if (!Array.isArray(items)) return items;
+        if (!Number.isInteger(limit) || limit <= 0) return items;
+        return items.length > limit ? items.slice(items.length - limit) : items.slice();
+    }
+
+    function groupCandidates(rawCandidates, options = {}) {
         const seen = new Map();
         (Array.isArray(rawCandidates) ? rawCandidates : []).forEach((raw, index) => {
             const candidate = normalizeCandidate(raw, index);
@@ -967,9 +1062,15 @@ const MEDIA_URL_EXTENSIONS = new Set([
             if (!buckets.has(id)) buckets.set(id, []);
             buckets.get(id).push(candidate);
         }
+        // 默认「最新在前」：刚捕获的内容排在列表顶部，用户不必滚动到底才看到新候选。
+        // `options.order === "oldest"` 保留旧的「最旧在前」行为；同时间戳的次级排序
+        // （置信度、标题）两种顺序下保持一致。
+        const oldestFirst = cleanText(options?.order, 20).toLowerCase() === "oldest";
         return [...buckets.entries()]
             .map(([id, candidates]) => createGroup(id, candidates))
-            .sort((a, b) => a.newest - b.newest || Number(b.confidence === "high") - Number(a.confidence === "high") || a.title.localeCompare(b.title));
+            .sort((a, b) => (oldestFirst ? a.newest - b.newest : b.newest - a.newest)
+                || Number(b.confidence === "high") - Number(a.confidence === "high")
+                || a.title.localeCompare(b.title));
     }
 
     function partitionGroups(groups, options = {}) {
@@ -1060,7 +1161,14 @@ const MEDIA_URL_EXTENSIONS = new Set([
             || group.audios.length
             || group.manifests.length
             || group.attachments.some(item => item.kind === "file"));
-        return cleanText((playable.length ? playable : all).at(-1)?.id, 500);
+        // 与列表当前顺序无关：渲染可能按「最新在前」也可能按「最旧在前」，默认选中一律
+        // 按 `newest` 取最新的一条（同时间戳沿用分组排序的次级规则，最后用 id 兜底成
+        // 完全确定的结果）。没有可播组时退回全部候选里最新的那条。
+        const newestFirst = [...(playable.length ? playable : all)].sort((left, right) => number(right?.newest) - number(left?.newest)
+            || Number(right?.confidence === "high") - Number(left?.confidence === "high")
+            || String(left?.title || "").localeCompare(String(right?.title || ""))
+            || String(left?.id || "").localeCompare(String(right?.id || "")));
+        return cleanText(newestFirst[0]?.id, 500);
     }
 
     function createDefaultSelection(group, previous = null) {
@@ -1680,12 +1788,21 @@ const MEDIA_URL_EXTENSIONS = new Set([
     }
 
     function isNearScrollEnd(element, threshold = 32) {
-        if (!element) return true;
+        // 拿不到视口就不算「贴底」：没有可测量的滚动位置时自动滚动只会把列表拽到
+        // 一个未知位置，宁可不滚（调用方自己决定是否兜底）。
+        if (!element) return false;
         const remaining = Math.max(
             0,
             number(element.scrollHeight) - number(element.clientHeight) - number(element.scrollTop)
         );
         return remaining <= Math.max(0, number(threshold));
+    }
+
+    // 「最新在前」的列表里「跟随最新」= 视口贴在**顶部**。与 `isNearScrollEnd` 同构：
+    // 元素为空一律回 false（拿不到视口就不猜滚动位置），阈值同样是像素。
+    function isNearScrollStart(element, threshold = 32) {
+        if (!element) return false;
+        return Math.max(0, number(element.scrollTop)) <= Math.max(0, number(threshold));
     }
 
     return {
@@ -1707,6 +1824,7 @@ const MEDIA_URL_EXTENSIONS = new Set([
         isSafeFilterRegex,
         filterCandidates,
         groupCandidates,
+        capCandidates,
         partitionGroups,
         defaultActiveGroupId,
         createDefaultSelection,
@@ -1749,6 +1867,9 @@ const MEDIA_URL_EXTENSIONS = new Set([
         createLatestRequestGate,
         startValidatedTask,
         restoreScrollPosition,
-        isNearScrollEnd
+        isNearScrollEnd,
+        isNearScrollStart,
+        matchesTextQuery,
+        groupMatchesTextQuery
     };
 });

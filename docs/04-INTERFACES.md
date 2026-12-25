@@ -201,7 +201,8 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 | 校验 | 入参与创建期校验**必须**走 [05 §3](05-DOWNLOAD.md)，本接口不另定一套 |
 | 地址只在内存 | 请求体里的媒体地址由 Service 持在**内存**，**不落库**（[03 §2.1](03-DATA.md)）；落库的 `source_url` 是**页面地址**（按 [03 §4.1](03-DATA.md) 归一化） |
 | 阶段 2 的收窄 | ~~只接受 `mediaKind = direct` 且 `streams` 恰为一个 `main` 轨道~~ **已在阶段 3 放宽**：路径取值与轨道数按 [05 §3](05-DOWNLOAD.md) 判定，本接口不再另设更窄的门 |
-| 两套字段名并存 | 请求体同时接受**扩展形态**（`pageUrl` / `pageTitle` / `streams[]` / `runtimeHeaders[]` / `mergeMode` / `outputName`，即 [07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan` 载荷）与**文档形态**（`url` / `sourceUrl` / `sourceTitle` / `mediaKind`）。归一只落在 [`internal/api/data.go`](../internal/api/data.go)：`pageUrl`→落库的 `source_url`、`streams[].url`→只进内存的媒体地址（[03 §6](03-DATA.md)）、`streams[].role`→轨道 `kind`（`subtitle` 记成 `audio`，[03 §2.1.1](03-DATA.md)）、`mergeMode` 的扩展词表（`direct` / `local_streamcopy`）**按轨道数**译为 [03 §3.3](03-DATA.md) 的枚举 |
+| 两套字段名并存 | 请求体同时接受**扩展形态**（`pageUrl` / `pageTitle` / `streams[]` / `runtimeHeaders[]` / `mergeMode` / `outputName`，即 [07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan` 载荷）与**文档形态**（`url` / `sourceUrl` / `sourceTitle` / `mediaKind`）。归一只落在 [`internal/api/data.go`](../internal/api/data.go)：`pageUrl`→落库的 `source_url`、`streams[].url`→只进内存的媒体地址（[03 §6](03-DATA.md)）、`streams[].role`→轨道 `kind`（`video` / `audio` / `subtitle`；多流时 `track` 取同名值，字幕**独立成轨**，见 [03 §2.1.1](03-DATA.md)）、`mergeMode` 的扩展词表（`direct` / `local_streamcopy`）**按轨道数**译为 [03 §3.3](03-DATA.md) 的枚举 |
+| `runtimeHeaders[].extra` | 可选的**补充头**（`map<string, string>`，键为小写头名，**不含** `referer` / `origin` / `user-agent` / `authorization` / `cookie` 五个固定头）。与固定头一起合并成每个计划一组（[05 §4.2](05-DOWNLOAD.md)），**仅内存**（B-303）；与固定头同名时**忽略**（固定字段优先）；请求头总量仍受 [05 §4.2](05-DOWNLOAD.md) 的 6 KB 预算约束，超限按 `headers_too_large` 拒绝 |
 | `mediaKind` 可省 | 扩展形态不带它：有 `streams` 时按流的 mime 与地址推断 `hls` / `dash`，否则按 `direct`；实际路径仍由 [05 §4.0](05-DOWNLOAD.md) 在执行时改写 `resolved_kind`。**不声明 ≠ 拒绝**——实测：扩展原样载荷（不含 `mediaKind`）能建出计划 |
 | 多余字段忽略 | `thumbnailUrl`（封面只用于来源展示，[03 §2.1](03-DATA.md) 无此列）、`route`、`tabId`、`browserDownloadMode` 一律不落库、不进计划。请求体解析**容忍未知字段**：服务端先行、扩展随后跟进是常态，字段名的严格性由契约测试兜，而不是由运行时严格模式兜（§1.2：Handler 只做参数解析） |
 | 导入意图 | `importToEagle = false` 时 `deleteAfterImport` **必须**落库为 0；Eagle 不可用时两者都落库为 0（B-504、[08 §3.1](08-EAGLE-IDM.md)）——请求里的 `true` 不得被采纳 |
@@ -280,16 +281,16 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 | POST | `/api/mode` | `{ browserDownloadMode: bool }` | 同 GET |
 | PUT | `/api/upload` | `{ planId, track, declaredBytes, contentType, sourceUrl }` | `{ file, received }` |
 | POST | `/api/upload?planId=&track=&offset=` | 请求体为**裸字节分片** | `{ received }` |
-| DELETE | `/api/upload` | `{ planId, track, state: complete \| aborted }` | `{ ok, path? }` |
+| DELETE | `/api/upload` | `{ planId, track, state: complete \| aborted, reason? }` | `{ ok, path? }` |
 
 | 规则 | 说明 |
 | --- | --- |
-| 会话键 | `planId + track`；`track` 取 `main` / `video` / `audio` |
+| 会话键 | `planId + track`；`track` 取 `main` / `video` / `audio` / `subtitle`。多流计划的字幕轨用 `subtitle`（落盘为 `subtitle.bin`），**不得**与音频共用 `audio`——同名会让两条会话撞成一条，字幕被覆盖或被当成「已复用」丢掉 |
 | 幂等与续传 | `PUT` 可重复调用：若临时文件已存在，返回**已接收字节数**与同一 `file`，扩展从该偏移继续 |
 | 分片语义 | 桌面端按 `offset` **顺序追加**；`offset` 不等于当前已接收字节数时返回 `upload_offset_mismatch`（含当前值），扩展从返回的偏移重发 |
 | 校验 | `DELETE ... complete` 时比对 `declaredBytes` 与实际字节数，不符返回 `upload_incomplete` 并保留临时文件 |
 | 轨迹汇聚 | 同一计划的多个 `track` 落在同一 `temp/<plan_id>/` 下；全部到齐后才进入 `merging` |
-| 终止 | `aborted` 或会话空闲超时 → 清理该计划未完成的临时文件，plan 转 `failed`（`upload_aborted` / `upload_abandoned`） |
+| 终止 | `aborted` 或会话空闲超时 → 清理该计划未完成的临时文件，plan 转 `failed`（`upload_aborted` / `upload_abandoned`）。`aborted` 可带**可选** `reason`（2026-12-24 增补）：**只写日志**，不落库、不展示；写入前清洗（地址一律替换为 `<url>`、压掉换行、限长 200 字符，B-303）。**没有上传会话的轨道**上报 `aborted` 也会让该计划立即失败；会话已结束后的迟到 `aborted` 只记 `upload_abort_ignored`、不留计划级标记 |
 | 轮询解耦 | 中转上传**不得**依赖扩展弹窗存活；弹窗关闭不中断上传循环 |
 
 | 项 | 规定 |
@@ -304,7 +305,7 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 
 | 层 | 落点 | 说明 |
 | --- | --- | --- |
-| 会话管理 | [`internal/service/upload.go`](../internal/service/upload.go) | `uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 是 Service 方法（HTTP 层只搬参数）；会话空闲 10 分钟、或执行等待上传 5 分钟无进展，分别按 `upload_abandoned` 收场（[05 §4.4.3](05-DOWNLOAD.md)） |
+| 会话管理 | [`internal/service/upload.go`](../internal/service/upload.go) | `uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 是 Service 方法（HTTP 层只搬参数）；会话空闲 10 分钟、或执行等待上传 5 分钟无进展，分别按 `upload_abandoned` 收场（[05 §4.4.3](05-DOWNLOAD.md)）；`aborted` 分支按计划级标记收场，`reason` 经 `sanitizeUploadReason` 清洗后只写日志（2026-12-24） |
 | 调度 | [`internal/service/plans_scheduler.go`](../internal/service/plans_scheduler.go) 的 `executeBrowserPlan` | `media_kind = browser` 的计划**不进改路循环**（[05 §4.0](05-DOWNLOAD.md) 的"没有备胎"）；调度侧只等上传、不取字节 |
 | 引擎 | [`internal/media/upload.go`](../internal/media/upload.go) | `Request.BrowserMode` + `Track.LocalPath`：字节已在盘上，只做合并（与 P3 共用 `mergeTracks`）、FFprobe 校验与原子交付；**不出站** |
 | 体积上限 | `media.UploadChunkLimit`（1 MB）/ `UploadTrackLimit`（2.0 GiB）/ `UploadPlanLimit`（8.0 GiB） | [03 §4.6](03-DATA.md) 的数字只在这里定义一次；API 层的 1 MB 请求体例外直接引用它 |
@@ -486,13 +487,13 @@ type Result<T> =
 | `importToEagle` | bool | 否 | → `plans.import_to_eagle`；缺省 `false`（[05 §3.1](05-DOWNLOAD.md) 的默认 0） |
 | `deleteAfterImport` | bool | 否 | → `plans.delete_after_import`；缺省 `false`。`importToEagle = false` 或 Eagle 不可用时**必须**落库为 0（[05 §3.1](05-DOWNLOAD.md)、B-504） |
 
-**扩展实际发送的字段**（[07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan`）：`pageUrl` / `pageTitle` / `thumbnailUrl` / `outputName` / `outputContainer` / `mergeMode` / `route` / `importToEagle` / `deleteAfterImport` / `tabId` / `browserDownloadMode` / `streams[]` / `runtimeHeaders[]`。要点：**来源地址有两套字段名**（扩展发 `pageUrl`，桌面端形态发 `sourceUrl`，两者同义、优先 `sourceUrl`；标题同理，`sourceTitle` 优先于 `pageTitle`）；`thumbnailUrl` / `route` / `tabId` / `browserDownloadMode` **不属于**本类型：封面不进 `plans`（[03 §2.1](03-DATA.md) 没有这一列）；`route` 与 `browserDownloadMode` 的判定归 §2.5 的模式逻辑（路线最终由 Service 按 `mediaKind = browser` 定）；`tabId` 是浏览器侧的一次性句柄，只用于把日志对上"哪一次点击"；`runtimeHeaders[]` 是"每条流一组会话头"的数组形态，合并成每个计划一组（[05 §4.2](05-DOWNLOAD.md)）；请求体解析**容忍未知字段**，因此"扩展先行、文档随后跟进"不会互相阻塞（§2.3.2）。
+**扩展实际发送的字段**（[07 §6.3](07-EXTENSION.md) 的 `eagleBridgeCreatePlan`）：`pageUrl` / `pageTitle` / `thumbnailUrl` / `outputName` / `outputContainer` / `mergeMode` / `route` / `importToEagle` / `deleteAfterImport` / `tabId` / `browserDownloadMode` / `streams[]` / `runtimeHeaders[]`。要点：**来源地址有两套字段名**（扩展发 `pageUrl`，桌面端形态发 `sourceUrl`，两者同义、优先 `sourceUrl`；标题同理，`sourceTitle` 优先于 `pageTitle`）；`thumbnailUrl` / `route` / `tabId` / `browserDownloadMode` **不属于**本类型：封面不进 `plans`（[03 §2.1](03-DATA.md) 没有这一列）；`route` 与 `browserDownloadMode` 的判定归 §2.5 的模式逻辑（路线最终由 Service 按 `mediaKind = browser` 定）；`tabId` 是浏览器侧的一次性句柄，只用于把日志对上"哪一次点击"；`runtimeHeaders[]` 是"每条流一组会话头"的数组形态，合并成每个计划一组（[05 §4.2](05-DOWNLOAD.md)）；元素可带可选的 `extra`（补充头，键为小写头名、不含五个固定头，同名键以固定头为准），形状见 §2.3.2；请求体解析**容忍未知字段**，因此"扩展先行、文档随后跟进"不会互相阻塞（§2.3.2）。
 **`streams` 元素**
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `track` | string | 是 | 轨道标识；取值域与 §2.5 的上传会话键、[03 §2.1.1](03-DATA.md) 的 `stream_plan.track` 是**同一个词**，不在此重复定义 |
-| `kind` | string | 是 | 媒体类型：`video` / `audio`。`main` 轨按其主媒体类型取值（音视频同文件取 `video`，纯音频取 `audio`）——与 [03 §2.1.1](03-DATA.md) 的 `stream_plan.kind` 同一个词 |
+| `kind` | string | 是 | 媒体类型：`video` / `audio` / `subtitle`。`main` 轨按其主媒体类型取值（音视频同文件取 `video`，纯音频取 `audio`）——与 [03 §2.1.1](03-DATA.md) 的 `stream_plan.kind` 同一个词 |
 | `url` | string | 是 | 媒体地址；**只驻留内存**（B-722、[03 §2.1](03-DATA.md)）。合法性按 [05 §3.2](05-DOWNLOAD.md) 的创建期校验 |
 | `quality` | string | 否 | 该轨的画质标签；无档位时为空字符串 |
 | `container` | string | 否 | 该轨的容器 / 扩展名（取值域见 [03 §3.3](03-DATA.md)）；缺省时按 `outputContainer` |
@@ -660,7 +661,7 @@ type Result<T> =
 | `tools` | `MediaToolHealth[]` | 按固定顺序给出四项：名称、版本、是否就绪（**无 Path**） |
 | `systemProxyEnabled` | bool | Windows 系统代理是否启用（现场读数，**不含地址与 PAC URL**） |
 | `fetchProxyMode` | string | 本次取字节的代理路径：`system` / `direct`（[17 §4.3](17-VERIFICATION.md) 的 `proxy_mode`） |
-| `fetchRedirectPolicy` | string | 本次取字节的重定向策略，当前只有 `same_origin_only` |
+| `fetchRedirectPolicy` | string | 本次取字节的重定向策略，当前只有 `same_registrable_domain` |
 
 `systemProxyEnabled` 是**现场读数**；`fetchProxyMode` 与 `fetchRedirectPolicy` 是引擎**装配期的观测值**（客户端那时构造，之后不再重读）——用户中途改代理时两者会不同，界面按后端给的值显示，不自行推断。
 

@@ -28,12 +28,16 @@ G.OptionLists = {
     Ext: [
         "flv", "hlv", "f4v", "mp4", "mp3", "wma", "wav", "m4a", "webm",
         "ogg", "ogv", "mov", "mkv", "m4s", "m3u8", "m3u", "mpeg", "avi",
-        "wmv", "asf", "movie", "divx", "mpeg4", "vid", "aac", "mpd", "weba", "opus"
+        "wmv", "asf", "movie", "divx", "mpeg4", "vid", "aac", "mpd", "weba", "opus",
+        // 字幕扩展名：与 candidate-logic 的 `role: "subtitle"` 同一套（旁挂交付，不并入合并）。
+        "srt", "vtt", "ass", "ssa", "ttml"
     ].map(ext => ({ ext, size: 0, operator: ">=", unit: "KB", state: true })),
     Type: [
         "audio/*", "video/*", "application/ogg", "application/vnd.apple.mpegurl",
         "application/x-mpegurl", "application/mpegurl", "application/octet-stream-m3u8",
-        "application/dash+xml", "application/m4s"
+        "application/dash+xml", "application/m4s",
+        // 字幕按**精确** MIME 放行：`CheckType` 会先试 `text/*`，不要加它（那会把所有文本响应收进来）。
+        "text/vtt", "application/x-subrip", "text/x-ssa", "application/ttml"
     ].map(type => ({ type, size: 0, operator: ">=", unit: "KB", state: true })),
     // 正则规则默认全部关闭（`state: false`）。旧版在这里预置了若干站点 CDN
     // 形态的规则（B 站直播分片、Instagram/Facebook 字节分片）。按 07 §2，
@@ -133,6 +137,8 @@ chrome.storage.onChanged.addListener(function (changes) {
     if (value.Regex) G.Regex = compileRegexRules(value.Regex);
     if (value.blockUrl) G.blockUrl = compileBlockedUrls(value.blockUrl);
     if (value.sidePanel !== undefined) {
+        // 侧边栏不参与下面的通用回写（它只影响面板行为），但 `getButtonState` 要读当前值。
+        G.sidePanel = Boolean(value.sidePanel);
         chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: Boolean(value.sidePanel) });
     }
     for (const [key, item] of Object.entries(value)) {

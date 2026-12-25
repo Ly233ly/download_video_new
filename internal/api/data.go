@@ -171,6 +171,13 @@ type createPlanRuntimeHeaders struct {
 	UserAgent     string `json:"user-agent"`
 	Authorization string `json:"authorization"`
 	Cookie        string `json:"cookie"`
+
+	// Extra 是这组会话头**之外**的补充头（键为小写头名，值原样透传）。
+	//
+	// 扩展承诺它**不含**上面五个固定头；服务端不靠这个承诺：同名键一律忽略
+	// （见 [fixedRuntimeHeaderKeys] 与 `effectiveHeaders`）。它与固定头同属
+	// 会话上下文，**仅内存**、不落盘、不进日志（B-303 / B-722）。
+	Extra map[string]string `json:"extra,omitempty"`
 }
 
 // toServiceRequest 把传输结构映射成 Service 的创建入参。
@@ -386,10 +393,12 @@ func (b createPlanBody) onlySubtitleTrack() bool {
 // **没有 URL 的流被跳过**（轨道描述里没有地址也行，但一条"连地址都没有"的流
 // 无法下载，留着只会让 `validateTracks` 的轨道数与实际可取回的轨数不一致）。
 //
-// `Track` 取值域是 [03 §2.1.1] 的 `main` / `video` / `audio`：
+// `Track` 取值域是 [03 §2.1.1] 的 `main` / `video` / `audio` / `subtitle`：
 //   - 单条流 → `main`（[03 §2.1.1] 的单轨形态）；
-//   - 多条流 → `video` / `audio`，字幕轨沿用 `audio`——[03 §2.1.1] 没有
-//     `subtitle` 这个 track 取值，`Kind` 才是流类型（`subtitle`）。
+//   - 多条流 → `video` / `audio` / `subtitle`，字幕轨**独立成轨**（不再沿用
+//     `audio`）：[04 §2.5] 的中转会话键是 `planId + track`，与音频同名会撞车。
+//     库里已有的旧计划（`track = audio` + `kind = subtitle`）仍按 `Kind` 识别
+//     为字幕轨（见 `internal/media` 的 `isSubtitleTrack`），旧数据不失效。
 //
 // 顺序按扩展给出的 `clientIndex` 稳定排序，保证"同样的选择两次提交得到同样的
 // `stream_plan`"（[03 §5] 的可复现要求）。
@@ -464,15 +473,24 @@ func streamKind(stream createPlanStream) string {
 	}
 }
 
-// trackRole 把 `Kind` 映射成 [03 §2.1.1] 的 `Track` 取值域。
+// trackRole 把 `Kind` 映射成 [03 §2.1.1] 的 `Track` 取值域：
+// 单流 → `main`；多流 → `video` / `audio` / `subtitle`。
+//
+// 多流计划里字幕**必须**是独立轨道：它与音频共用 `audio` 这个名字时，
+// [04 §2.5] 的中转会话键 `planId + track` 会撞车——字幕要么被音频覆盖，
+// 要么被当成"已复用的同一条轨"丢掉。
 func trackRole(kind string, multi bool) string {
 	if !multi {
 		return "main"
 	}
-	if kind == "audio" || kind == "subtitle" {
+	switch kind {
+	case "audio":
 		return "audio"
+	case "subtitle":
+		return "subtitle"
+	default:
+		return "video"
 	}
-	return "video"
 }
 
 // normalizeContainer 把流的扩展名归一成 [03 §3.3] 的容器取值域。
@@ -492,15 +510,40 @@ func normalizeContainer(extension string) string {
 	}
 }
 
+// fixedRuntimeHeaderKeys 是 `runtimeHeaders[]` 的五个固定头名（小写）。
+//
+// `extra` 里出现其中任何一个都**忽略**：固定字段优先（[04 §2.3.2]），
+// 凭据头（Cookie / Authorization）更不允许被补充头悄悄改写。
+var fixedRuntimeHeaderKeys = map[string]bool{
+	"referer":       true,
+	"origin":        true,
+	"user-agent":    true,
+	"authorization": true,
+	"cookie":        true,
+}
+
 // effectiveHeaders 合并两处会话头：平铺的 `headers` 与扩展形态的
 // `runtimeHeaders[]`（后者先铺，前者覆盖——显式平铺形态优先）。
 //
 // 合并而不是"取第一条"：扩展对每条流各带一组头，而 Service 的凭据边界是
 // **每个计划一组**（[05 §4.2]）。键名统一小写，与 `eagleBridgePrivateHeaders`
 // 的放行名单一致；空值不写入，避免用空串覆盖掉可用的值。
+//
+// `runtimeHeaders[].extra` 的补充头先铺、固定头后写，并且同名键直接忽略
+// （[fixedRuntimeHeaderKeys]）。补充头**不**为了塞进预算而被丢弃或截断：
+// 6 KB 预算与 `headers_too_large` 仍由下游按 [05 §4.2] 判定。
 func (b createPlanBody) effectiveHeaders() map[string]string {
 	merged := make(map[string]string, len(b.Headers)+len(b.RuntimeHeaders)+1)
 	for _, runtime := range b.RuntimeHeaders {
+		for key, value := range runtime.Extra {
+			name := strings.ToLower(strings.TrimSpace(key))
+			if name == "" || fixedRuntimeHeaderKeys[name] {
+				continue
+			}
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				merged[name] = trimmed
+			}
+		}
 		for key, value := range map[string]string{
 			"referer":       runtime.Referer,
 			"origin":        runtime.Origin,

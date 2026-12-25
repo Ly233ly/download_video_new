@@ -365,7 +365,48 @@ func (d *Downloader) fetchSubtitle(
 // 为了一个附加物把整次尝试判成失败，只会让用户重下一遍已经拿到的媒体。
 // 失败只留一条 WARN（临时产物仍留原处，由缓存清理按保留期回收）。
 func (d *Downloader) attachSubtitles(req Request, dirs workDirs, result *Result) {
-	artifact := dirs.subtitle
+	d.deliverSubtitle(req, dirs.subtitle, result)
+}
+
+// attachTrackSubtitles 把**轨道形态**的字幕轨（[Request.Tracks] 里 `Kind = subtitle`
+// 的那些，见 [isSubtitleTrack]）旁挂交付到主文件旁边（[05 §4.3]）。
+//
+// 与 [attachSubtitles] 是同一条路：基名跟随主文件的最终名字、失败只记 WARN。
+// 区别只在字节来源——这些字幕是 P3 各自取回的轨或 P6 中转的轨，**已经在盘上**，
+// 不需要再出站取一次；轨道上没有语言标签，按 [subtitleLangFallback] 记 `und`。
+func (d *Downloader) attachTrackSubtitles(req Request, tracks []Track, paths []string, result *Result) {
+	for index, track := range tracks {
+		if index >= len(paths) || strings.TrimSpace(paths[index]) == "" {
+			continue
+		}
+		size, err := fileSizeOf(paths[index])
+		if err != nil {
+			slog.Warn("字幕轨不可读，跳过旁挂交付",
+				"component", "download", "event", "subtitle_track_unreadable",
+				"plan_id", req.PlanID)
+			continue
+		}
+		d.deliverSubtitle(req, &subtitleArtifact{
+			language: subtitleLabel(""),
+			ext:      trackSubtitleExt(track),
+			staging:  paths[index],
+			bytes:    size,
+		}, result)
+	}
+}
+
+// trackSubtitleExt 取字幕轨旁挂名的扩展名：声明的容器 / 地址后缀优先，
+// 都挑不出白名单值时回落 `vtt`（与 [subtitleExt] 同一条判据）。
+func trackSubtitleExt(track Track) string {
+	if ext := subtitleExtOf(track.URL, track.Container); ext != "" {
+		return ext
+	}
+	return "vtt"
+}
+
+// deliverSubtitle 交付一条已落盘的旁挂字幕；失败只记 WARN、不改判整次下载
+// （理由见 [attachSubtitles]）。
+func (d *Downloader) deliverSubtitle(req Request, artifact *subtitleArtifact, result *Result) {
 	if artifact == nil || result == nil || strings.TrimSpace(result.FinalPath) == "" {
 		return
 	}

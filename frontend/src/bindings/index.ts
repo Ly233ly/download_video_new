@@ -979,7 +979,7 @@ export interface MediaHealth {
   systemProxyEnabled?: boolean;
   /** 本次取字节的代理路径（`system` / `direct`）；缺失即「未接入」。 */
   fetchProxyMode?: string;
-  /** 本次取字节的重定向策略（当前只有 `same_origin_only`）；缺失即「未接入」。 */
+  /** 本次取字节的重定向策略（当前只有 `same_registrable_domain`）；缺失即「未接入」。 */
   fetchRedirectPolicy?: string;
 }
 

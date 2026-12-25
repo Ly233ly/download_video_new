@@ -119,11 +119,11 @@ queued ──► running：phase（downloading → merging → validating）随�
 
 | 提示 | 观察到的 | 降级到 |
 | --- | --- | --- |
-| `direct` | 响应 `Content-Type` 是清单类型，或**同源**重定向后地址落在 [03 §3.3](03-DATA.md) 的清单扩展名上 | **P2**（用该清单地址；发生重定向时用重定向后的地址） |
+| `direct` | 响应 `Content-Type` 是清单类型，或**跟随重定向后**（同注册域内，见 §4.1）地址落在 [03 §3.3](03-DATA.md) 的清单扩展名上 | **P2**（用该清单地址；发生重定向时用重定向后的地址） |
 | `direct` | 响应 `Content-Type` 是 `text/html` | **P4**（用 `source_url`） |
 | `hls` / `dash` | 清单无法解析，且尚未写入任何字节 | **P4**（用 `source_url`） |
 
-跨源重定向仍按 §4.1 **中止并报错**，不构成降级。
+跨注册域、换 scheme、换端口的重定向仍按 §4.1 **中止并报错**，不构成降级。
 
 **禁止降级的情况**：
 
@@ -171,8 +171,9 @@ queued ──► running：phase（downloading → merging → validating）随�
 | 进度 | 基于 `downloaded_bytes / total_bytes`；无 `Content-Length` 时用阶段语义，**不伪造百分比** |
 | 断点 | 支持 `Range`；服务器不支持时从头下载 |
 | 状态码 | 200 全量、206 分段、416 范围无效时回退全量 |
+| 截断判据（2026-12-24） | 响应声明了长度而实际读少了即判截断，**判据必须与引擎返回的累计落盘长度同口径**（累计长度含续传起点，不是本次读到的字节数）：206 续传时 `Content-Length` 只是**本次分段**，应有总长 = 续传起点 + 本次分段长度，`Content-Range` 给了文件总长就**优先用文件总长**（那是服务端对整个文件的声明）；非追加（200，或 `bytes=0-` 的 206）直接用 `Content-Length`；`Content-Length < 0`（长度未知）时**不得**凭长度判截断，只能靠连接错误 / EOF。读短时**保留分片**（它就是下次续传的起点）并失败，**不交付残缺文件**——旧判据拿累计长度去比本次分段长度，只有短读超过续传起点才会被发现，续传起点越大漏检窗口越大，而结构校验拦不住 moov 在前的残缺 MP4，于是残缺文件被标记为已完成。取舍：对「返回有界子段而非到文件尾」的 CDN，本判据会判截断并失败——宁可失败也不静默交付残缺文件 |
 | 磁盘满 | 报 `disk_full`，清理本次临时产物，状态转 `failed`（不自动重试，释放空间后可手动重试） |
-| 重定向 | **只允许同源跟随**——scheme + host + **port** 三者都相同；跨源一律**中止并报错**（报 `download_redirect_cross_origin`，不可重试，§7.2）。**不得**依赖 `net/http` 的默认检查：它只比主机名、**忽略端口**，于是 `127.0.0.1:8080 → 127.0.0.1:9090` 会把 `Authorization` / `Cookie` 原样带走（B-304 的落点）。选"报错"而不是"剥离凭据后继续跟随"：后者会让「地址其实指向别处」被静默降级掩盖，而那种情况更可能是链接被改写，值得可见地失败（README 设计原则：不静默降级） |
+| 重定向 | **只允许同注册域跟随**（2026-12-24 起，[ADR-007](adr/ADR-007-redirect-same-registrable-domain.md)）：scheme 相同 + 端口相同 + **可注册域（eTLD+1，`golang.org/x/net/publicsuffix`）相同**；主机名不同时**必须剥离** `Cookie` / `Authorization` / `Proxy-Authorization`；**IP 字面量主机仍要求主机完全相同**（不做 eTLD+1 归并）。跨注册域、换 scheme、换端口一律**中止并报错**（报 `download_redirect_cross_origin`，不可重试，§7.2），错误码与 `blocked_local_target` 判定均不变。**不得**依赖 `net/http` 的默认检查：它只比主机名、**忽略端口**，于是 `127.0.0.1:8080 → 127.0.0.1:9090` 会把 `Authorization` / `Cookie` 原样带走（B-304 的落点）。仍选「中止报错」而不是「剥离凭据后**无条件**跟随」：后者会让「地址其实指向别处」被静默降级掩盖（README 设计原则：不静默降级）——只有**同注册域内**才允许剥离凭据后跟随 |
 | 请求头 | 必带 `Accept: */*` 与 `Accept-Encoding: identity;q=1, *;q=0`（浏览器媒体请求同款；扩展已给同名头时不覆盖）。**若首次请求被 403**，补 `Range: bytes=0-` 重试一次（日志事件 `direct_range_retry`）——部分 CDN（如 `xpccdn`）把不带 `Range` 的请求当成非播放器/非媒体请求直接拒绝；浏览器 `<video>` 发媒体请求总是带 `Range`，所以这是"按播放器方式请求"。401 等其它拒绝**不重试**（避免掩盖真正的权限问题）；正常 CDN 首次即成功，零额外请求 |
 
 ### 4.2 页面解析（P4）
@@ -181,10 +182,11 @@ queued ──► running：phase（downloading → merging → validating）随�
 | --- | --- |
 | 工具 | 固定版本 yt-dlp + Deno |
 | 凭据 | 页面 Cookie / Authorization **只用于解析** |
-| 禁止 | 不得把页面凭据转发给**不同主机**的媒体 CDN（B-304） |
+| 禁止 | 不得把页面凭据转发给**不同主机**的媒体 CDN（B-304 正文不变）。2026-12-24 起的落点：跨主机时**剥离** `Cookie` / `Authorization` / `Proxy-Authorization`，且**只在同注册域内跟随**（[ADR-007](adr/ADR-007-redirect-same-registrable-domain.md)）；跨注册域、换 scheme、换端口仍中止并报 `download_redirect_cross_origin` |
 | 请求头预算 | 传给 FFmpeg 的 HTTP 头总量不得超过 **6 KB**（沿用旧项目实测值），超限报 `headers_too_large` |
 | 传递方式 | 经受限临时文件或 stdin，**禁止**放命令行 |
 | 失败码 | `page_resolve_failed`（可重试，§7.1）、`page_media_unavailable`（页面确实没有可用媒体，重试是同样的结果，不可重试，§7.2） |
+| 去头重试（2026-12-24） | 桌面端 P4 解析**带运行时请求头**失败时，**去掉全部运行时请求头再试一次**（只重试一次，不改站点逻辑）。只在这两类失败时重试：①yt-dlp 非零退出且适配器**没有**翻译出站点错误码；②解析输出**无法理解**。**不重试**：调用方取消、工具超时或启动失败、输出超限被截断、适配器已翻译出站点错误、本来就没有请求头。两次都失败时返回**第一次**的错误并注明两次退出码。扩展侧不变（抖音依赖会话 Cookie）。**这不构成 M10（YouTube 登录会话下载）的修复** |
 | 站点错误翻译 | 若站点适配器为当前页面声明了错误映射（[14 §5](14-SITE-ADAPTERS.md) 的 `errors`），解析失败时报**声明里的码与文案**（例如抖音的 `douyin_session_expired`「抖音需要当前浏览器的新鲜会话，请刷新抖音页面后重试」）；未声明映射时仍报 `page_resolve_failed`。映射出的码**按不可重试处理**——它的存在就是为了告诉用户"这件事需要你自己做一步"。声明是随程序分发的公开内容（A-111 禁止其中出现 Cookie、签名 URL、抓包原文），所以文案可以展示；解析工具的**原始输出不得**进入错误文本、日志或数据库（B-722、§7.4） |
 
 ### 4.3 字幕
@@ -211,7 +213,7 @@ queued ──► running：phase（downloading → merging → validating）随�
 | 范围请求 | 被中断后先用 `Range` 尝试续取；服务端不支持时整轨重取 |
 | 上传 | 按 [04 §2.5](04-INTERFACES.md) 的顺序分片；`offset` 以桌面端返回值为准 |
 | 进度 | 以**已上传字节 / 声明总字节**估算，只用于扩展弹窗内的过程显示 |
-| 结束 | 完成后发 `DELETE ... complete`；用户取消发 `DELETE ... aborted` |
+| 结束 | 完成后发 `DELETE ... complete`；用户取消**或任何失败**（取源站被拒、地址失效、续传越界、分片报错）都**立刻**发 `DELETE ... aborted`（可带脱敏 `reason`），**不得**静默等桌面端超时（2026-12-24） |
 | 禁止 | 扩展对中转文件**不得**做哈希、去重或格式校验——这些只在工具链中做 |
 
 **4.4.2 桌面端职责**
@@ -228,7 +230,7 @@ queued ──► running：phase（downloading → merging → validating）随�
 
 | 情况 | 处置 |
 | --- | --- |
-| 扩展报告 `aborted` | 清理该计划临时文件，plan 转 `failed`，错误码 `upload_aborted` |
+| 扩展报告 `aborted` | 清理该计划临时文件，plan 转 `failed`，错误码 `upload_aborted`。**扩展侧任何轨道失败都必须立刻上报**（不再静默等 5 分钟超时）；可选 `reason` 只进日志（清洗规则见 [04 §2.5](04-INTERFACES.md)）；**没有会话的轨道**上报 `aborted` 同样让计划立即失败（2026-12-24） |
 | 空闲超时（无分片到达） | 同上，错误码 `upload_abandoned` |
 | `complete` 时字节数不足或超额 | 保留临时文件，错误码 `upload_incomplete`，允许重发缺失分片 |
 | 用户点停止 | 桌面端先置 `canceled` 并关闭上传会话，再忽略后续分片（B-308 优先于完成回调） |
@@ -258,8 +260,9 @@ queued ──► running：phase（downloading → merging → validating）随�
 
 **4.4.5 实现状态**（2026-10-17）
 
-- 会话与准入：`internal/service/upload.go`（`uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 为 Service 方法；轨道路径由 `media.UploadTrackPath` 唯一给出：`temp/<plan_id>/main.bin` 或 `<video|audio>.bin`）；HTTP：`internal/api/upload.go`（三端点，请求体上限 1 MB，流式落盘）；引擎：`internal/media/upload.go`（`Request.BrowserMode` + `Track.LocalPath`，**不出站**，复用 `mergeTracks` / `validate` / `deliverFile`）。
+- 会话与准入：`internal/service/upload.go`（`uploadRegistry` 按 `planId + track` 持有会话；`UploadBegin` / `UploadChunk` / `UploadFinish` 为 Service 方法；轨道路径由 `media.UploadTrackPath` 唯一给出：`temp/<plan_id>/<键>.bin`）。**轨道键规则（2026-12-24）**：桌面端 `uploadTrackKeys` 与扩展 `eagleBridgeTrackKeys` 是同一份规则的镜像——**基名**（字幕恒 `subtitle`；其余轨道只有一条时恒 `main`，多条时 `audio` 归 `audio`、其余含未知 role 一律 `video`）+ **按出现顺序编号**（第 1 次是基名本身，第 n 次是 `基名 + n`）+ **一次调用内两两不同**。两条轨算出同一个键就是静默交付错文件（共用同一个会话与同一个落盘文件），因此键**必须**唯一；扩展侧白名单放行四个基名各自带可选数字后缀；HTTP：`internal/api/upload.go`（三端点，请求体上限 1 MB，流式落盘）；引擎：`internal/media/upload.go`（`Request.BrowserMode` + `Track.LocalPath`，**不出站**，复用 `mergeTracks` / `validate` / `deliverFile`）。
 - 调度：`internal/service/plans_scheduler.go` 的 `executeBrowserPlan`——`media_kind = browser` 的计划只等待上传，**不进改路循环**（§4.0"没有备胎"），结束后释放会话；等待上限：会话空闲 **10 分钟** → `upload_abandoned`，执行等待 **5 分钟**无进展 → 同上。
+- 失败上报（2026-12-24）：扩展 `eagleBridgeRunUpload` 的 catch 路径与 `upload_source_lost` 早返回都**立刻** `DELETE /api/upload { state: "aborted", reason }`（`reason` 由 `eagleBridgeUploadReason` 脱敏：地址→`<url>`、压空白、限长 200；上报本身失败不掩盖原错误）；桌面端 `UploadFinish` 落计划级中止标记、`sanitizeUploadReason` 清洗后**只写日志**，无会话轨道也能让计划立即失败，迟到的中止只记 `upload_abort_ignored`。回归：`tests/js/test_browser_upload_chain.js`、`internal/service/upload_test.go`、`internal/api/upload_test.go`。
 - 一处实现细化：`upload_offset_mismatch` 的当前偏移放在错误对象的 `received` 字段（[04 §2.4](04-INTERFACES.md)），扩展从该偏移续传。
 
 ### 4.5 大小上限与代价

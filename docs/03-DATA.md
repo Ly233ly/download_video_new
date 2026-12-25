@@ -94,8 +94,8 @@ CREATE INDEX IF NOT EXISTS idx_plans_due ON plans(next_attempt_at) WHERE status 
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `track` | string | 是 | 轨道标识；取值域与 [04 §2.5](04-INTERFACES.md) 的上传会话键是**同一个词**（`main` / `video` / `audio`），不在此重复定义 |
-| `kind` | string | 是 | 媒体类型：`video` / `audio`。**`main` 轨按主媒体类型取值**——音视频同文件也取 `video`，纯音频才取 `audio`。字幕**不进**本字段——字幕按 [05 §5.3](05-DOWNLOAD.md) 单独下载 |
+| `track` | string | 是 | 轨道标识；取值域与 [04 §2.5](04-INTERFACES.md) 的上传会话键是**同一个词**（`main` / `video` / `audio` / `subtitle`）。多流计划里字幕轨**独立成轨**（取 `subtitle`，不与音频共用 `audio`）——同名会让中转会话键 `planId + track` 撞车；库里已有的旧记录（`track = audio` + `kind = subtitle`）仍按 `kind` 识别为字幕轨，不失效 |
+| `kind` | string | 是 | 媒体类型：`video` / `audio` / `subtitle`。**`main` 轨按主媒体类型取值**——音视频同文件也取 `video`，纯音频才取 `audio`。字幕轨取 `subtitle`：它**旁挂交付**（[05 §4.3](05-DOWNLOAD.md)），不并入音视频合并；清单与页面解析出的文本轨仍按 [05 §5.3](05-DOWNLOAD.md) 单独下载 |
 | `quality` | string | 否 | 可读画质标签（如 `1080p`）；没有档位概念时用空字符串。**必须是可读文本**，不得塞入 URL 或键 |
 | `container` | string | 否 | 该轨的容器 / 扩展名，取值域见 §3.3；单轨时应与 `output_container` 一致 |
 

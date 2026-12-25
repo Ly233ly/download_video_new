@@ -59,8 +59,12 @@ const (
 	CodeDownloadFailed Code = "download_failed"
 	// CodeDiskFull：磁盘满。清理本次临时产物后转 `failed`，**不自动重试**（[05 §4.1]）。
 	CodeDiskFull Code = "disk_full"
-	// CodeRedirectCrossOrigin：取字节过程中的 HTTP 重定向因**跨源**（scheme、host、
-	// port 任一不同）被 [sameHostRedirectOnly] 拒绝而中止（[05 §4.1]、[17 §4.2.1]）。
+	// CodeRedirectCrossOrigin：取字节过程中的 HTTP 重定向因**越出重定向边界**被
+	// [sameHostRedirectOnly] 拒绝而中止（[05 §4.1]、[17 §4.2.1]、ADR-007）。
+	//
+	// 边界不是"同源"：scheme 或有效端口与初始请求不同，或主机名既不相同也不属于
+	// 同一个可注册域（eTLD+1），才算越界。抖音 CDN 在 douyinvod.com 各主机之间的
+	// 302 属同一注册域，不该被拒（docs/17 的 K36）。
 	//
 	// 不可重试（[05 §7.2]）：这是安全策略的主动拒绝，重试只会再被拒绝一次；
 	// 把它与普通网络失败分开，用户才看得到"地址跳向了别处"而不是"网络不好"。
@@ -276,9 +280,9 @@ func RetryableError(err error) bool {
 // 字段名与取值域以 [17 §4.3] 为准；两个值都**刻意是稳定枚举**：日志按它们
 // 聚合与告警，自由文本会让聚合失效。两者都不得是空串或 unknown。
 const (
-	// RedirectPolicySameOrigin 是当前唯一的重定向策略名——只允许同源跟随
-	// （[05 §4.1]、B-304）。新增策略必须先改 05 的策略描述再改这里。
-	RedirectPolicySameOrigin = "same_origin_only"
+	// RedirectPolicySameOrigin 是当前唯一的重定向策略名——只允许在**同注册域（eTLD+1）内**跟随
+	// （[05 §4.1]、ADR-007）。新增策略必须先改 05 的策略描述再改这里。
+	RedirectPolicySameRegistrableDomain = "same_registrable_domain"
 	// ProxyModeSystem 表示本次取字节经过 Windows 系统代理（B-314）。
 	ProxyModeSystem = "system"
 	// ProxyModeDirect 表示本次取字节直连：系统代理未启用、读取失败退化为直连，
@@ -290,10 +294,10 @@ const (
 // （[17 §4.3]）。
 //
 // 它只有两个**稳定枚举**值，刻意不含 URL、重定向目标、代理地址与请求头
-// （B-722 / [12 §3.3]）：跨源重定向的排错只需要知道"策略是同源、走了哪条
+// （B-722 / [12 §3.3]）：重定向边界的排错只需要知道"策略是同源、走了哪条
 // 代理路径"，不需要知道具体主机——后者正是日志里不该出现的东西。
 type FailureObservability struct {
-	// RedirectPolicy 是本次取字节生效的重定向策略，取值见 [RedirectPolicySameOrigin]。
+	// RedirectPolicy 是本次取字节生效的重定向策略，取值见 [RedirectPolicySameRegistrableDomain]。
 	RedirectPolicy string
 	// ProxyMode 是本次取字节的代理路径，取值见 [ProxyModeSystem] / [ProxyModeDirect]。
 	ProxyMode string
@@ -303,11 +307,11 @@ type FailureObservability struct {
 //
 // R1 要求每条 event=download_failed 都带这两个字段且不允许空串/unknown：
 // 构造期（[New]）与记录期（[logFailure]）都走这一处，调用方漏传也漏不掉。
-// 未知重定向策略只有同源一种（新增策略要先改 [05 §4.1]）；
+// 未知重定向策略只有同注册域一种（新增策略要先改 [05 §4.1]）；
 // 未知代理模式按直连处理——没有注入就等于没有"经系统代理"这条路径。
 func (o FailureObservability) normalized() FailureObservability {
-	if o.RedirectPolicy != RedirectPolicySameOrigin {
-		o.RedirectPolicy = RedirectPolicySameOrigin
+	if o.RedirectPolicy != RedirectPolicySameRegistrableDomain {
+		o.RedirectPolicy = RedirectPolicySameRegistrableDomain
 	}
 	if o.ProxyMode != ProxyModeSystem {
 		o.ProxyMode = ProxyModeDirect

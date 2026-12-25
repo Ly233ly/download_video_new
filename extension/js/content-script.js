@@ -493,15 +493,46 @@
         return background ? [background] : [];
     }
 
+    /**
+     * 上游数据自带的 DRM 信号：`drm` / `pssh` / `keySystem` 任一为真值即置真。
+     * 真值判据与候选逻辑的 `pagePathFlag` / `intrinsicDrmSignal` 同一套：`true` / 非空（trim 后）
+     * 字符串 / 非零数字 / 非空数组才算命中；**对象值（含空对象）不算命中**，复杂结构一律交给
+     * 声明的 `drmPaths` 表达。
+     * 没有这些字段就保持 false —— 绝不无中生有（与声明通道的静默降级同口径）。
+     */
+    function upstreamDrmSignal(...sources) {
+        for (const source of sources) {
+            if (!source || typeof source !== "object") continue;
+            let keys;
+            try {
+                keys = Object.keys(source);
+            } catch (_error) {
+                continue;
+            }
+            for (const key of keys) {
+                const name = String(key).toLowerCase();
+                if (name !== "drm" && name !== "pssh" && name !== "keysystem") continue;
+                const value = source[key];
+                if (value === true) return true;
+                if (typeof value === "string" && value.trim()) return true;
+                if (typeof value === "number" && value !== 0) return true;
+                if (Array.isArray(value) && value.length) return true;
+            }
+        }
+        return false;
+    }
+
     function discoverStructuredPageResolver(logic) {
         const videoUrlMeta = metadataContent('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]');
-        const pageUrl = logic?.chooseStructuredVideoPageUrl?.(location.href, {
+        // 结构化信号对象：既是地址推导的入参，也是这条通道的"上游数据"（DRM 信号只从它透传）。
+        const structuredSignals = {
             ogType: metadataContent('meta[property="og:type"]'),
             twitterCard: metadataContent('meta[name="twitter:card"]'),
             canonicalUrl: metadataContent('meta[property="og:url"], link[rel="canonical"]'),
             playerUrl: metadataContent('meta[name="twitter:player"]'),
             videoUrl: videoUrlMeta
-        }) || "";
+        };
+        const pageUrl = logic?.chooseStructuredVideoPageUrl?.(location.href, structuredSignals) || "";
         if (!pageUrl) return false;
         const duration = Number(metadataContent('meta[property="video:duration"], meta[property="og:video:duration"]')) || 0;
         // 证据门槛（2026-12-05）：抖音精选这类页面会命中 `chooseStructuredVideoPageUrl`
@@ -547,7 +578,7 @@
                 groupKey,
                 qualitySource: "structured_page_metadata",
                 separateAv: true,
-                drm: false
+                drm: upstreamDrmSignal(structuredSignals)
             }
         }, () => { void chrome.runtime.lastError; });
         return true;
@@ -901,7 +932,7 @@
                         groupKey,
                         qualitySource: "desktop_page_resolver",
                         separateAv: true,
-                        drm: false
+                        drm: upstreamDrmSignal(video, plan, declaredMetadata[plan.index])
                     }
                 }, () => { void chrome.runtime.lastError; });
                 continue;
@@ -938,7 +969,7 @@
                     groupKey,
                     qualitySource: "desktop_page_resolver",
                     separateAv: true,
-                    drm: false
+                    drm: upstreamDrmSignal(video, plan, declaredMetadata[plan.index])
                 }
             }, () => { void chrome.runtime.lastError; });
         }
@@ -958,6 +989,131 @@
     const _pageApiAttempts = new Map();
     const _pageApiDone = new Set();
     const _pageApiAttemptCap = 2;
+
+    // ——— 页面取数请求的发送闸门（同一时刻只允许一个在飞 + 自适应退避）———
+    //
+    // 背景侧每收到一次取数请求就要 executeScript 进页面主世界读全量数据；DOM 抖动
+    // （250ms 去抖）会让它被反复触发。这里收口成三层：
+    // - 在飞：未收到应答前不再发；排队中的请求共用同一次发送的应答；
+    // - 间隔：两次发送至少间隔 `intervalMs`。初始 1000ms；应答失败（含 in_flight /
+    //   throttled / circuit_open）或这次没有新增候选时 ×2（上限 30000ms）；有新增候选、
+    //   页面地址变化、声明（globals / scriptMarkers / jsonScripts）变化时打回 1000ms；
+    // - 兜底：应答迟迟不来时按失败收尾，避免闸门永久卡死。
+    // 间隔下限恒为 1000ms —— 无论 DOM 怎么抖，绝不超过每秒一次。
+    const PAGE_DATA_COLLECT_MIN_INTERVAL_MS = 1000;
+    const PAGE_DATA_COLLECT_MAX_INTERVAL_MS = 30000;
+    const PAGE_DATA_COLLECT_TIMEOUT_MS = 60000;
+    var _pageDataCollectInFlight = false;
+    var _pageDataCollectIntervalMs = PAGE_DATA_COLLECT_MIN_INTERVAL_MS;
+    var _pageDataCollectLastAt = 0;
+    var _pageDataCollectDeclarationKey = "";
+    var _pageDataCollectPageUrl = "";
+    var _pageDataCollectDeclaration = null;
+    var _pageDataCollectTimer = null;
+    var _pageDataCollectWaiters = [];
+
+    /** 声明的取数入口指纹：globals / scriptMarkers / jsonScripts 变了就算"声明变了"。 */
+    function pageDataDeclarationKey(declaration) {
+        if (!declaration) return "";
+        try {
+            return JSON.stringify([
+                declaration.globals || [],
+                declaration.scriptMarkers || [],
+                declaration.jsonScripts || []
+            ]);
+        } catch (_error) {
+            return "";
+        }
+    }
+
+    /**
+     * 请求一次页面取数。允许发就立刻发；已有在飞或未到间隔就排队，到点（或在飞那次
+     * 应答回来后）再评估。`onResponse(response, failed)` 在这次发送的应答回来时调用，
+     * 返回 true 表示"这次有新增候选"（闸门据此决定退避还是复位）。
+     */
+    function requestPageDataCollect(declaration, onResponse) {
+        _pageDataCollectDeclaration = declaration;
+        const key = pageDataDeclarationKey(declaration);
+        const url = String(location.href || "");
+        if (key !== _pageDataCollectDeclarationKey || url !== _pageDataCollectPageUrl) {
+            _pageDataCollectDeclarationKey = key;
+            _pageDataCollectPageUrl = url;
+            _pageDataCollectIntervalMs = PAGE_DATA_COLLECT_MIN_INTERVAL_MS;
+        }
+        if (typeof onResponse === "function") _pageDataCollectWaiters.push(onResponse);
+        if (_pageDataCollectInFlight || _pageDataCollectTimer) return;
+        const waitMs = _pageDataCollectIntervalMs - (Date.now() - _pageDataCollectLastAt);
+        if (waitMs > 0) {
+            _pageDataCollectTimer = setTimeout(() => {
+                _pageDataCollectTimer = null;
+                flushPageDataCollect();
+            }, waitMs);
+            return;
+        }
+        flushPageDataCollect();
+    }
+
+    /** 发一次取数请求，并把这批等待者交给同一个应答。 */
+    function flushPageDataCollect() {
+        const declaration = _pageDataCollectDeclaration;
+        if (!declaration) return;
+        const waiters = _pageDataCollectWaiters.splice(0, _pageDataCollectWaiters.length);
+        _pageDataCollectInFlight = true;
+        _pageDataCollectLastAt = Date.now();
+        let settled = false;
+        const finish = (response, failed) => {
+            if (settled) return;
+            settled = true;
+            try { clearTimeout(timeout); } catch (_error) { /* 已触发 */ }
+            _pageDataCollectInFlight = false;
+            let progressed = false;
+            for (const waiter of waiters) {
+                try {
+                    if (waiter(response, failed) === true) progressed = true;
+                } catch (_error) { /* 单个等待者出错不影响其它等待者与闸门状态 */ }
+            }
+            _pageDataCollectIntervalMs = progressed
+                ? PAGE_DATA_COLLECT_MIN_INTERVAL_MS
+                : Math.min(PAGE_DATA_COLLECT_MAX_INTERVAL_MS, _pageDataCollectIntervalMs * 2);
+            if (_pageDataCollectWaiters.length) requestPageDataCollect(_pageDataCollectDeclaration, null);
+        };
+        const timeout = setTimeout(() => finish(null, true), PAGE_DATA_COLLECT_TIMEOUT_MS);
+        try {
+            chrome.runtime.sendMessage({
+                Message: "collectPageData",
+                globals: declaration.globals,
+                scriptMarkers: declaration.scriptMarkers,
+                jsonScripts: declaration.jsonScripts
+            }, function (response) {
+                const failed = Boolean(chrome.runtime.lastError) || !response || response.ok !== true;
+                finish(response, failed);
+            });
+        } catch (_error) {
+            finish(null, true);
+        }
+    }
+
+    /**
+     * 候选的 `mime`：按声明的 role 推导。字幕候选**不得**带 `video/*`（否则会被当成视频轨
+     * 参与分轨合并），按扩展名给字幕 MIME；音频与视频的既有推导保持不变。
+     */
+    function declaredCandidateMime(candidate) {
+        const role = String((candidate && candidate.role) || "").trim().toLowerCase();
+        if (role === "audio") return "audio/mp4";
+        if (role !== "subtitle") return "video/mp4";
+        // 字幕按扩展名给 MIME：声明的 `extraExt` 优先，其次地址后缀；都判断不了给 text/plain。
+        let extension = String((candidate && candidate.extraExt) || "").trim().toLowerCase().replace(/^\./, "");
+        if (!extension) {
+            try {
+                const match = new URL(String((candidate && candidate.url) || "")).pathname.match(/\.([A-Za-z0-9]{1,8})$/);
+                extension = match ? match[1].toLowerCase() : "";
+            } catch (_error) { extension = ""; }
+        }
+        if (extension === "vtt") return "text/vtt";
+        if (extension === "srt") return "application/x-subrip";
+        if (extension === "ass" || extension === "ssa") return "text/x-ssa";
+        return "text/plain";
+    }
 
     /**
      * 页面内联数据通道（`pageData`，[14 §5.5] / A-121）。
@@ -991,7 +1147,7 @@
         const settle = (pageData) => {
             if (!pageData) {
                 if (!requestWithoutPageData() && onResult) onResult(false);
-                return;
+                return false;
             }
             let candidates = [];
             try {
@@ -1000,9 +1156,12 @@
                 candidates = [];
             }
             const hasAudio = candidates.some(candidate => candidate.role === "audio");
+            // 闸门按"这次有没有新增候选"决定退避还是复位，所以要数真正入列的条数。
+            let added = 0;
             for (const candidate of candidates) {
                 if (!candidate.url || _pageDataSent.has(candidate.url)) continue;
                 _pageDataSent.add(candidate.url);
+                added += 1;
                 const declaredCover = candidate.role === "video" && declaredMetadata
                     ? (Object.values(declaredMetadata).find(entry => entry && entry.cover)?.cover || "")
                     : "";
@@ -1011,7 +1170,7 @@
                     url: candidate.url,
                     href: location.href,
                     extraExt: candidate.extraExt || "",
-                    mime: candidate.role === "audio" ? "audio/mp4" : "video/mp4",
+                    mime: declaredCandidateMime(candidate),
                     requestId: `page-data-${candidate.streamId || _pageDataSent.size}`,
                     requestHeaders: {
                         referer: location.href,
@@ -1040,25 +1199,18 @@
             if (onResult) {
                 onResult(candidates.length > 0 || Boolean(declaration.request && declaration.request.usable));
             }
+            return added > 0;
         };
-        try {
-            chrome.runtime.sendMessage({
-                Message: "collectPageData",
-                globals: declaration.globals,
-                scriptMarkers: declaration.scriptMarkers,
-                jsonScripts: declaration.jsonScripts
-            }, function (response) {
-                if (chrome.runtime.lastError) {
-                    if (onResult) onResult(false);
-                    return;
-                }
-                if (response && response.ok) settle(response.data);
-                else if (!requestWithoutPageData() && onResult) onResult(false);
-            });
-        } catch (_error) {
-            if (onResult) onResult(false);
-            /* 通道不可用即当没有这段声明（A-122）。 */
-        }
+        // 取数请求走闸门：同一时刻只允许一个在飞 + 自适应退避（见上面的闸门说明）。
+        // 应答 `{ ok:false, reason }`（含 in_flight / throttled / circuit_open）按失败静默
+        // 处理：不抛错、不刷日志，交给排队中的下一次请求。
+        requestPageDataCollect(declaration, (response, failed) => {
+            if (failed) {
+                if (!requestWithoutPageData() && onResult) onResult(false);
+                return false;
+            }
+            return settle(response.data) === true;
+        });
     }
 
     /**
@@ -1159,7 +1311,7 @@
                         url: candidate.url,
                         href: location.href,
                         extraExt: candidate.extraExt || "",
-                        mime: candidate.role === "audio" ? "audio/mp4" : "video/mp4",
+                        mime: declaredCandidateMime(candidate),
                         requestId: `page-api-${candidate.streamId || _pageApiSent.size}`,
                         requestHeaders,
                         mediaMeta
@@ -1286,7 +1438,7 @@
                 url: candidate.url,
                 href: location.href,
                 extraExt: candidate.extraExt || "",
-                mime: candidate.role === "audio" ? "audio/mp4" : "video/mp4",
+                mime: declaredCandidateMime(candidate),
                 requestId: `page-hook-${candidate.streamId || _pageHookSent.size}`,
                 requestHeaders,
                 mediaMeta

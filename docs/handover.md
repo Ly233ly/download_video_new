@@ -1,6 +1,6 @@
 # 交接文档：留底下载器 2.0
 
-> **写于**：2026-10-18（2026-12-13 更新：阶段 5 视频号捕获与「导出诊断信息」的部署 / 门禁 / git 状态与 §10 下一步；此前为 2026-12-13、2026-12-02）。本文件记**现场状态与动作**；规范见 `docs/01`~`docs/17`（[CONTEXT.md](../CONTEXT.md) 是入口），与规范冲突以规范为准。
+> **写于**：2026-10-18（2026-12-25 更新：抖音精选直链真机通过、页面占位未通过（K61–K65）、§4.4 / §8 / §10；2026-12-24 更新：P6 失败上报与真机验收 K60、§3 / §4.4 / §9 / §10；2026-12-13 更新：阶段 5 视频号捕获与「导出诊断信息」的部署 / 门禁 / git 状态与 §10 下一步；此前为 2026-12-13、2026-12-02）。本文件记**现场状态与动作**；规范见 `docs/01`~`docs/17`（[CONTEXT.md](../CONTEXT.md) 是入口），与规范冲突以规范为准。
 > **当前状态**：A+B 验证协议、新片场/抖音扩展支持、扩展 UI 16 项、抖音分轨合并等均已完成（证据见 [17-VERIFICATION.md](17-VERIFICATION.md)）；**2026-12-13 新增 §11：视频号「不会捕获」的根因、已定契约与实现清单——接手先看 §11（规范 + 后端 + 前端已实现，自动门禁全绿，**真机未验**）**；其余从 §10 的下一步开始。
 
 ## 1. 三十秒上手
@@ -19,7 +19,7 @@
 | 当前运行 | 以 `%LOCALAPPDATA%\LiudiDownloader\api-port.json` 的 `pid`/`port` 为准；API `http://127.0.0.1:47652` |
 | 数据 / 日志 | `%LOCALAPPDATA%\LiudiDownloader\data.db`、`…\logs\liudi.log`、`…\api-port.json`、`…\debug\`（调试采集） |
 | 产物目录 | `E:\Users\MSI\Downloads\留底下载器\已完成\`（本机 Downloads 重定向到 E 盘；重名加 `(1)`） |
-| 2.0 扩展 ID | **`cfefnmhhollflhbgbdmphgnpeaeipfil`**（`extension/manifest.json` 的 `key` 决定；桌面端白名单只认它） |
+| 2.0 扩展 ID | **`cfefnmhhollflbhgbdmphgnpeaeipfil`**（`extension/manifest.json` 的 `key` 决定；桌面端白名单只认它） |
 | 旧 1.6.1 扩展 ID | `jamblfhgpepkcggnbcobckbgbcidlgia`，**必须停用/移除**（Origin 不在白名单） |
 
 **桌面端 API 握手规则**：① 带正确 `Origin: chrome-extension://cfefnmhhollf…` → 放行；② **不带 Origin** 但带 `X-Liudi-Client: 1` → 放行（扩展 SW 的 CORS-exempt 通道）；③ 其它一律 `403 forbidden_origin`。
@@ -34,7 +34,7 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 | 断点 | 落点 |
 | --- | --- |
 | 扩展 ↔ 桌面端握手 403（SW 跨源请求 CORS-exempt 不带 Origin） | `X-Liudi-Client: 1` 头（`internal/api/constants.go` + `middleware.go`；`extension/js/eagle-bridge.js` 全部请求补头）；测试 `middleware_test.go` |
-| B 站 0 候选（`__playinfo__` 运行时填充 + 裸流被判技术资源） | `capture.allowUnboundStream`（`adapters/bilibili/adapter.json`）+ `background.js` `siteAllowsUnboundStream`；**不要改 `unboundPageMedia` 默认行为** |
+| B 站 0 候选（`__playinfo__` 运行时填充 + 裸流被判技术资源） | `capture.allowUnboundStream`（`adapters/bilibili/adapter.json`）+ `background.js` `siteAllowsUnboundStream`；**2026-12-19 起默认行为已改**：未声明站点不再整类隐藏裸请求（结构完整即候选，见 [07 §6](07-EXTENSION.md)）；B 站仍靠本声明补 `role` / `groupKey` 分轨 |
 | 新片场直链 403（根因是缺 `Range`，见 §4.4） | `internal/media/downloader.go` `openMedia`：403 且非续传时补 `Range: bytes=0-` 重试一次（通用、无站点硬编码，日志 `direct_range_retry`）；Referer 兜底在 `internal/api/data.go` `defaultReferer()` |
 | 弹窗皮肤与设计稿不符 | `extension/css/eagle-bridge.css` 重写（主色 `#2f6df6`、token 提到 `:root`）；单列布局未做（§4.2） |
 | Wails 把 `context.Context` 算入参，前端只传 1 个 | `internal/ui/` 14 个绑定方法去掉 `ctx` 形参（规则 [04 §3.1](04-INTERFACES.md) B5） |
@@ -50,8 +50,9 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 | 扩展侧边栏 16 个 UI 问题 | `eagle-bridge.css` + `eagle-bridge-ui.js` + `eagle-bridge-ui-logic.js`（U1–U16，CDP 396×574/320×420 实测） |
 | 长等待无自唤醒、站点采集靠人肉排查 | 项目级 skill [`liudi-verification`](../.dsh/skills/liudi-verification/SKILL.md)（Cookie 解密 + Scrapling 全自动 / 调试采集半人工）；长等待用后台 job + `schedule_create` 自唤醒 |
 | B 站 `output_no_video`（生产路径丢 `Tracks`） | `internal/app/downloader.go` 的 `planRunner.Run` 复用 `service.EngineRequest` 映射（2026-10-17 修，用户真机复验） |
-| P6 浏览器下载模式 | 已实现并部署（`/api/upload` 三方法 + `openMedia` Range 修复）；**未真机** |
+| P6 浏览器下载模式 | 已实现并部署（`/api/upload` 三方法 + `openMedia` Range 修复）；**2026-12-24 真机通过正常链路**（`browser/browser` 3.2 s `completed`、4,006,019 B、ffprobe h264 1920×1080 + aac），关掉模式后的直链兜底同轮通过；**403 快失败已验**（0.10 秒 `upload_aborted` + 日志带脱敏原因），见 [17 K60](17-VERIFICATION.md) |
 | 调试采集完整化 | schema 2、完整 Cookie/头/HTML、单条 1 MB 上限；缓存统计纳入 debug 与日志（保留期默认 3 天） |
+| P3 双轨合并（FFmpeg）真机验收 | 2026-12-24 在**最终构建**上通过：两条轨各自独立取回（视频 32,574,093 B + 音频 222,643 B，与源文件字节数逐一相符）→ FFmpeg `-map 0:v:0 -map 1:a:0 -c copy` → 交付 `acc3-dual-track.mkv`（31,949,323 B，theora 1920×1080 + vorbis，容器时长 23.128 s）。**判别性核对**：交付音轨末包 `pts=5.978 s`，原始音频源实测 `6.001 s`；若 `-map` 写错成从第一条输入取音频，音轨会是 23 s。证据见 [17 §3.7](17-VERIFICATION.md)。**别再重复验**；P6 浏览器中转已于 2026-12-24 真机通过正常链路（[17 K60](17-VERIFICATION.md)） |
 
 ## 4. **还没修好的（接手第一件事）**
 
@@ -61,17 +62,27 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 
 ### 4.3 测试残留
 
-- `E:\Users\MSI\Downloads\留底下载器\已完成\`：真产物（新片场/抖音/B 站等）**别删**；测试残留（如早期 82,591 B 背景音 mp3）可删。
+- `E:\Users\MSI\Downloads\留底下载器\已完成\`：真产物（新片场/抖音/B 站等）**别删**；测试残留（如早期 82,591 B 背景音 mp3）可删。2026-12-24 P6 验收的两条产物（`HTML视频.mp4` 4,006,019 B、`HTML Video.mp4` 788,493 B）也是验收残留，本机策略拦删除、留在原地。
 - `debug\` 调试采集有意保留（用户排查材料，设置页「清理缓存」可清）；DB 旧计划记录是用户数据，用任务页删除。
 - 安装目录备份 exe 定期只留最近 1–2 个。
 
 ### 4.4 未真机验证的站与路径
 
-- **P6 浏览器下载模式**：B 站 `BV1ccJS6xE5r` 已由脚本探针验证（h264+aac），**用户手动点下载→上传→合并**这条真机路径未验。
+- **P6 浏览器下载模式**：**2026-12-24 真机通过**（通用视频页：弹窗点「下载到电脑」→ 上传 → 合并 → `completed`，产物 ffprobe h264 1920×1080 + aac）；关掉浏览器下载模式后的直链兜底同轮通过。**403 快失败已验**（2026-12-24 21:09）：抖音视频轨 403 时计划 **0.10 秒**转 `failed`（`upload_aborted`），日志带脱敏原因 `媒体地址返回 403`，不再静默挂 5 分钟；见 [17 K60](17-VERIFICATION.md)。**局限仍在**：源站只认页面上下文发起的请求时（抖音视频轨就是这种），扩展上下文取源恒 403、加请求头修不了，**下载本身仍然失败**——现在只是失败得又快又可诊断；要真能下需新增「页面上下文取字节」传输（架构级，本轮未做）。
 - **Instagram 扩展侧**：有专用适配器，后端 DASH 双轨合并已 E2E 通过；**扩展侧已于 2026-12-05 真机通过**——首页无限流多帖出「@作者 · 文案」帖子级标题（hook 级 `titleTemplate`），轮播帖详情按「视频 1/N」拆分并支持「全部下载」，清单档位可选。**Vimeo 观看页、Behance（内嵌 Vimeo + Adobe CCV）同日真机通过。**
+- **抖音精选（信息流卡片，2026-12-25 真机）**：**直链路径通过**——同一精选页连下 5 条 `direct/direct` 计划（`mergeMode=av`；第 5 条是第 3 条的重复提交，落盘 `… (1).mp4`）全部 `completed`，`ffprobe` 全部 h264 1920×1080 + aac（证据见 [17 §3.7](17-VERIFICATION.md)）。**页面占位路径未通过**：正在播放的那条视频在采集里没有任何直链候选（52 条直链属于 feed 里另外 26 条视频），点占位建的计划 2 秒内 `failed`、`errorCode=douyin_session_expired`；日志 `page_resolve_attempt attempt=1 with_runtime_headers=true header_names=Cookie,Origin,Referer exit_code=1 outcome=site_error`——**Cookie / Origin / Referer 都带上了仍然失败，且 `site_error` 不重试**。本机可确认的只有「带齐会话头仍失败」；「缺的是 `aweme/detail` 的请求签名、不是 Cookie」来自外部资料（两份独立实测 + 提取器源码片段），本机按 B-722 不记录 yt-dlp stderr、未本地复核；上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 经 GitHub API 核实仍 `open` 未合并（[17 K61](17-VERIFICATION.md)）。三条候选修法都不成立，**本轮零代码改动**。可用替代路径（**文档记载，本次未验**）：打开 `douyin.com/video/<id>` 详情页再提交（hook 只在详情页有 `aweme_detail`，见 §8 第 13 条）。**K55 / K36 仍未被真实抖音验证**：这批地址探测为 `206` 直出、无 `Location`（[17 K62](17-VERIFICATION.md)）。
 - **两条关键根因（别再猜错方向）**：
   1. **B 站 `output_no_video`**：不在发现层，在生产路径 `internal/app/downloader.go` 的 `planRunner.Run` 曾自己拼 `media.Request`、**没传 `Tracks`** ⇒ 只下视频。已改成复用 `service.EngineRequest` 映射。
   2. **新片场 403**：CDN（`xpccdn`）**只认带 `Range` 的请求**（浏览器 `<video>` 总带 Range；无 Range → 403）。**不是签名时效/WAF/防盗链**。通用修复在 `openMedia`（日志 `direct_range_retry`）。
+
+### 4.5 YouTube「通用下载」（2026-12-24：解析失败已定位并实施去头重试 → 取字节 403 定论为出口环境）
+
+- **结论**：解析失败由扩展带过来的**浏览器会话头**引起——页面占位候选带 `referer` / `origin` / `user-agent`（`content-script.js`），`eagle-bridge.js` 再补 `chrome.cookies.getAll` 的 Cookie（含 HttpOnly 与登录态）；同一地址**不带 `runtimeHeaders`** 的对照计划在桌面端**解析通过**（[17 K53](17-VERIFICATION.md)）。
+- **已裁决并实施（2026-12-24，真机待验）**：桌面端 P4 改为「带运行时请求头解析失败 → 去掉全部运行时请求头再试一次」，只重试 yt-dlp 非零退出且适配器未翻译出站点错误码、解析输出无法理解两类；调用方取消、工具超时或启动失败、输出超限被截断、适配器已翻译出站点错误、本来就没有请求头**不重试**；扩展侧不改（抖音依赖会话 Cookie）。口径见 [17 K56](17-VERIFICATION.md)。
+- **解析已通过，但取字节被媒体 CDN 403 拒绝（定论：本机出口环境，不是代码缺陷）**：去头重试落地后同一地址在最终构建上解析与选轨都成功，但取媒体字节 4 次尝试全部 `HTTP 403`（`downloadedBytes=0`）。八条证据见 [17 K59](17-VERIFICATION.md)（地址带 `ip=`、用 yt-dlp 自己的 `http_headers` 同样 403、**让 yt-dlp 自己下载也 403**、换一条普通公开视频同样、逐个 player client 无一可下、403 来自 Google 自己的媒体服务器、仓库无 `player_client` / `extractor-args` 通道等）。**不得宣称 YouTube「通用下载」已端到端打通**；复验判据是换出口节点后 `yt-dlp -f worst <同一地址>` 能成功下载。
+- **别再重复排查**：解析侧的会话头、网络与代理、yt-dlp / deno 副本、地址规范化、输出体积、工具超时都已实测排除；取字节侧的 403 已定论为出口环境。
+- **可诊断性缺口**：桌面端按 B-722 不记录 yt-dlp 的 stderr，`page_resolve_failed` 的失败日志连退出码都没有。
+- **与 M10 同源，别宣称已修复**：本次定位只证明「不带会话凭据时该地址可解析」，**不构成 M10 的修复**；「浏览器下载模式」仍是用户侧退路。
 
 ## 5. 怎么取证（这套方法很有效）
 
@@ -137,11 +148,11 @@ gofmt -l internal ; go vet ./... ; go build ./... ; go test -count=1 ./...
 & '.\tools\Check-ContractCoverage.ps1'      # 期望 RESULT: OK（B 120 / P 10 / A 23；回归表 56 行：A 43 · A+M 12 · M 1）
 & '.\tools\Check-BrandVersion.ps1'          # 期望 OK - all 4 sources report 2.0.0
 & '.\build\gen-site-adapters.ps1' -Check    # 期望 OK（当前 8 adapters）
-Get-ChildItem tests/js/test_*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE $($_.Name)" }  # 29 个文件
-cd frontend ; $env:CI='true' ; pnpm test     # vitest 321/321（18 个测试文件）
+Get-ChildItem tests/js/test_*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE $($_.Name)" }  # 34 个文件
+cd frontend ; $env:CI='true' ; pnpm test     # vitest 338/338（18 个测试文件）
 ```
 
-**gofmt 基线（别当成新问题）**：本机 `core.autocrlf=true` 且 `.gitattributes` 未约束 Go 文件，`gofmt -l internal` 会报 8 个**检出为 CRLF** 的既有文件——`internal/adapter/{adapter,adapter_test}.go`、`internal/app/{app,tray}.go`、`internal/service/{plans_errors,plans_validate,upload,upload_test}.go`。`git ls-files --eol` 显示它们是 `i/lf w/crlf`：索引里是 LF，只是检出时被换成 CRLF。新增文件一律写 **LF** 并保持 gofmt 干净；改既有 CRLF 文件时编辑串要带 `\r\n`，不要整文件 `gofmt -w`（会改行尾、制造噪音）。
+**gofmt 基线（已收口，2026-12-24）**：本机 `core.autocrlf=true`，但 `.gitattributes` 已加 `*.go text eol=lf`，8 个既有 CRLF 基线文件已转 LF，`gofmt -l internal` 现**无输出**（历史与判据见 [17 K54](17-VERIFICATION.md)）。新增文件一律写 **LF** 并保持 gofmt 干净。
 
 **CodeGraph**：改完代码必须 `& 'C:\Users\MSI\AppData\Local\codegraph\current\bin\codegraph.cmd' sync 'E:\AIWork\DSH\download_refactor'`（不依赖文件 watcher）。
 
@@ -159,25 +170,27 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 321/321（18 个测试文�
 10. **端点是否 501 永远以 `internal/api/routes.go` 的 `routeTable()` 为准**（文档曾过时）。
 11. **排错先看日志里的 `event=` 字段**：直链被拒 `direct_rejected`（带 status/target_host/target_path，不带 query）、Range 重试 `direct_range_retry`、交付 `delivered`；没有对应事件说明请求根本没发出（扩展侧/适配器问题）。
 12. **DASH 分轨站点（B 站/抖音）默认选择必须合并**：单轨产物**无声但不报错**，验收必须 `ffprobe` 确认 audio 流。`pageData.hooks[].streams` 必须同时声明视频轨与音频轨（抖音 `play_addr` 只有视频轨，声音在 `bit_rate_audio[]`）。
-13. **抖音 hook 只在 `/video/<id>` 详情页有 `aweme_detail` 响应**；`jingxuan?modal_id=` 推荐流页不发该接口（靠裸流通道 `unboundStreamRoles`）。改 `adapters/*`/`extension/*` 后必须重跑 `gen-site-adapters.ps1` + 重载扩展 + F5，三者缺一不生效。
+13. **抖音 hook 只在 `/video/<id>` 详情页有 `aweme_detail` 响应**；`jingxuan?modal_id=` 推荐流页不发该接口（靠裸流通道 `unboundStreamRoles`）。改 `adapters/*`/`extension/*` 后必须重跑 `gen-site-adapters.ps1` + 重载扩展 + F5，三者缺一不生效。**2026-12-25 补充**：精选页的「页面占位」候选走桌面端 yt-dlp 解析时恒 `douyin_session_expired`——适配器把 yt-dlp 的 `Fresh cookies (not necessarily logged in) are needed` 映射成这个码；**带齐 Cookie / Origin / Referer 仍然 `site_error`，别再去试「补 Cookie / 换 UA / 加 Referer / 刷新页面」**（本机已确认带齐会话头仍失败；「缺的是请求签名」来自外部资料，见 [17 K61](17-VERIFICATION.md)）。
 14. **`pageData.hooks` 的 `streams[].path` 用 `[]` 才是逐元素展开**（如 `bit_rate_audio[]`）；不写 `[]` 取到整个数组、产不出候选。
 15. **扩展 `page-hook.js` 的注入在 document_start**（MAIN world）；若 hook 不生效先确认扩展已重载、页面已刷新、`window.__liudiPageHook === true`。
 16. **观看页的播放器可能不在页面里**：Vimeo 独立观看页（`vimeo.com/<id>`）是顶层 `<video src="blob:…">` + MSE，HTML 里既没有 `playerConfig` 也没有播放器 iframe（只剩 `player.vimeo.com/static/proxy.html`），`pageData` 永远取不到；配置只在 `https://player.vimeo.com/video/<id>` 播放器页（部分视频匿名 401、带会话 Cookie 200）。修法是声明式 `pageData.request` 的 `html`/`scriptMarkers`/`credentials`（[17 §3.8 K14](17-VERIFICATION.md)），不是站点代码。判据：采集里 `pageData.reason=not_found` 且候选只有 `vod-adaptive-*.vimeocdn.com` 裸分片。
 
 ## 9. git 状态
 
-- 工作区**未提交**（103 项改动：阶段 5 视频号捕获、「导出诊断信息」与 2026-12-13 的规范补充），`main` 与 `origin/main` 同步，HEAD = `d708692`（2026-12-10，K38）。`docs/handover.md` **已跟踪**（不再是未跟踪文件）。
+- 工作区**未提交**（`git status --short` 在 2026-12-25 为 77 项（含 2026-12-19 的扩展改动、P6 失败上报与 2026-12-24 / 2026-12-25 两轮文档更新；此前 2026-12-24 为 75 项，本轮新增 `README.md` 与 `.dsh/skills/liudi-verification/SKILL.md` 两处修改）），`main` 与 `origin/main` 同步（`git status -sb` 无 ahead/behind，HEAD 与 `origin/main` 同为 `f38f6ab`），HEAD = `f38f6ab`（2026-12-14，阶段 5 视频号捕获与诊断导出）。`docs/handover.md` **已跟踪**（不再是未跟踪文件）。
 - **不要 commit、不要 push**，直到用户明确要求（AGENTS.md §4：工作区改动由用户自己决定何时提交）。
 
 ## 10. 下一步（按优先级）
 
-> **最高优先的阻断项不在本节**：抖音直链跨源重定向（K36）需先做规范裁决（[05 §4.1](05-DOWNLOAD.md) 的同源规则 / B-304 / A-118），见 [CONTEXT §3.1](../CONTEXT.md)。本节只列不依赖规范变更的现场动作。
+> **最高优先的阻断项已裁决并实施**：抖音直链跨源重定向（K36）已于 2026-12-24 裁决为「scheme 相同 + 端口相同 + 可注册域（eTLD+1）相同即跟随，主机名不同时剥离 `Cookie` / `Authorization` / `Proxy-Authorization`，IP 字面量主机仍要求主机完全相同」并实施（[ADR-007](adr/ADR-007-redirect-same-registrable-domain.md)、[05 §4.1](05-DOWNLOAD.md)、[17 K55](17-VERIFICATION.md)），**真机待验**。**2026-12-25 复核：仍未被真实抖音验证**——当日 5 条抖音直链计划全部 `completed`，但对真正下载的 4 个 `groupKey` 各发一次不跟随重定向的 `Range: bytes=0-0` 探测，4 条全部 `206`、无 `Location`（这批地址本身不重定向）；且成功路径本来就不打重定向日志，「日志里没有重定向事件」既不能证明走了、也不能证明没走（[17 K62](17-VERIFICATION.md)）。本节只列不依赖规范变更的现场动作。
 
 1. **真机验证视频号捕获与诊断导出**（[17 §3.8 K39–K41](17-VERIFICATION.md)）：部署带 `liudi-capture.exe` 的构建 → 装证书 → 开始捕获 → 微信播放 → 页内与桌面下载 → 停止后确认系统代理恢复；诊断页导出一次并「打开导出目录」。**M5 高清仍未通过**，不要宣称视频号高清可用。
-2. **真机验证 P6 浏览器下载模式**（§4.4）：打开浏览器下载模式 → B 站双轨计划点下载 → 上传 → 合并，确认产物 h264+aac。
+2. ~~真机验证 P6 浏览器下载模式~~：**2026-12-24 已通过**（正常链路 + 直链兜底，见 [17 K60](17-VERIFICATION.md)）；**403 快失败也已验**（0.10 秒失败 + 脱敏原因）。
 3. ~~补验 Instagram 扩展侧~~：**已于 2026-12-05 真机通过**（首页多帖出帖子级标题、轮播「视频 1/N」全部下载可用；后端 DASH 双轨合并早前已 E2E 通过）。
 4. **弹窗皮肤剩余项**（§4.2）。
 5. 有余力：`docs/14` 的 ZCOOL 站点声明（目前 generic 能下，未补专用声明）。
+6. **YouTube 会话头修法已裁决并实施**（[17 K53 / K56](17-VERIFICATION.md)）：桌面端 P4「带运行时请求头解析失败 → 去掉全部运行时请求头再试一次」，只重试 yt-dlp 非零退出且适配器未翻译出站点错误码、解析输出无法理解两类；调用方取消、工具超时或启动失败、输出超限被截断、适配器已翻译出站点错误、本来就没有请求头**不重试**；扩展侧不改（抖音依赖会话 Cookie）。**真机待验**，**不构成 M10 的修复**。
+7. **抖音页面占位路径（等上游，别自己造轮子）**：等 yt-dlp [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 合并后升级 `media-tools` 的 yt-dlp 再复验；复验判据 = 同一精选页提交页面占位后计划不再 `douyin_session_expired`。**不要**为此改公共发现代码或自建抖音解析器（[14](14-SITE-ADAPTERS.md) 八步流程、A-105 / A-118）。要补「正在播放的那条没有直链候选」的声明只差一次登录态页面观察（调大采集的 `network` / `performance` 上限后重采，或在已登录页面读一次 `__INLINE_PLAYER_DATA__` 的结构），拿到结构后改动只在 `adapters/douyin/adapter.json`、下载路径一行不动（[17 K61 / K63](17-VERIFICATION.md)）。另：适配器给用户看的文案是「抖音需要当前浏览器的新鲜会话，请刷新抖音页面后重试」，对这条路径无效——**是否改文案待用户裁决，本轮未动 `adapters/`**。YouTube 侧仍是换出口节点后复验（K59），判据 `yt-dlp -f worst <同一地址>` 能下完。
 
 **2026-11-30 ~ 12-02 已做完**（已提交）：A+B 验证协议与 B 站 `mark_completed_failed` 修复（T5）、docs/17 验证协议（T1–T4）、新片场声明式页面 API（T10）、扩展 UI 16 项（T11）、抖音页面 hook 通道（T12）、采集攻克流程沉淀为项目级 skill `liudi-verification`（T13）、抖音分轨默认合并（T14，真机 PASS）。证据全部在 [17](17-VERIFICATION.md)。
 
@@ -238,25 +251,6 @@ curl.exe -sS -x http://127.0.0.1:7184 -o NUL -w "code=%{http_code}" --max-time 2
 | `docs/adr/ADR-005` | 补充决策：检测 + **手动**重新接管，不自动抢（B-719、参考项目 1.6.x「修复代理冲突」经验） |
 | `docs/12-CONVENTIONS.md` | §4.6 允许进入导出的捕获代理事实（`proxyLost` + 十项 `proxyStats`，作为 stderr 透传的替代出口）；§5.2 新增 T7：新增绑定方法必须带来用例 |
 
-### 11.5 实现清单（2026-12-13 已完成，保留作对照）
-
-**子进程 `internal/wechat`**
-
-- `protocol.go`：加 `MethodSetUpstream = "set_upstream"`、`SetUpstreamParams{Upstream string}`、`ProxyStats`（十项计数）；`StateResult` 加 `ProxyStats`。
-- `proxy.go`：`SetUpstream(raw string) error`（解析后原子替换，`p.upstream` 改 `atomic.Pointer` 或加读写锁）；计数点：`interceptTLS` 握手失败→`tlsFailed`、解析出请求→`tlsIntercepted`；`serveBridge` 成功投递→`bridgeServed`；`forwardIntercepted` 注入 HTML→`htmlInjected`、插桩 JS→`scriptsInstrumented`；`dialOrigin` / `tunnel` / `dialPlain` 失败→`upstreamFailures`；新增 `ProxyStats()`（现成 `Stats()` 已有 active / peak / rejected / handled）。
-- `child.go`：`handleRequest` 加 `case MethodSetUpstream`（未运行→`capture_bad_request`；形状非法→`capture_upstream_unresolvable`；成功回 `{}` 并 `emitState()`）；`currentState()` 填 `ProxyStats`。
-- **不要**把子进程 stderr 透传进主日志（`internal/capture/pipe.go` 的 `drainStderr` 是 E3/B-722 的既定决策）。
-
-**父进程 `internal/capture`**
-
-- `capture.go`：`State` 加 `ProxyLost bool` / `ProxyNotice *string` / `ProxyStats wechat.ProxyStats`；`Coordinator` 加 `Reacquire(ctx) (State, error)`。
-- `coordinator.go`：记 `appliedEndpoint`（Start 写代理成功后）；`snapshot()` **现读**注册表判定归属（读 IO 放锁外）；运行期 2 秒轮询（同时 `proc.call(ctx, MethodState, …)` 超时 1 秒，失败跳过本轮、不算崩溃；Stop / 子进程退出 / Close 时停）；`push()` 按内容指纹去重；`Reacquire` 七步（幂等 → 重新解析上游 → `set_upstream` → 写新凭据 original=**当前别人的值** → 写代理 → 失败回滚 → 推送）。
-- `internal/service/capture.go` + `internal/ui/capture.go`：`CaptureReacquire`。
-
-**诊断导出 `internal/diagnostics`**：`CaptureStateInfo` 加 `proxyLost` / `proxyStats`，`collect.go` 的 `capture()` 投影，`export_test.go` 补断言。
-
-**前端（必须 M4）**：`frontend/src/bindings/index.ts` 加 `CaptureReacquire` 方法声明与 `proxyLost` / `proxyNotice` / `proxyStats` 类型及 `parseCaptureState`；`stores/wechat.ts` 加 `reacquire`；`pages/WechatPage.tsx` 现场三态 + 次按钮 + 数据驱动提示 + 只读代理诊断区；`test/wechatFixture.ts` 与相关测试同步。**禁止前端轮询**（[09 PF-1]），检测靠后端推送；提示规则带**阶段守卫**（仅 `waiting_wechat` / `capturing` 显示，未运行时不显示）。
-
 ### 11.6 真机验证步骤
 
 1. **先重新构建**（`wails build` 只能输出到 `build\bin`，**必须先关闭正在运行的留底下载器与捕获子进程**），再验证链路：视频号页「停止捕获」→「开始捕获」（会把 FlClash 的 7890 串成上游）→ 在微信里**退出视频号页面再重新进入**并播放 → 候选应增长。（2026-12-13 收尾时**未重新构建**：运行中的 exe 仍是旧版本，本节第 2、3 步的契约验证必须先构建。）
@@ -265,7 +259,7 @@ curl.exe -sS -x http://127.0.0.1:7184 -o NUL -w "code=%{http_code}" --max-time 2
 
 ### 11.7 待决与已知缺口
 
-- **gofmt 门禁仍红**（§7）：8 个既有 CRLF 文件；持久修法是 `.gitattributes` 加 `*.go text eol=lf`，**用户尚未决定**。
+- **gofmt 门禁已转绿**（2026-12-24）：8 个既有 CRLF 文件已收口为 LF，`.gitattributes` 已加 `*.go text eol=lf`；`gofmt -l internal` 现无输出。
 - **启动前不校验上游可达性**：系统代理指向已失效的回环端口时，捕获期间会连带断网（本轮未纳入）。
 - **FlClash 是否会再次抢回**：19:41:59 写入后至少维持数分钟才被改写，像事件驱动而非持续监听——需真机观察；若持续抢回，只能让用户在 FlClash 里关掉系统代理。
 - **构建**：`wails build` 只能输出到 `build\bin`（无输出目录选项），**构建前必须先关掉正在运行的程序**。
@@ -273,51 +267,16 @@ curl.exe -sS -x http://127.0.0.1:7184 -o NUL -w "code=%{http_code}" --max-time 2
 
 ### 11.8 2026-12-13 深夜真机复验现场（未解决，2026-12-14 记录）
 
-> 用户要求「问题未解决，先记录」。本节记录事实与下一步，本轮未改代码。
+> 用户要求「问题未解决，先记录」。本节记录事实与下一步，本轮未改代码；同一条边界见 [17 K43](17-VERIFICATION.md)。
 
-**现场（2026-12-13 22:32-22:48）**
+**现场（2026-12-13 22:32–22:48）**：新构建（含 `set_upstream` / `Reacquire` / 十项统计）启动后点「开始捕获」，系统代理写成 `127.0.0.1:3927`（界面「已应用」）；代理诊断随微信播放增长（已处理请求 17 / TLS 已解析 13 / 已注入页面 1 / 已插桩脚本 9 / 上游失败 0），**候选 0**。同一时刻 `WeChatAppEx` / `Weixin` 的连接全是 **IPv6 直连腾讯**，没有一条连到 3927；微信每次打开视频号都新起一个 `WeChatAppEx` 容器进程。捕获期间系统代理被外部反复改写（`ProxyEnable` 1↔0、`ProxyServer` 回 7890 或残留 3927），**FlClash 进程当时并未运行**，改写来源未定。用户反馈：「我只要开启了代理就会一直白屏」「我们的程序没有收到微信流量」。
 
-- 22:32 用新代码重新构建 `build\bin\留底下载器.exe`（含 set_upstream / Reacquire / 十项统计），22:42:30 启动主程序。
-- 视频号页点「开始捕获」后系统代理被写成 `127.0.0.1:3927`（界面「已应用」）；代理诊断随微信播放增长到：已处理请求 17 / 当前连接 4 / 峰值 9 / 超限被拒 0 / TLS 已解析 13 / TLS 握手失败 0 / 识别脚本投递 1 / 已注入页面 1 / 已插桩脚本 9 / 上游失败 0；**候选 0**。
-- 同一时刻 `WeChatAppEx` / `Weixin` 的全部连接是 **IPv6 直连腾讯**（`2409:...:443`、`2409:8c54:...:8080`），没有一条连到 `127.0.0.1:3927`。
-- 微信每次打开视频号都会新起 `WeChatAppEx` 容器进程（22:44:40 / 22:46:23 / 22:47:29 各一个）。
-- 捕获开启期间系统代理被外部反复改写（`ProxyEnable` 1↔0、`ProxyServer` 回 `127.0.0.1:7890` 或残留 `3927`），**FlClash 进程当时并未运行**；改写来源未定。
-- 用户反馈：「白屏是错误的，我只要开启了代理就会一直白屏」「我们的程序没有收到微信流量」。
+**已做的外部修改（用户机器上的微信配置，非仓库代码）**：按参考项目 issue #604 的社区方案，把两份微信 `engineConfig.json` 的 `featureSwitch.handleFinder` 由 `true` 改为 `false`（路径 `C:\Users\MSI\AppData\Roaming\Tencent\xwechat\radium\users\<uid>\xworker\liteapp\local\packages\ilinkres_uzhblidb\engineConfig\15\dist\engineConfig.json`，两个 uid 各一份）；备份在 `%TEMP%\dsh-bak\engineConfig-*-20261213-224016.json`；微信完全退出后重启，配置未被覆盖回 `true`。**恢复方法**：用备份覆盖回去，或把该键改回 `true` 后完全退出微信再启动。
 
-**已做的外部修改（用户机器上的微信配置，非仓库代码）**
+**为什么这次没成（顺序错误，尚未验证）**：旧实验是「先重启微信、后开捕获」——容器启动时系统代理还是关闭的，之后开捕获不会让已启动的容器重新读代理。**「先开捕获 → 微信退出视频号页面 → 重新打开视频号（新建容器读代理）→ 播放」的顺序尚未验证**，这是下一步第一件事。
 
-按参考项目 issue #604 的社区方案，把两份微信 `engineConfig.json` 的 `featureSwitch.handleFinder` 由 `true` 改为 `false`：
+**若顺序也无效：LiteApp 注入（参考项目已有实现）**：`E:\AIWork\0GitWork\wx_channels_download` 已为微信 4.2 的 LiteApp 形态做了注入支持——`pkg/scraper/wxchannels/liteapp.go`（687 行，匹配 `res.wx.qq.com` 的 libpag SDK 脚本并在响应末尾追加 runtime 注入脚本）+ `inject/runtime.js`（366 行，只在 `liteapp.weixin.qq.com` 生效）+ `/__assets/wxchannels/liteapp/bootstrap` 端点。该方案与我们的代理架构不冲突（同样在 TLS 终止后改写响应），但要新增 liteapp 专用的注入与协议分支，工作量不小。
 
-```text
-C:\Users\MSI\AppData\Roaming\Tencent\xwechat\radium\users\e7d6c63acda48b003c58f12df0ec48fd\xworker\liteapp\local\packages\ilinkres_uzhblidb\engineConfig\15\dist\engineConfig.json
-C:\Users\MSI\AppData\Roaming\Tencent\xwechat\radium\users\30dddf8e86c3a1be5f8194428ca39bc5\xworker\liteapp\local\packages\ilinkres_uzhblidb\engineConfig\15\dist\engineConfig.json
-```
+**白屏待查点（未证实）**：①`internal/wechat/proxy.go` 的 `decodeBody` 只解 gzip/deflate——上游若回 `br`/`zstd`，注入逻辑会把压缩体当明文改写并删掉 `Content-Encoding`，页面必然白屏；②`internal/wechat/inject.go` 的 `InstrumentJS` 对大型 bundle 做字节级括号计数改写，可能破坏语法。
 
-- 备份：`C:\Users\MSI\AppData\Local\Temp\dsh-bak\engineConfig-e7d6c63-20261213-224016.json`、`engineConfig-30dddf8-20261213-224016.json`。
-- 微信 22:41 完全退出后重启，配置未被覆盖回 `true`。
-- **恢复方法**：用上述备份覆盖回去，或把 `featureSwitch.handleFinder` 改回 `true`，完全退出微信再启动。
-
-**为什么这次没成（顺序错误，尚未验证）**
-
-旧实验是「先重启微信（22:41）、后开捕获（22:42）」——容器启动时系统代理还是关闭的，之后开捕获不会让已启动的容器重新读代理。**「先开捕获（系统代理先变 3927）→ 微信退出视频号页面 → 重新打开视频号（新建容器读代理）→ 播放」的顺序尚未验证**，这是下一步第一件事。
-
-**若顺序也无效：LiteApp 注入（参考项目已有实现）**
-
-参考项目 `E:\AIWork\0GitWork\wx_channels_download` 已为微信 4.2 的 LiteApp 形态做了注入支持（2026-12-13 阅读源码确认）：
-
-- `pkg/scraper/wxchannels/liteapp.go`（687 行）：匹配 `res.wx.qq.com` 的 libpag SDK 脚本（正则 `^/t/wx_fed/cdn_libs/res/libpag/[^/]+/libpag(?:\.min)?\.js$`），在响应末尾追加 runtime 注入脚本。
-- `inject/runtime.js`（366 行 / 13,157 B）：只在 `location.origin === "https://liteapp.weixin.qq.com"` 生效，加载 `https://res.wx.qq.com/__assets/wxchannels/liteapp/runtime.js`。
-- `/__assets/wxchannels/liteapp/bootstrap` 端点：用 `https://channels.weixin.qq.com/web/pages/feed` 的注入资产拼出 bootstrap 返回给 liteapp，并把 `"assets_base_url":"/__assets"` 替换为 `https://res.wx.qq.com/__assets`。
-- 该方案与我们的代理架构不冲突（同样在 TLS 终止后改写响应），但要新增 liteapp 专用的注入与协议分支，工作量不小。
-
-**白屏待查点（未证实）**
-
-1. `internal/wechat/proxy.go` 的 `decodeBody` 只解 gzip/deflate——上游若回 `br`/`zstd`，注入逻辑会把压缩体当明文改写并删掉 `Content-Encoding`，页面必然白屏（我们也会给上游请求强制 `Accept-Encoding: identity`，但上游可能不遵守）。
-2. `internal/wechat/inject.go` 的 `InstrumentJS` 对大型 bundle 做字节级括号计数改写，可能破坏语法。
-
-**下一步（按优先级）**
-
-1. 顺序复验（§11.6 第 1 步的改版）：先开捕获 → 微信退出视频号页面 → 重新打开 → 播放；观察 3927 是否出现 `WeChatAppEx` 连接、`bridgeServed` / `htmlInjected` 是否增长、候选是否出现。
-2. 若顺序无效：先确认白屏是否与注入有关（用 curl 经 3927 拉 `channels.weixin.qq.com` 页面检查是否 200 且可渲染；或临时关掉 HTML/JS 注入对照）。
-3. 若 LiteApp 确实不走代理：按参考项目 `liteapp.go` + `runtime.js` 方案补注入（需用户确认再动大改）。
-4. **不得**宣称视频号捕获已修复或 M5 已修复。
+**下一步（按优先级）**：①顺序复验（§11.6 第 1 步的改版）：先开捕获 → 微信退出视频号页面 → 重新打开 → 播放，观察 3927 是否出现 `WeChatAppEx` 连接、`bridgeServed` / `htmlInjected` 是否增长、候选是否出现；②若顺序无效，先确认白屏是否与注入有关（用 curl 经 3927 拉 `channels.weixin.qq.com` 看是否 200 且可渲染，或临时关掉 HTML/JS 注入对照）；③若 LiteApp 确实不走代理，按参考项目 `liteapp.go` + `runtime.js` 方案补注入（需用户确认再动大改）；④**不得**宣称视频号捕获已修复或 M5 已修复。

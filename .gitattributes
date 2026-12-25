@@ -3,3 +3,7 @@
 # 而 build/gen-site-adapters.ps1 写的是 LF —— 于是全新克隆后 `-Check` 会必然报"不一致"。
 # 那不是内容不一致，是换行被 git 改了。这条把该文件钉死为不转换。
 extension/site-adapters.json -text
+
+# Go 源码钉死为 LF：gofmt 只认 LF，而 core.autocrlf=true 的机器会把检出的 .go 换成 CRLF，
+# 于是 `gofmt -l internal` 恒列出几个「从没被工具改过」的文件（docs/17 的 K54）。
+*.go text eol=lf

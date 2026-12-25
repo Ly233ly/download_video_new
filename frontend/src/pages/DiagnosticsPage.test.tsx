@@ -447,7 +447,7 @@ describe('系统代理卡片（[09 §3.5] 的 E 组口径）', () => {
       tools: [{ name: 'FFmpeg', version: '7.1', ready: true }],
       systemProxyEnabled: true,
       fetchProxyMode: 'system',
-      fetchRedirectPolicy: 'same_origin_only',
+      fetchRedirectPolicy: 'same_registrable_domain',
     });
 
     await renderPage();
@@ -457,7 +457,7 @@ describe('系统代理卡片（[09 §3.5] 的 E 组口径）', () => {
     expect(screen.getByText('本次取字节的代理模式')).toBeInTheDocument();
     expect(screen.getByText('system')).toBeInTheDocument();
     expect(screen.getByText('本次取字节的重定向策略')).toBeInTheDocument();
-    expect(screen.getByText('same_origin_only')).toBeInTheDocument();
+    expect(screen.getByText('same_registrable_domain')).toBeInTheDocument();
     // 模式仍取 SettingsGet 的 proxyMode
     expect(screen.getByText('手动')).toBeInTheDocument();
   });
@@ -477,7 +477,7 @@ describe('系统代理卡片（[09 §3.5] 的 E 组口径）', () => {
       tools: [],
       systemProxyEnabled: true,
       fetchProxyMode: 'system',
-      fetchRedirectPolicy: 'same_origin_only',
+      fetchRedirectPolicy: 'same_registrable_domain',
       proxyUrl: 'http://127.0.0.1:7890',
       pacUrl: 'http://127.0.0.1:7890/proxy.pac',
       proxyUser: 'alice',

@@ -31,6 +31,8 @@ type uploadEndBody struct {
 	PlanID string `json:"planId"`
 	Track  string `json:"track"`
 	State  string `json:"state"`
+	// Reason 可选：仅 `aborted` 时用于诊断，**只写日志**（[05 §4.4.3]）。
+	Reason string `json:"reason"`
 }
 
 // handleUploadBegin 处理 `PUT /api/upload`：开始或恢复一条轨道的中转会话。
@@ -125,6 +127,7 @@ func (s *Server) handleUploadEnd(w http.ResponseWriter, r *http.Request) {
 		PlanID: body.PlanID,
 		Track:  body.Track,
 		State:  body.State,
+		Reason: body.Reason,
 	})
 	if err != nil {
 		s.writeServiceError(w, r, err)
