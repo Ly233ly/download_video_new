@@ -7,7 +7,7 @@
 
 两者都**不改变产品安全策略**，尤其不改变"只允许同源重定向"（B-304，[05 §4.1](05-DOWNLOAD.md)）（2026-12-24 起改为同注册域，见 ADR-007 / K55）。
 
-> **文档状态**：A 已用 v0 脚本实测通过（证据见 §3.7）；B 已于 **2026-11-30 实施**（工作区未提交，证据与落点见 §1.3、§4.4/§4.5 状态列、§7.1 实施记录）。§4 的契约文本仍是权威描述，但**不再有"未实施的目标契约"**；行为/错误码/日志字段的最终权威值在 [05 §7](05-DOWNLOAD.md)/[05 §4.1](05-DOWNLOAD.md)。
+> **文档状态**：A 已用 v0 脚本实测通过（证据见 §3.7）；B 已于 **2026-11-30 实施**（证据与落点见 §1.3、§4.4/§4.5 状态列、§7.1 实施记录）。§4 的契约文本仍是权威描述，但**不再有"未实施的目标契约"**；行为/错误码/日志字段的最终权威值在 [05 §7](05-DOWNLOAD.md)/[05 §4.1](05-DOWNLOAD.md)。
 
 **本文档不是保证，是可重复证据 + 已知边界。** 协议的 PASS 只证明"那一次、那条链接、那个构建"能下载成功；它不替代 [11](11-ACCEPTANCE.md) 的回归矩阵，也不承诺外网素材永远可下载（见 §3.8）。
 
@@ -36,8 +36,8 @@
 | 项 | 状态 |
 | --- | --- |
 | A 协议脚本 v0 | **已实测通过**；**T3（2026-11-30）已移入仓库** `tools/verify/verify-link.ps1`（UTF-8 with BOM，294 行；默认 `-ProjectRoot` 由脚本位置推导；摘要打印 `protocol=v0`；退出码 0/1/2）。v0 实测时位于临时路径（275 行），证据见 §3.7 |
-| B 错误分型 / 日志字段 | **已实施（2026-11-30，工作区未提交）**：新码 `download_redirect_cross_origin`（`internal/media/errcode.go` 与 `internal/service/plans_errors.go` 两处码字符串一致）＋失败日志 `redirect_policy`/`proxy_mode`（`logFailure`；观测值由 `internal/app/downloader.go` 的 `systemProxyClient` 注入）；单测 `internal/media/redirect_observability_test.go`、`internal/service/redirect_code_test.go`；契约同步 [05 §7.2](05-DOWNLOAD.md)/[05 §4.1](05-DOWNLOAD.md) |
-| 扩展侧与站点（T10–T14） | **均已实施并真机验证（2026-11-30 ~ 2026-12-02，工作区未提交）**：T10 新片场页面 API 二次请求通道；T11 扩展 UI 16 个问题修复；T13 站点采集攻克流程（项目级 skill [`liudi-verification`](../.dsh/skills/liudi-verification/SKILL.md)：Cookie 解密 + Scrapling / 半人工调试采集）；T14 抖音 DASH 分轨默认合并；抖音登录态全链路实测 1080p 直链 132,729,034 B、ffprobe 1920×1080+aac（1148 s）。证据与数字见 §3.7 |
+| B 错误分型 / 日志字段 | **已实施（2026-11-30）**：新码 `download_redirect_cross_origin`（`internal/media/errcode.go` 与 `internal/service/plans_errors.go` 两处码字符串一致）＋失败日志 `redirect_policy`/`proxy_mode`（`logFailure`；观测值由 `internal/app/downloader.go` 的 `systemProxyClient` 注入）；单测 `internal/media/redirect_observability_test.go`、`internal/service/redirect_code_test.go`；契约同步 [05 §7.2](05-DOWNLOAD.md)/[05 §4.1](05-DOWNLOAD.md) |
+| 扩展侧与站点（T10–T14） | **均已实施并真机验证（2026-11-30 ~ 2026-12-02）**：T10 新片场页面 API 二次请求通道；T11 扩展 UI 16 个问题修复；T13 站点采集攻克流程（项目级 skill [`liudi-verification`](../.dsh/skills/liudi-verification/SKILL.md)：Cookie 解密 + Scrapling / 半人工调试采集）；T14 抖音 DASH 分轨默认合并；抖音登录态全链路实测 1080p 直链 132,729,034 B、ffprobe 1920×1080+aac（1148 s）。证据与数字见 §3.7 |
 
 ## 2. 术语
 
@@ -255,7 +255,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify\verify-link.ps1
 
 ## 4. 方案 B：最小可观测性改动
 
-> **实施状态（2026-11-30，工作区未提交）：本章已实施并逐项核对**（状态列见 §4.4/§4.5；契约同步见 [05 §7](05-DOWNLOAD.md)/[05 §4.1](05-DOWNLOAD.md)，[12 §3.1](12-CONVENTIONS.md) 复核后无需改动）。§4.1 保留**实施前**的问题现状作为改动依据；§4.2/§4.3 的表格是权威契约，不因实施而改写。
+> **实施状态（2026-11-30）：本章已实施并逐项核对**（状态列见 §4.4/§4.5；契约同步见 [05 §7](05-DOWNLOAD.md)/[05 §4.1](05-DOWNLOAD.md)，[12 §3.1](12-CONVENTIONS.md) 复核后无需改动）。§4.1 保留**实施前**的问题现状作为改动依据；§4.2/§4.3 的表格是权威契约，不因实施而改写。
 
 ### 4.1 问题（实施前现状，已验证）：跨源重定向被压成"网络错误"
 
@@ -358,7 +358,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify\verify-link.ps1
 2. 请求头/凭据转发规则不变（B-303、B-722 不改）。
 3. `retry_max` 与退避算法不变（[05 §8](05-DOWNLOAD.md)）；新码只是把"不可重试"表达正确，不新增重试。
 4. 日志新增字段只是**枚举观测值**，不含 URL/秘密（[12 §4.3](12-CONVENTIONS.md)）。
-5. 方案 A、B 都不改产品安全策略。**截至 2026-11-30，本章契约已实施（工作区未提交）；§4.1 是实施前现状记录，不是代码现状描述。**
+5. 方案 A、B 都不改产品安全策略。**截至 2026-11-30，本章契约已实施；§4.1 是实施前现状记录，不是代码现状描述。**
 
 ## 5. A 与 B 的关系
 
@@ -399,7 +399,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify\verify-link.ps1
 | B6 | 门禁全绿（§6.3） |
 | B7 | 新码 `Retryable=false`，不再进入无意义重试 |
 
-> **核对状态（2026-11-30，工作区未提交）**：B1–B7 均满足；证据见 §1.3、§4.4/§4.5 状态列与 `internal/media/redirect_observability_test.go`、`internal/service/redirect_code_test.go` 的 PASS，§6.3 门禁全绿；B 真机验证（跨源 301）计划终态 `failed`、`errorCode=download_redirect_cross_origin`、`errorMessage` 不含 URL、`attemptCount=0`——见 §3.7。另：B 站页面回归的 `mark_completed_failed` 修复是 `internal/service/plans_scheduler.go` 的 `runPlan` 终态写库**重开窗**（`dbContext` 10 s 超时在下载开始前创建、覆盖整个下载期；`executePlan` 返回后重新创建写库窗口再写终态），不属于 B 的错误码/日志契约变更——见 §3.7 对应行。
+> **核对状态（2026-11-30）**：B1–B7 均满足；证据见 §1.3、§4.4/§4.5 状态列与 `internal/media/redirect_observability_test.go`、`internal/service/redirect_code_test.go` 的 PASS，§6.3 门禁全绿；B 真机验证（跨源 301）计划终态 `failed`、`errorCode=download_redirect_cross_origin`、`errorMessage` 不含 URL、`attemptCount=0`——见 §3.7。另：B 站页面回归的 `mark_completed_failed` 修复是 `internal/service/plans_scheduler.go` 的 `runPlan` 终态写库**重开窗**（`dbContext` 10 s 超时在下载开始前创建、覆盖整个下载期；`executePlan` 返回后重新创建写库窗口再写终态），不属于 B 的错误码/日志契约变更——见 §3.7 对应行。
 
 ### 6.3 门禁命令
 

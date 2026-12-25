@@ -8,7 +8,7 @@
 - **项目根**：`E:\AIWork\DSH\download_refactor`（旧文档的 `E:\DSH\download_refactor` 是空壳目录，实际代码只有前者）。
 - **它是什么**：Windows 桌面下载器（Wails v2 + Go + React/TS）+ Chrome 扩展（MV3）。扩展只负责**发现媒体并把候选交给本机桌面端**；下载、合并、导入 Eagle 全在桌面端；本机 API 只监听 `127.0.0.1`。
 - **用户当前诉求**：站点逐个收口——`新片场`、`bilibili`、`站酷`、`douyin`、`vimeo`、`behance`、`instagram` 必须能抓能下。**进度：新片场、B 站、站酷、抖音、Vimeo（观看页）、Behance（内嵌 Vimeo + Adobe CCV）已端到端成功**（除 Vimeo/Behance 为 2026-12-05 用户真机确认外，其余亦真机验证），**仅 Instagram 扩展候选待真机**（其后端双轨合并已 E2E 通过）。抓取走声明式适配器（[14](14-SITE-ADAPTERS.md)），**不要改公共发现代码让某个站点通过**。
-- **不要提交 git**：用户明确要求（多轮重申，见 AGENTS.md §4）。**工作区未提交**——阶段 5（视频号捕获）与「导出诊断信息」的全部改动按用户要求留在工作区（见 §9）。
+- **不要提交 git**：用户明确要求（多轮重申，见 AGENTS.md §4）。
 
 ## 2. 本机现场（以实际为准）
 
@@ -177,7 +177,7 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 338/338（18 个测试文�
 
 ## 9. git 状态
 
-- 工作区**未提交**（`git status --short` 在 2026-12-25 为 77 项（含 2026-12-19 的扩展改动、P6 失败上报与 2026-12-24 / 2026-12-25 两轮文档更新；此前 2026-12-24 为 75 项，本轮新增 `README.md` 与 `.dsh/skills/liudi-verification/SKILL.md` 两处修改）），`main` 与 `origin/main` 同步（`git status -sb` 无 ahead/behind，HEAD 与 `origin/main` 同为 `f38f6ab`），HEAD = `f38f6ab`（2026-12-14，阶段 5 视频号捕获与诊断导出）。`docs/handover.md` **已跟踪**（不再是未跟踪文件）。
+- 工作区干净，`main` 与 `origin/main` 同步（`git status -sb` 无 ahead/behind）；2026-12-25 按用户要求把累计改动一次提交并推送（`3176595`，77 个文件）。`docs/handover.md` 已跟踪。
 - **不要 commit、不要 push**，直到用户明确要求（AGENTS.md §4：工作区改动由用户自己决定何时提交）。
 
 ## 10. 下一步（按优先级）

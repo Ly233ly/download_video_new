@@ -6,7 +6,7 @@
 >
 > **维护规则**：每轮对话结束时更新——已解决的从"待办"移除，未解决的继续留在待办；重要里程碑压成一行记到 §2。
 >
-> 最后更新：2026-12-25（本轮：**抖音与 YouTube 真机测试——抖音直链真机通过、页面占位被签名墙挡住未修、YouTube 仍 403；本轮纯文档更新，代码零改动**。①抖音精选页连下 5 条 `direct/direct`（`mergeMode=av`）全部 `completed`，产物 ffprobe h264 1920×1080 + aac，证据见 [docs/17 §3.7](docs/17-VERIFICATION.md)；②**K55 仍未真机验证**——这批地址本身不重定向（K62）；③抖音**页面占位**失败 `douyin_session_expired`，带齐 Cookie / Origin / Referer 仍失败，根因是 yt-dlp 抖音提取器被 `aweme/detail` 签名墙挡住（上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 仍 open 未合并），**不是缺 cookie**，三条候选修法都不成立，本轮**未修**（K61）；④取证缺口：采集 `truncated` 正好截掉关键证据（K63）；⑤YouTube 仍 `failed`（403，K59 结论不变，**M10 未修复**）；⑥候选重复/降级（K64）与计划 `sourceUrl` 记页面地址（K65）。另记：顶层 `cmd/`、`installer/`、`licenses/`、`.tmp/` 未进 README 目录树与 docs/18 顶层表（未改）。逐轮记录见 §2 与 [docs/17 §3.7/§3.8](docs/17-VERIFICATION.md)。同日后一轮：**文档瘦身**（纯文档，代码零改动）——`docs/17` 已关闭的 K 行压成「症状 + 根因 + 结论/判据」、`CONTEXT` §2 里程碑压成结论 + 指向、`handover` §11.5 删除且 §11.8 / §4.5 压缩、`docs/14` §10 与 `docs/13` §7.7 去重复复述；未验/未修的 K 行与全部契约表未动，门禁 `Run-Finish-Task` 全绿；工作区改动未提交。）
+> 最后更新：2026-12-25（本轮：**抖音与 YouTube 真机测试——抖音直链真机通过、页面占位被签名墙挡住未修、YouTube 仍 403；本轮纯文档更新，代码零改动**。①抖音精选页连下 5 条 `direct/direct`（`mergeMode=av`）全部 `completed`，产物 ffprobe h264 1920×1080 + aac，证据见 [docs/17 §3.7](docs/17-VERIFICATION.md)；②**K55 仍未真机验证**——这批地址本身不重定向（K62）；③抖音**页面占位**失败 `douyin_session_expired`，带齐 Cookie / Origin / Referer 仍失败，根因是 yt-dlp 抖音提取器被 `aweme/detail` 签名墙挡住（上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 仍 open 未合并），**不是缺 cookie**，三条候选修法都不成立，本轮**未修**（K61）；④取证缺口：采集 `truncated` 正好截掉关键证据（K63）；⑤YouTube 仍 `failed`（403，K59 结论不变，**M10 未修复**）；⑥候选重复/降级（K64）与计划 `sourceUrl` 记页面地址（K65）。另记：顶层 `cmd/`、`installer/`、`licenses/`、`.tmp/` 未进 README 目录树与 docs/18 顶层表（未改）。逐轮记录见 §2 与 [docs/17 §3.7/§3.8](docs/17-VERIFICATION.md)。同日后一轮：**文档瘦身**（纯文档，代码零改动）——`docs/17` 已关闭的 K 行压成「症状 + 根因 + 结论/判据」、`CONTEXT` §2 里程碑压成结论 + 指向、`handover` §11.5 删除且 §11.8 / §4.5 压缩、`docs/14` §10 与 `docs/13` §7.7 去重复复述；未验/未修的 K 行与全部契约表未动，门禁 `Run-Finish-Task` 全绿。同日后一轮：**推送后一致性修正**——累计改动已按用户要求提交并推送（`3176595`）；13 处「工作区未提交 / HEAD = `f38f6ab`」过期说法已改成现状（`docs/18` §8 与 doc-governance skill 的两条「不擅自提交」规则只改措辞），另删 `docs/13` §3.1 标题的「当前」。）
 
 ---
 
@@ -35,7 +35,7 @@
 | 文档生命周期 | **AGENTS.md §5 硬规则**：更新优先于新增、替代优先于叠加、删除优先于无意义归档；任务过程文档不永久化；收尾动作见 skill `liudi-verification` §8。阶段 1–3 过程报告（`phase1/2/3-report.md`）已删除，历史查 git |
 | 环境 | **Go 1.27.1**（`C:\Users\MSI\go-sdk\go`）· **Wails CLI v2.16.0**（`C:\Users\MSI\go\bin`）· WebView2 Runtime · **`wails build` 实测通过，不需要 C 编译器**（见 §3.4） |
 | 代码 | Go **16 个 internal 包**（adapter · api · app · capture · cert · debug · diagnostics · eagle · logging · media · platform · proxy · service · store · ui · wechat，另 `cmd/liudi-capture` 子进程入口）· 前端 **37 个 ts/tsx**（另 18 个测试文件）· **扩展 34 个 JS 测试文件**（2026-12-19 实测计数，含新增 `test_generic_capture.js`）；阶段 3 新增 `internal/adapter/`、`internal/media/{manifest,merge,page,route}.go`、扩展 `adapter*` 引擎、`build/gen-site-adapters.ps1`；阶段 5 新增 `internal/{capture,cert,wechat,diagnostics,proxy/upstream*}` 与 `internal/app/{capture,diagnostics}.go`。门禁（2026-12-13 实测）：`go vet ./...`、`go build ./...`、`go test -count=1 ./...` 全绿；`gofmt -l internal` **无输出（全绿）**——2026-12-24 已把 8 个既有 CRLF 基线文件收口为 LF，并在 `.gitattributes` 加 `*.go text eol=lf` 防回退；golangci-lint 本轮**未跑** |
-| git | 本地仓已建；`main` 与 `origin/main` 同步，HEAD = `f38f6ab`（2026-12-14「阶段 5 视频号捕获与诊断导出」）；**工作区未提交**——阶段 5 与诊断导出的全部改动按用户要求留在工作区，由用户决定何时提交；2026-12-19 网页端三节优化的改动同样未提交；`docs/handover.md` **已跟踪**（此前「待提交 / 未跟踪」的说法已过期） |
+| git | 本地仓已建；`main` 与 `origin/main` 同步、工作区干净；2026-12-25 按用户要求把累计改动（阶段 5 与诊断导出、网页端三节优化、P6 失败上报、两轮文档更新）一次提交并推送；`docs/handover.md` 已跟踪 |
 | 抖音精选（信息流卡片） | **抓取/逐卡上报/滚动累积/封面/标题已验证（2026-12-05 20:56）**；2026-12-09 增补 `web/module/feed` hook 后一屏可达 60 候选、28+ 个视频直链（K36），**2026-12-25 直链真机通过**（5 条 `direct/direct` 全部 `completed`，产物 ffprobe h264 1920×1080 + aac，见 [docs/17 §3.7](docs/17-VERIFICATION.md)），但 **K55 仍未真机验证**（这批地址探测为 206 直出、无重定向，K62）；**页面占位（正在播放的那条）仍失败** `douyin_session_expired`，根因是 `aweme/detail` 签名墙、不是缺 cookie，本轮未修（K61）。根因记录见 [docs/17](docs/17-VERIFICATION.md) §3.8 **K27/K36/K61–K65** |
 
 ### 已完成的关键事项（不需要重做）
@@ -52,7 +52,7 @@
 | 真机第二测/第三测修复 | 封面/标题/站点抓取、Wails 绑定 ctx、扩展载荷兼容、`/api/sites`、`/api/mode`、浏览器模式整型写入——全部修复并复验 |
 | 环境修复（2026-11-30） | `GOPROXY` 修正（`goproxy.cn`）、golangci-lint v2.15.0 安装并 0 issues、清理调试残留、接入 CodeGraph v1.6.6 |
 
-### 本轮进展（已提交到 `f38f6ab`；工作区另有未提交改动）
+### 本轮进展
 
 | 轮次 | 内容 |
 | --- | --- |
