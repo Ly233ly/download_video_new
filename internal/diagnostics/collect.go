@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ly233ly/download_video_new/internal/media"
 	"github.com/Ly233ly/download_video_new/internal/platform"
 )
 
@@ -120,11 +121,20 @@ func (s *session) mediaTools() MediaToolsInfo {
 	toolset := s.opts.Toolset()
 	info.Available = true
 	for _, tool := range toolset.Tools {
-		info.Tools = append(info.Tools, ToolItem{
+		item := ToolItem{
 			Name:    s.san.text(tool.Name),
 			Version: s.san.text(tool.Version),
 			Ready:   tool.Ready,
-		})
+		}
+		// 新鲜度按**原始**版本号判断：脱敏只影响展示，不影响日期解析。
+		if freshness, ok := media.FreshnessOf(tool.Version, s.now); ok {
+			item.Freshness = &ToolFreshness{
+				AgeDays:        freshness.AgeDays,
+				Stale:          freshness.Stale,
+				StaleAfterDays: media.ResolverStaleAfterDays,
+			}
+		}
+		info.Tools = append(info.Tools, item)
 	}
 	if len(info.Tools) == 0 {
 		info.Note = "媒体工具清单为空（装配层未解析出任何工具）"

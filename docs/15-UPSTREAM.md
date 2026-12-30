@@ -117,15 +117,15 @@ ISAAC-64 依据 **Bob Jenkins 的公共领域算法说明**独立实现，并以
 
 | 工具 | 固定版本 | 版本与 SHA-256 记录处 | 获取脚本 | 许可证 |
 | --- | --- | --- | --- | --- |
-| **FFmpeg / FFprobe** | 见版本文件 | `media-tools/FFMPEG-VERSION.json` | `build/Fetch-FFmpeg.ps1` | GPL-3.0（`licenses/FFMPEG-GPL-3.0.txt`） |
-| **yt-dlp** | `2026.06.09`（Windows x64） | `media-tools/YOUTUBE-RESOLVER-VERSION.json` | `build/Fetch-YouTube-Resolver.ps1` | Unlicense + 第三方通知 |
+| **FFmpeg / FFprobe** | 见版本文件 | `media-tools/FFMPEG-VERSION.json` | **当前无获取脚本**（仓库里没有 `build/Fetch-FFmpeg.ps1`；版本、来源与 SHA-256 以版本文件为准） | GPL-3.0（`licenses/FFMPEG-GPL-3.0.txt`） |
+| **yt-dlp** | `2026.12.12`（Windows x64） | `media-tools/YOUTUBE-RESOLVER-VERSION.json` | **当前无获取脚本**（仓库里没有 `build/Fetch-YouTube-Resolver.ps1`；版本与 SHA-256 以版本文件为准） | Unlicense + 第三方通知 |
 | **Deno** | `2.8.1`（Windows x64） | 同上 | 同上 | MIT |
 
 | 要求 | 说明 |
 | --- | --- |
 | 固定版本 | **必须**钉死版本，不用"最新" |
 | 校验 | 下载后按 SHA-256 校验，失败即中止（[10 §5](10-DISTRIBUTION.md)） |
-| 对应源码 | yt-dlp 的对应源码随固定版本保存（`third_party/yt-dlp/`） |
+| 对应源码 | 源码包地址与 SHA-256 记录在版本文件（`ytDlpSource` / `ytDlpSourceSha256`）；**仓库当前没有 `third_party/yt-dlp/` 目录**，源码未随仓保存 |
 | 通知 | 许可证与第三方通知必须随二进制发行提供 |
 | 用途 | yt-dlp 与 Deno 只用于**本机页面格式解析**，不增加逐站远程下载服务 |
 
@@ -135,12 +135,12 @@ ISAAC-64 依据 **Bob Jenkins 的公共领域算法说明**独立实现，并以
 
 | 项 | 值 |
 | --- | --- |
-| 站点提取器模块 | **约 934 个**（`yt_dlp/extractor/` 下 941 个 `.py`，扣除 `__init__` / `common` / `lazyloaders` / `adobepass` 等基础设施文件） |
+| 站点提取器模块 | **约 935 个**（`yt_dlp/extractor/` 下 942 个 `.py`，扣除 `__init__` / `_extractors` / `common` / `commonmistakes` / `extractors` / `lazy_extractors` / `adobepass` 七个基础设施文件） |
 | 覆盖范围 | 全网主流与大量小众站点，由上游持续维护 |
 | 我们如何使用 | 以**固定版本的二进制**（`yt-dlp.exe`）做本机页面解析，不联网调用第三方服务，也不把其 Python 源码打进运行时 |
-| 对应源码 | 随固定版本保存（`third_party/yt-dlp/`），满足合规 |
+| 对应源码 | 源码包地址与 SHA-256 见版本文件；**仓库当前未随仓保存源码**（无 `third_party/yt-dlp/`） |
 
-> **数字会随版本变化**：934 是 `2026.06.09` 固定版本的统计值。升级 yt-dlp 版本时必须重新统计并更新本行。
+> **数字会随版本变化**：935 是 `2026.12.12` 固定版本的统计值（2026-12-26 升级时按官方源码包重新统计）。升级 yt-dlp 版本时必须重新统计并更新本行。
 
 **由此推出三条架构结论**（也是 [02 B-305](02-BEHAVIOR.md) 与 [14](14-SITE-ADAPTERS.md) 存在的原因）：
 
@@ -152,7 +152,7 @@ ISAAC-64 依据 **Bob Jenkins 的公共领域算法说明**独立实现，并以
 
 ### 4.2 yt-dlp 对中文平台的实际覆盖（已按源码核对）
 
-`2026.06.09` 版本的实际情况：
+`2026.12.12` 版本的实际情况（2026-12-26 按官方源码包核对）：
 
 | 平台 | yt-dlp | 提取器 |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ ISAAC-64 依据 **Bob Jenkins 的公共领域算法说明**独立实现，并以
 | **B 站** | ✅ 支持 | `bilibili.py`（普通视频、番剧、课程） |
 | 小红书 / 西瓜视频 | ✅ 支持 | `xiaohongshu.py`、`ixigua.py` |
 | 优酷 / 爱奇艺 / 微博 / 斗鱼 / 虎牙 / 腾讯 / 搜狐 | ✅ 支持 | 各自的提取器 |
-| **视频号（微信）** | ❌ **完全不支持** | 941 个提取器里**没有** wechat / weixin / channels / finder / sph 任何一项 |
+| **视频号（微信）** | ❌ **完全不支持** | 942 个 `.py` 里**没有** wechat / weixin / channels / finder / sph 任何一项 |
 
 **这条决定了两个站点的性质完全不同**：
 

@@ -6,7 +6,7 @@
 >
 > **维护规则**：每轮对话结束时更新——已解决的从"待办"移除，未解决的继续留在待办；重要里程碑压成一行记到 §2。
 >
-> 最后更新：2026-12-25（本轮：**抖音与 YouTube 真机测试——抖音直链真机通过、页面占位被签名墙挡住未修、YouTube 仍 403；本轮纯文档更新，代码零改动**。①抖音精选页连下 5 条 `direct/direct`（`mergeMode=av`）全部 `completed`，产物 ffprobe h264 1920×1080 + aac，证据见 [docs/17 §3.7](docs/17-VERIFICATION.md)；②**K55 仍未真机验证**——这批地址本身不重定向（K62）；③抖音**页面占位**失败 `douyin_session_expired`，带齐 Cookie / Origin / Referer 仍失败，根因是 yt-dlp 抖音提取器被 `aweme/detail` 签名墙挡住（上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 仍 open 未合并），**不是缺 cookie**，三条候选修法都不成立，本轮**未修**（K61）；④取证缺口：采集 `truncated` 正好截掉关键证据（K63）；⑤YouTube 仍 `failed`（403，K59 结论不变，**M10 未修复**）；⑥候选重复/降级（K64）与计划 `sourceUrl` 记页面地址（K65）。另记：顶层 `cmd/`、`installer/`、`licenses/`、`.tmp/` 未进 README 目录树与 docs/18 顶层表（未改）。逐轮记录见 §2 与 [docs/17 §3.7/§3.8](docs/17-VERIFICATION.md)。同日后一轮：**文档瘦身**（纯文档，代码零改动）——`docs/17` 已关闭的 K 行压成「症状 + 根因 + 结论/判据」、`CONTEXT` §2 里程碑压成结论 + 指向、`handover` §11.5 删除且 §11.8 / §4.5 压缩、`docs/14` §10 与 `docs/13` §7.7 去重复复述；未验/未修的 K 行与全部契约表未动，门禁 `Run-Finish-Task` 全绿。同日后一轮：**推送后一致性修正**——累计改动已按用户要求提交并推送（`3176595`）；13 处「工作区未提交 / HEAD = `f38f6ab`」过期说法已改成现状（`docs/18` §8 与 doc-governance skill 的两条「不擅自提交」规则只改措辞），另删 `docs/13` §3.1 标题的「当前」。）
+> 最后更新：2026-12-30（本次：**全仓文档普查与同步**（纯文档，代码零改动）——对齐 935 站点提取器 / 942 个 `.py`（[docs/15 §4.1](docs/15-UPSTREAM.md)）、34 个扩展测试、340 个前端测试、7 个 ADR；修掉不存在的 `build/Fetch-FFmpeg.ps1`、`packaging/Fetch-FFmpeg.ps1`、`cmd/liudi-installer`、`internal/cache`、`internal/updater` 等坏引用；README 目录树与 `docs/18` §4 补 `cmd/` `installer/` `licenses/` `dist/` `.tmp/`，并如实写明 `Check-Docs.ps1` 第 8 项**不校**顶层白名单与 README 目录树；M10 定性改为「仍未通过、不得宣称已修复，但已不是外部阻塞」；新增 [docs/17 K69](docs/17-VERIFICATION.md)（根 `dist/` 被未锚定 `dist/` 整目录忽略 + 三份载荷文档不在仓库，**未改 `.gitignore`**）；**本轮改动连同 2026-12-26 起未提交的 YouTube 修复代码，已按用户要求一次提交并推送（34 个文件）**。同日上一轮：**K68 补证**——2026-12-30 读出源站与跳转目标的证书链、并用 B 站热门接口抽样，把「不是本机中间人」由推断升级为取证、把「影响范围未统计」写成实测样本；文档门禁（Check-Docs／markdownlint／契约覆盖）已复跑全绿。上一轮（2026-12-26）：**YouTube 下载修复**——根因是随包解析器过期半年（K59 的「本机出口环境」定论被同出口新旧版对照实测推翻）；已升级随包 yt-dlp 到 `2026.12.12`、选轨改「同分辨率直链优先」、双轨含清单改走 FFmpeg 双输入、诊断页加解析器过期提示；**直链路径端到端已真机验证、清单轨分支未验、M10 仍未修复**（[docs/17 K66](docs/17-VERIFICATION.md)）。上一轮（2026-12-25）：**抖音与 YouTube 真机测试——抖音直链真机通过、页面占位被签名墙挡住未修、YouTube 仍 403；本轮纯文档更新，代码零改动**。①抖音精选页连下 5 条 `direct/direct`（`mergeMode=av`）全部 `completed`，产物 ffprobe h264 1920×1080 + aac，证据见 [docs/17 §3.7](docs/17-VERIFICATION.md)；②**K55 仍未真机验证**——这批地址本身不重定向（K62）；③抖音**页面占位**失败 `douyin_session_expired`，带齐 Cookie / Origin / Referer 仍失败，根因是 yt-dlp 抖音提取器被 `aweme/detail` 签名墙挡住（上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 仍 open 未合并），**不是缺 cookie**，三条候选修法都不成立，本轮**未修**（K61）；④取证缺口：采集 `truncated` 正好截掉关键证据（K63）；⑤YouTube 仍 `failed`（403，K59 结论不变，**M10 未修复**）；⑥候选重复/降级（K64）与计划 `sourceUrl` 记页面地址（K65）。另记：顶层 `cmd/`、`installer/`、`licenses/`、`.tmp/` 未进 README 目录树与 docs/18 顶层表（**2026-12-30 本轮已补进 README 目录树、目录表与 docs/18 §4 顶层表**）。逐轮记录见 §2 与 [docs/17 §3.7/§3.8](docs/17-VERIFICATION.md)。同日后一轮：**文档瘦身**（纯文档，代码零改动）——`docs/17` 已关闭的 K 行压成「症状 + 根因 + 结论/判据」、`CONTEXT` §2 里程碑压成结论 + 指向、`handover` §11.5 删除且 §11.8 / §4.5 压缩、`docs/14` §10 与 `docs/13` §7.7 去重复复述；未验/未修的 K 行与全部契约表未动，门禁 `Run-Finish-Task` 全绿。同日后一轮：**推送后一致性修正**——累计改动已按用户要求提交并推送（`3176595`）；13 处「工作区未提交 / HEAD = `f38f6ab`」过期说法已改成现状（`docs/18` §8 与 doc-governance skill 的两条「不擅自提交」规则只改措辞），另删 `docs/13` §3.1 标题的「当前」。同日后一轮（2026-12-26 复核）：全量门禁 `Check-All` 11 项全 OK；YouTube 双轨合并端到端已验（2160p vp9 + aac，16,273,134 B）；**回归发现 B 站 1080p 被 ADR-007 重定向策略拒绝、本轮未修**（[docs/17 K68](docs/17-VERIFICATION.md)）。）
 
 ---
 
@@ -28,14 +28,14 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 规范 | **18 份 + 6 个 ADR**（2026-12-13 新增 [ADR-005](docs/adr/ADR-005-wechat-capture.md) 视频号捕获、[ADR-006](docs/adr/ADR-006-diagnostics-export.md) 诊断导出）；站点验证与攻克流程已沉淀为项目级 skill `.dsh/skills/liudi-verification/SKILL.md`；文档治理手册见 `docs/18` |
+| 规范 | **18 份 + 7 个 ADR**（2026-12-13 新增 [ADR-005](docs/adr/ADR-005-wechat-capture.md) 视频号捕获、[ADR-006](docs/adr/ADR-006-diagnostics-export.md) 诊断导出；[ADR-007](docs/adr/ADR-007-redirect-same-registrable-domain.md) 媒体取字节的重定向同注册域判据）；站点验证与攻克流程已沉淀为项目级 skill `.dsh/skills/liudi-verification/SKILL.md`；文档治理手册见 `docs/18` |
 | 契约编号 | `B-xxx` 120 条 · `P-1xx` 10 条 · `A-1xx` 23 条，**全部有验收覆盖**（`tools/Check-ContractCoverage.ps1` → `RESULT: OK`，回归表 56 行全部带类型列：A 43 · A+M 12 · M 1）。**这是唯一权威值**（2026-12-13 实测，含本轮新增 B-724） |
 | 设计稿 | [`design/mockup.html`](design/mockup.html)（桌面端，已定稿）· 弹窗 v2 参考图集 [`design/popup-v2.html`](design/popup-v2.html) + `design/screens/v2-*.png`（六态，600×574@2×）· 尺寸基线 [`design/spec-v2.json`](design/spec-v2.json) · 独立验收工具 [`design/preview/shoot.py`](design/preview/shoot.py)（真实 CSS/JS + chrome 桩 + 夹具，六态几何 124 项 + 行为 59 项） |
-| 自检 | 文档：`tools/Check-Docs.ps1`（8 项：断链/孤儿/README 索引/最后更新/重复标题/编号连续/API 一致性/目录结构）与 `tools/Check-All.ps1`（统一门禁入口）；跨文档章节引用全有效、设计稿自检脚本 `exit=0` |
+| 自检 | 文档：`tools/Check-Docs.ps1`（8 项：断链/孤儿/README 索引/最后更新/重复标题/编号连续/API 一致性/目录结构——第 8 项只校必需目录存在与 docs/tools 命名，不校顶层白名单与 README 目录树）与 `tools/Check-All.ps1`（统一门禁入口）；跨文档章节引用全有效、设计稿自检脚本 `exit=0` |
 | 文档生命周期 | **AGENTS.md §5 硬规则**：更新优先于新增、替代优先于叠加、删除优先于无意义归档；任务过程文档不永久化；收尾动作见 skill `liudi-verification` §8。阶段 1–3 过程报告（`phase1/2/3-report.md`）已删除，历史查 git |
 | 环境 | **Go 1.27.1**（`C:\Users\MSI\go-sdk\go`）· **Wails CLI v2.16.0**（`C:\Users\MSI\go\bin`）· WebView2 Runtime · **`wails build` 实测通过，不需要 C 编译器**（见 §3.4） |
 | 代码 | Go **16 个 internal 包**（adapter · api · app · capture · cert · debug · diagnostics · eagle · logging · media · platform · proxy · service · store · ui · wechat，另 `cmd/liudi-capture` 子进程入口）· 前端 **37 个 ts/tsx**（另 18 个测试文件）· **扩展 34 个 JS 测试文件**（2026-12-19 实测计数，含新增 `test_generic_capture.js`）；阶段 3 新增 `internal/adapter/`、`internal/media/{manifest,merge,page,route}.go`、扩展 `adapter*` 引擎、`build/gen-site-adapters.ps1`；阶段 5 新增 `internal/{capture,cert,wechat,diagnostics,proxy/upstream*}` 与 `internal/app/{capture,diagnostics}.go`。门禁（2026-12-13 实测）：`go vet ./...`、`go build ./...`、`go test -count=1 ./...` 全绿；`gofmt -l internal` **无输出（全绿）**——2026-12-24 已把 8 个既有 CRLF 基线文件收口为 LF，并在 `.gitattributes` 加 `*.go text eol=lf` 防回退；golangci-lint 本轮**未跑** |
-| git | 本地仓已建；`main` 与 `origin/main` 同步、工作区干净；2026-12-25 按用户要求把累计改动（阶段 5 与诊断导出、网页端三节优化、P6 失败上报、两轮文档更新）一次提交并推送；`docs/handover.md` 已跟踪 |
+| git | 本地仓已建；`main` 与 `origin/main` 同步、工作区干净；2026-12-30 按用户要求把累计改动（YouTube 下载修复 + 解析器过期提示 + 全仓文档同步，共 34 个文件）一次提交并推送；`docs/handover.md` 已跟踪 |
 | 抖音精选（信息流卡片） | **抓取/逐卡上报/滚动累积/封面/标题已验证（2026-12-05 20:56）**；2026-12-09 增补 `web/module/feed` hook 后一屏可达 60 候选、28+ 个视频直链（K36），**2026-12-25 直链真机通过**（5 条 `direct/direct` 全部 `completed`，产物 ffprobe h264 1920×1080 + aac，见 [docs/17 §3.7](docs/17-VERIFICATION.md)），但 **K55 仍未真机验证**（这批地址探测为 206 直出、无重定向，K62）；**页面占位（正在播放的那条）仍失败** `douyin_session_expired`，根因是 `aweme/detail` 签名墙、不是缺 cookie，本轮未修（K61）。根因记录见 [docs/17](docs/17-VERIFICATION.md) §3.8 **K27/K36/K61–K65** |
 
 ### 已完成的关键事项（不需要重做）
@@ -43,7 +43,7 @@
 | 事项 | 结果 |
 | --- | --- |
 | 规范与验收体系 | 四轮审阅修掉结构性矛盾；契约 B/P/A 全部有门禁覆盖；验收阈值全部可机械执行（硬数值 / 相对判据 / 流程判据三分类）。详见 `docs/11`、`docs/13` |
-| 上游考古与边界 | `docs/15-UPSTREAM.md`：yt-dlp **已支持抖音**等 934 站点、**不支持视频号**；`ltaoo/wx_channels_download` 只读研究，原画教训见 `docs/06 §6.6` |
+| 上游考古与边界 | `docs/15-UPSTREAM.md`：yt-dlp **已支持抖音**等 935 站点、**不支持视频号**；`ltaoo/wx_channels_download` 只读研究，原画教训见 `docs/06 §6.6` |
 | 工具链与构建 | Go 1.27.1 + Wails CLI 就位；`wails build` 无 C 编译器可用；单实例、托盘、SQLite 建库、日志、代理恢复、媒体工具、Service 层全部实测 |
 | 前端与 UI | React 19 + Vite 8 + Tailwind v4 + zustand + react-virtual + React Compiler；按 `design/mockup.html` 修正 8 处；主题首帧注入；16 项扩展 UI 问题已修（T11） |
 | 下载链路 | 路径判定与降级（`docs/05 §4.0`）、P1/P2/P3 实现、流选择、错误码、B-316 自动路由、P6 浏览器中转、字幕与缓存管理/保留期、设置页 —— 全部落地并测试 |
@@ -80,6 +80,7 @@
 | 2026-12-14 补18 | **视频号捕获真机复验受阻（未解决，先记录）**：新构建能启动捕获、系统代理已应用、页面已注入，但微信 4.2.1.11 的连接全是 IPv6 直连腾讯、无一条进捕获代理，候选恒 0；已按参考项目 issue #604 把 `featureSwitch.handleFinder` 改为 `false`，但「先开捕获、再打开视频号」的顺序未验证。详见 [17 §3.8 K43](docs/17-VERIFICATION.md) 与 [handover §11.8](docs/handover.md)。 |
 | 2026-12-19 补19 | **网页端（`extension/`，fork 自 cat-catch 2.7.1）三节评估全部落地**：修复 6 类缺陷、补齐上游能力（侧边栏 / 暂停捕获 / 搜索 / 排序 / 清空 / 其它标签页 / 字幕识别 / DRM 透传 / 请求头白名单）、性能 5 项；桌面端同步字幕轨与 `runtimeHeaders[].extra`、适配器 `drmPaths`。自动门禁全绿，**真机一律未验**（K44–K50）；深度搜索与 MSE 缓存捕捉按用户决定本轮不做（K48）。 |
 | 2026-12-24 补20 | **P6 失败不再静默 + P6 正常链路与直链兜底真机通过**：扩展任何轨道失败立刻上报 `aborted`（脱敏 `reason`，只进日志）；真机 `browser/browser` 3.2 s `completed`、关掉模式后 `direct/direct` 2.7 s `completed`；**403 快失败已验**（0.10 秒 `upload_aborted`）。详见 [17 §3.8 K60](docs/17-VERIFICATION.md)。 |
+| 2026-12-26 补21 | **YouTube 下载修复**：根因是随包解析器过期半年（K59 的「出口环境」定论被同出口新旧版对照实测推翻）。①随包 yt-dlp 升到 `2026.12.12`（SHA-256 与官方一致）；②选轨改「分辨率 → 直链优先 → 码率」；③双轨含清单改走 FFmpeg 双输入，并修掉「有第二输入时丢掉 DASH 选中的 `0:v:N`」这个静默降画质缺口；④诊断页与诊断导出加解析器过期提示（阈值 90 天，本项目自定，不阻断下载）。**直链路径端到端已真机验证**（`completed` 629,172 B，ffprobe h264 320×240 + aac）、清单轨分支未验、M10 仍未修复、抖音未回归——详见 [17 §3.8 K66](docs/17-VERIFICATION.md)。**复核（2026-12-26）**：全量门禁 11 项全 OK；YouTube **双轨合并**端到端已验（2160p vp9 + aac，16,273,134 B）；**回归发现 B 站 1080p 被 ADR-007 拒绝**（解析器升级解锁 1080p 后，选中的格式跨注册域跳到 `yirujs.com`），本轮未修，见 [17 §3.8 K68](docs/17-VERIFICATION.md)。 |
 
 ---
 
@@ -89,12 +90,13 @@
 
 | 优先 | 事项 | 为什么是这个位置 |
 | --- | --- | --- |
+| **0** | **B 站 1080p 被重定向策略拒绝**（K68）：本轮解析器升级解锁了 B 站 1080p，而选中的 format 30080 会 302 跳到 `yirujs.com`（跨注册域），被 [ADR-007](docs/adr/ADR-007-redirect-same-registrable-domain.md) 拒绝；同视频的 1080p AV1 与 480p 都是 206 直出。**修法需用户裁决**：①遇 `download_redirect_cross_origin` 改选同分辨率下一条格式重试；②对不带凭据的媒体请求放宽跨注册域（要改 ADR-007 与 B-304）；③记为已知限制 | 本轮部署把这条视频从「能下 480p」变成「下不动」，是本轮引入的用户可见回退；三条修法的安全边界不同，不能由实现侧替用户选 |
 | **0** | **视频号捕获：微信流量完全不进代理**（K43）：微信 4.2.1.11 的 LiteApp 流量完全不进系统代理（连接全为 IPv6 直连腾讯），候选恒 0；`featureSwitch.handleFinder=false` 已改但「先开捕获、再开视频号」顺序未验；若顺序无效则按参考项目 `liteapp.go`/`runtime.js` 补 LiteApp 注入 | 用户核心功能「视频号捕获」在真机上完全不可用；K42 的检测/接管只是信息层，不能解决取流 |
 | **1** | **抖音 CDN 跨源重定向**（K36）：**已修（K55），真机待验**——2026-12-24 裁决为「scheme 相同 + 端口相同 + 可注册域（eTLD+1，`golang.org/x/net/publicsuffix`）相同即跟随；主机名不同时剥离 `Cookie` / `Authorization` / `Proxy-Authorization`；IP 字面量主机仍要求主机完全相同」，跨注册域、换 scheme、换端口仍中止报 `download_redirect_cross_origin`（不可重试）；落点 [ADR-007](docs/adr/ADR-007-redirect-same-registrable-domain.md)、[05 §4.1](docs/05-DOWNLOAD.md)、[docs/17 K55](docs/17-VERIFICATION.md)，B-304 正文不变。**未验前不得宣称抖音直链下载已修复**：2026-12-24 只验过策略模式本身（同注册域跟随、跨注册域拒绝），2026-12-25 复核仍未验——当日 5 条抖音直链全部 `completed`，但探测均为 `206` 且无 `Location`（地址本身不重定向，K62）；同日新增一条独立阻断：抖音页面占位被 `aweme/detail` 签名墙挡住（K61） | 2026-12-09 三处扩展修复生效后，这是抖音详情页/精选页下载的剩余阻断之一；2026-12-25 起另一条是页面占位的签名墙（K61） |
 | **2** | **P6 浏览器下载模式真机验证（2026-12-24 已通过正常链路与直链兜底）+ 2026-12-19 网页端三节优化的其余改动真机复验（K44）**（先读 [`docs/handover.md`](docs/handover.md) §4.4 与 §10）：P6 真机路径（打开浏览器下载模式 → 弹窗点下载 → 上传 → 合并）**已验**（`browser/browser` 3.2 s `completed`、产物 ffprobe 通过），关掉模式后的直链兜底同轮通过；Instagram 扩展侧已于 2026-12-05 真机通过。**403 快失败已于 2026-12-24 验过**（0.10 秒 `upload_aborted`，见 [docs/17 K60](docs/17-VERIFICATION.md)） | P6 已实现并部署；剩余风险在「源站只认页面上下文」的地址——加请求头修不了，需架构级改动；之后按反馈决定：弹窗皮肤剩余项 |
 | **3** | 阶段 1 门禁遗留（**已按用户要求暂缓**） | `PF-A4` 冷启动 n ≥ 20 · `PF-A3`/`T-STB-05` 的 10 分钟稳定段（内存按私有工作集、句柄分两类）；结果写入当时的 `phase1-report.md`（已按文档生命周期删除，查 git 历史）；`V4` 杀软验证留到阶段 7 |
 | **4** | 阶段 0.5 剩余项 | `B-3`~`B-8` 六项未测 + 空闲采样时长不足；不阻塞阶段 1 |
-| **5** | 阶段 2.5 浏览器下载模式 | 解决用户最初提的 YouTube 链接问题（`04 I6`、`07 E8` 等协议项仍未解决）。**2026-12-24 补充**：YouTube「通用下载」解析侧已通（K56），但取字节被媒体 CDN 403 拒绝，根因是本机出口环境（[docs/17 K59](docs/17-VERIFICATION.md)）——换出口节点后重跑即可复验 |
+| **5** | 阶段 2.5 浏览器下载模式 | 解决用户最初提的 YouTube 链接问题（`04 I6`、`07 E8` 等协议项仍未解决）。**2026-12-26 更新**：YouTube「通用下载」解析侧已通（K56）；取字节 403 的根因已查明是**随包解析器过期半年**（不是出口环境，K59 定论已推翻），随包 yt-dlp 已升级到 `2026.12.12` 并改了选轨与清单轨兜底（[docs/17 K66](docs/17-VERIFICATION.md)）——**直链路径端到端已真机验证**（2026-12-26，公开视频 629,172 B + ffprobe 通过），清单轨分支未验；登录会话下载仍未修复 |
 | **6** | **阶段 8 应用内更新**：必须复用 Setup 的 `/S /dir=<原目录> /nolaunch` 契约（[docs/10](docs/10-DISTRIBUTION.md) §9.2，**不得随意改**） | 安装器已换 Inno Setup 6（方案 B，见 [docs/10](docs/10-DISTRIBUTION.md) §9）：更新链路＝「下载 Setup → 校验来源/大小/SHA-256 → `/S /dir=<原目录> /nolaunch` 静默升级」；依赖 0/非 0 退出码与固定安装器文件名规则；干净机器首次静默安装需带 `/CURRENTUSER`（或 `/ALLUSERS`） |
 
 阶段划分、门禁、待确认项总清单在 [`docs/13-ROADMAP.md`](docs/13-ROADMAP.md)。
@@ -105,7 +107,7 @@
 
 ### 3.3 待办 C：视频号高清（M5）
 
-**已知未解决，可能是外部阻塞。** 证据：yt-dlp 不支持视频号（941 个提取器无 wechat/weixin/channels/finder/sph，[15 §4.2](docs/15-UPSTREAM.md)）；真实抓包 `spec[]` 六档全是 720 级或更低（[06 §6.6](docs/06-WECHAT.md)）；平行项目 `ltaoo/wx_channels_download` 的"原画"是合成且源码注释显示被禁用；旧实现实测选"原视频"仍是 720p。
+**已知未解决，可能是外部阻塞。** 证据：yt-dlp 不支持视频号（942 个 `.py` 里没有 wechat/weixin/channels/finder/sph，[15 §4.2](docs/15-UPSTREAM.md)）；真实抓包 `spec[]` 六档全是 720 级或更低（[06 §6.6](docs/06-WECHAT.md)）；平行项目 `ltaoo/wx_channels_download` 的"原画"是合成且源码注释显示被禁用；旧实现实测选"原视频"仍是 720p。
 
 **结论**：已固化三条硬要求（禁止声明式原画档位、必须实测、字节数与分辨率双重比对）。可选验证：实跑 `ltaoo/wx_channels_download`——下不出即确认外部阻塞。
 
@@ -137,11 +139,11 @@
 | --- | --- | --- |
 | 1 | 仓库根 `wails build`（`$env:Path` 含 Go 与 wails.exe） | `build/bin/留底下载器.exe`（18.6 MB 量级） |
 | 2 | 组装安装目录：exe + `media-tools/`（7 文件约 308 MB）+ `adapters/` + `extension/` + `dist/使用说明.txt` | 合计约 326 MB |
-| 3 | 杀旧进程再启动（进程名中文：`Get-Process \| Where-Object { $_.ProcessName -like '*留底*' }`） | 日志依次 `restore_checked outcome=no_file` → `tools_ready` → `站点适配器已就绪 count=8` → `本地 API 已监听 addr=127.0.0.1:47652` → `bootstrapped` → `ui_attached` |
+| 3 | 杀旧进程再启动（进程名中文：`Get-Process \| Where-Object { $_.ProcessName -like '*留底*' }`） | 日志依次 `restore_checked outcome=no_file` → `tools_ready` → `站点适配器已就绪 count=9` → `本地 API 已监听 addr=127.0.0.1:47652` → `bootstrapped` → `ui_attached` |
 | 4 | 装扩展：`chrome://extensions` → 开发者模式 → 加载已解压 → 选安装目录 `extension/` | ID 必须是 `cfefnmhhollflbhgbdmphgnpeaeipfil`（与 `internal/api/constants.go` 白名单一致）；**ID 不对 = 403 `forbidden_origin`**（界面表现为点了没反应），同时移除旧 1.6.1 扩展 |
 | 4b | **每次改过 `extension/` 代码：先点「重新加载」（⟳），再 F5 被测页面** | 只 F5 跑的还是旧代码；弹窗主色 `#2f6df6` 蓝色即新皮肤生效 |
 | 5 | 弹窗显示"已连接" | 判据是 `GET /health` 的 `data.service === "liudi-desktop"` |
-| 6 | 三条建议首测 | ① Wikimedia 直链应成功；② 抖音视频页验适配器；③ **YouTube 预期失败且不是 bug**（M10 风控） |
+| 6 | 三条建议首测 | ① Wikimedia 直链应成功；② 抖音视频页验适配器；③ **YouTube 公开视频预期成功**（2026-12-26 已真机验证）；登录会话下载仍未修复 |
 | 7 | 六个站点都要能出候选、封面与标题正确 | 新片场 · B 站 · 站酷 · 抖音 · Vimeo · Instagram。当前状态：站酷/B 站/新片场/抖音已真机成功；Vimeo/Instagram 已验（2026-12-05 真机） |
 | 8 | 桌面与开始菜单入口 | 都指向安装目录 exe；**旧的「打开留底桌面端」指向 1.6.1，不要点** |
 
@@ -160,7 +162,7 @@
 | 编号 | 问题 | 状态 |
 | --- | --- | --- |
 | **M5** | 视频号高清命中 | 旧版未通过；架构改进解决不了（见 §3.3） |
-| **M10** | YouTube 登录会话下载 | 旧版未通过；2026-12-24 定位：带浏览器会话头时恒 `page_resolve_failed`、去掉会话头可解析（[docs/17 K53](docs/17-VERIFICATION.md)）；2026-12-24 已实施去头重试，通用下载解析可过（[docs/17 K56](docs/17-VERIFICATION.md)），**登录会话下载仍未修复**；同日补充：解析通过后取字节被媒体 CDN 403 拒绝，根因是本机出口环境（[docs/17 K59](docs/17-VERIFICATION.md)），**通用下载端到端同样未打通** |
+| **M10** | YouTube 登录会话下载 | 旧版未通过；2026-12-24 定位：带浏览器会话头时恒 `page_resolve_failed`、去掉会话头可解析（[docs/17 K53](docs/17-VERIFICATION.md)）；2026-12-24 已实施去头重试，通用下载解析可过（[docs/17 K56](docs/17-VERIFICATION.md)），**登录会话下载仍未修复**；2026-12-26：取字节 403 的根因已查明是**随包解析器过期半年**（不是出口环境，K59 定论已推翻），随包 yt-dlp 已升级到 `2026.12.12` 并改了选轨与清单轨兜底（[docs/17 K66](docs/17-VERIFICATION.md)）；**登录会话下载仍未修复**，通用下载（公开视频）端到端**已真机验证** |
 
 **发行说明中绝对不得宣称这两项已修复。** 豁免规则见 [`docs/11-ACCEPTANCE.md`](docs/11-ACCEPTANCE.md) §5。「浏览器下载模式」是针对 M10 的用户侧退路，不是修复。
 
@@ -214,7 +216,7 @@
 | 项目 | 类型 | 要点 |
 | --- | --- | --- |
 | `xifangczy/cat-catch` | **复用**（GPL-3.0） | 媒体发现来源；固定 2.7.1 / 提交 `7a77612b` |
-| `yt-dlp` | **随包二进制** | 934 个站点提取器 = 全网覆盖；固定 `2026.06.09` |
+| `yt-dlp` | **随包二进制** | 935 个站点提取器 = 全网覆盖；固定 `2026.12.12`（2026-12-26 升级） |
 | `FFmpeg` / `Deno` | **随包二进制** | 固定版本 + SHA-256 |
 | `ltaoo/wx_channels_download` | **行为研究** | 视频号平行实现；原画教训已固化 |
 | `Evil0ctal/WeChat-Channels-Video-File-Decryption` | **行为研究** | 解密方向参考 |

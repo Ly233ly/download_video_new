@@ -573,6 +573,20 @@ func TestRunManifestFFmpeg_AudioInputs(t *testing.T) {
 			wantMaps:   []string{"0:v:0?", "0:a:0?"},
 		},
 		{
+			name: "DASH 主清单保住选中的视频序号",
+			choice: manifestChoice{
+				Input:      "https://cdn.example.com/dash/manifest.mpd",
+				AudioInput: "https://cdn.example.com/audio/en.m4s",
+				// DASH 的档位落在 0:v:N 的 N 上：写死 0:v:0? 就是静默降画质。
+				MapArgs: []string{"-map", "0:v:1", "-map", "0:a:0?"},
+			},
+			wantInputs: []string{
+				"https://cdn.example.com/dash/manifest.mpd",
+				"https://cdn.example.com/audio/en.m4s",
+			},
+			wantMaps: []string{"0:v:1", "1:a:0?"},
+		},
+		{
 			name: "有独立音频时请求头按输入各带一次",
 			choice: manifestChoice{
 				Input:      video,

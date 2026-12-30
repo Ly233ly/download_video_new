@@ -269,7 +269,7 @@ UI / Extension → Wails Binding 或 HTTP Handler → App Service（唯一业务
 | 默认值 | **关闭**（`browser_download_mode = 0`） |
 | 开关位置 | **只在扩展弹窗的「设置」标签页内**，桌面端设置页**不设**此开关（[09 §4.8](09-UI.md)、[07 §6.3](07-EXTENSION.md)） |
 | 权威位置 | 桌面端数据库 `settings.browser_download_mode`，经 `/api/mode` 读写。扩展**不**用本地副本做权威；弹窗打开时读一次 |
-| 设计原因 | 部分站点（如 YouTube）对同一直链的握手校验严格，桌面端重复请求拿不到；浏览器凭自身会话可直接取得 |
+| 设计原因 | 部分站点对同一直链的握手 / 会话校验严格，桌面端重复请求拿不到；浏览器凭自身会话可直接取得。**2026-12-26 起 YouTube 公开视频不再需要它**——取字节 403 的根因是随包解析器过期，升级后桌面端直取已端到端验证（[17 K66](17-VERIFICATION.md)）；它现在是登录会话类场景的用户侧退路，**不构成 M10 的修复** |
 | 适用边界 | **不适用于视频号**——该路径产出的是加密字节，必须由捕获链路的会话密钥解密（[06](06-WECHAT.md)）。此模式下视频号入口保持原逻辑并提示。**也不适用于页面解析（`page`）**——页面计划必须把 URL 交给 yt-dlp 解析；若改写成 browser，扩展会对页面 HTML 发起 fetch 再上传，引擎按媒体校验必然失败。`resolveMediaKind` 对二者一并豁免（2026-12-09 补） |
 | 模式切换时机 | 模式在**创建计划时**决定并写入计划记录，运行中改开关**不影响**已创建的计划 |
 
@@ -658,12 +658,14 @@ type Result<T> =
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `ready` | bool | 四个工具**全部**就绪（与 `Health.mediaToolsReady` 同义） |
-| `tools` | `MediaToolHealth[]` | 按固定顺序给出四项：名称、版本、是否就绪（**无 Path**） |
+| `tools` | `MediaToolHealth[]` | 按固定顺序给出四项：名称、版本、是否就绪、版本新鲜度 `freshness`（**无 Path**） |
 | `systemProxyEnabled` | bool | Windows 系统代理是否启用（现场读数，**不含地址与 PAC URL**） |
 | `fetchProxyMode` | string | 本次取字节的代理路径：`system` / `direct`（[17 §4.3](17-VERIFICATION.md) 的 `proxy_mode`） |
 | `fetchRedirectPolicy` | string | 本次取字节的重定向策略，当前只有 `same_registrable_domain` |
 
 `systemProxyEnabled` 是**现场读数**；`fetchProxyMode` 与 `fetchRedirectPolicy` 是引擎**装配期的观测值**（客户端那时构造，之后不再重读）——用户中途改代理时两者会不同，界面按后端给的值显示，不自行推断。
+
+`tools[].freshness`（2026-12-26 增补）：`{ageDays, stale, staleAfterDays}`。**缺失表示判断不了**——版本号里没有日期（FFmpeg 的 `8.1.2`、Deno 的 `2.8.1`）时后端给 `null`，界面既不写「新鲜」也不写「过期」。`stale = true` 只表示**可能**过期：它是提示，**不阻断任何下载**；阈值由后端给出（当前 90 天，本项目自定——yt-dlp 自身没有「版本过期」这个概念），界面不写死。判定逻辑在 `internal/media` 的 `FreshnessOf`。
 
 #### 3.3.11 `SiteRuleView`
 

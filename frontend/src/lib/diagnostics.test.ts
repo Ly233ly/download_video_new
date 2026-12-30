@@ -145,11 +145,42 @@ describe('卡片投影', () => {
     });
 
     expect(rows.map((row) => row.name)).toEqual(['FFmpeg', 'FFprobe', 'yt-dlp', 'Deno']);
-    expect(rows[0]).toEqual({ name: 'FFmpeg', version: '7.1', ready: true });
+    expect(rows[0]).toEqual({
+      name: 'FFmpeg',
+      version: '7.1',
+      ready: true,
+      stale: null,
+      ageDays: null,
+      staleAfterDays: null,
+    });
     expect(rows[1].ready).toBeNull();
-    expect(rows[2]).toEqual({ name: 'yt-dlp', version: '', ready: false });
+    expect(rows[2].ready).toBe(false);
     expect(rows[3].ready).toBeNull();
     expect(mediaToolRows(null).every((row) => row.ready === null)).toBe(true);
+  });
+
+  it('版本新鲜度：后端给了才判「可能过期」，没给就是判断不了（不写「新鲜」）', () => {
+    const rows = mediaToolRows({
+      ready: true,
+      tools: [
+        {
+          name: 'yt-dlp',
+          version: '2026.06.09',
+          ready: true,
+          freshness: { ageDays: 200, stale: true, staleAfterDays: 90 },
+        },
+        { name: 'deno', version: '2.8.1', ready: true },
+      ],
+    });
+
+    const ytdlp = rows.find((row) => row.name === 'yt-dlp');
+    expect(ytdlp?.stale).toBe(true);
+    expect(ytdlp?.ageDays).toBe(200);
+    expect(ytdlp?.staleAfterDays).toBe(90);
+
+    const deno = rows.find((row) => row.name === 'Deno');
+    expect(deno?.stale).toBeNull();
+    expect(deno?.ageDays).toBeNull();
   });
 
   it('缓存四组：临时 / 预览 / 调试素材 / 日志；读不到就整张卡不编数字', () => {
@@ -237,8 +268,22 @@ describe('复制摘要文本', () => {
     connection: '已连接',
     eagle: '可用',
     tools: [
-      { name: 'FFmpeg', version: '7.1', ready: true },
-      { name: 'FFprobe', version: '', ready: null },
+      {
+        name: 'FFmpeg',
+        version: '7.1',
+        ready: true,
+        stale: null,
+        ageDays: null,
+        staleAfterDays: null,
+      },
+      {
+        name: 'FFprobe',
+        version: '',
+        ready: null,
+        stale: null,
+        ageDays: null,
+        staleAfterDays: null,
+      },
     ],
     adapters: '共 1 个 · 通用 0 个 · 已核对 1 · 可能过期 0 · 尚未核对 0',
     capture: '捕获中 · 候选 2 · 证书已安装',
@@ -260,6 +305,24 @@ describe('复制摘要文本', () => {
     expect(text).toContain('错误码前五（1 条）：download_failed × 1');
     expect(text).toContain('未接入：日志尾部');
     expect(text).toContain(EXTENSION_COPY_NOTE);
+  });
+
+  it('解析器过期时摘要如实写出天数', () => {
+    const text = summaryText({
+      ...base,
+      tools: [
+        {
+          name: 'yt-dlp',
+          version: '2026.06.09',
+          ready: true,
+          stale: true,
+          ageDays: 200,
+          staleAfterDays: 90,
+        },
+      ],
+    });
+
+    expect(text).toContain('yt-dlp 2026.06.09 就绪 可能过期（已 200 天）');
   });
 
   it('不含任何地址、路径与凭据', () => {

@@ -202,6 +202,12 @@ export function DiagnosticsPage() {
 
   const exporting = exportPhase === 'exporting';
   const toolRows = mediaToolRows(tools.value);
+  // 过期提示只在**后端判了过期**时出现；阈值天数也来自后端，界面不写死。
+  const staleTool = toolRows.find((tool) => tool.stale === true);
+  const staleNotice =
+    staleTool === undefined
+      ? null
+      : `解析器版本可能已过期（超过 ${String(staleTool.staleAfterDays ?? 0)} 天）：站点会改校验规则，旧版解析出的地址可能取不到字节。升级随包 yt-dlp 后重试即可；这只是提示，不影响其它下载。`;
   const adapterLine = sites.value === null ? null : adapterSummary(sites.value).text;
 
   const missing: string[] = [];
@@ -363,8 +369,12 @@ export function DiagnosticsPage() {
             <Pill tone={tool.ready === null ? 'mute' : tool.ready ? 'ok' : 'err'}>
               {tool.ready === null ? '未接入' : tool.ready ? '就绪' : '未就绪'}
             </Pill>
+            {tool.stale === true && (
+              <Pill tone="warn">{`可能过期 · 已 ${String(tool.ageDays)} 天`}</Pill>
+            )}
           </Field>
         ))}
+        {staleNotice !== null && <NoticeBar tone="info">{staleNotice}</NoticeBar>}
         <ReadingNote reading={tools} name="媒体工具状态" />
       </Card>
 

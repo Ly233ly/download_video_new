@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ToolsetDirName 是随包工具目录名（[10 §5.2]）。
@@ -148,4 +149,51 @@ func readVersionFile(path string, dst any) bool {
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	return json.Unmarshal(raw, dst) == nil
+}
+
+// ResolverStaleAfterDays 是"随包解析器可能已过期"的天数阈值。
+//
+// **这是本项目自定的阈值**：yt-dlp 自身没有"版本过期"这个概念，它只管发布。
+// 取 90 天的依据有两条：①yt-dlp 按月发布，90 天约等于错过三个发布周期；
+// ②2026-12-26 的实测（[17 §3.8] 的 K66）里，随包 2026.06.09 在约 200 天后
+// 已经**必然**产出取不到字节的地址——阈值取在它之前，是为了让用户在"还只是可能"
+// 的时候就看到提示，而不是等到彻底下不动。
+//
+// 它只是**提示**，不阻断任何下载：过期不等于一定不能用，新鲜也不等于一定能用。
+const ResolverStaleAfterDays = 90
+
+// VersionFreshness 是一个工具版本的新鲜度判断。
+type VersionFreshness struct {
+	// Released 是版本号里读出的发布日期（UTC 零点）。
+	Released time.Time
+	// AgeDays 是发布日期距 now 的整天数；版本日期在未来时为 0。
+	AgeDays int
+	// Stale 表示 AgeDays 已超过 [ResolverStaleAfterDays]。
+	Stale bool
+}
+
+// FreshnessOf 从 `YYYY.MM.DD` 形式的版本号里判断新鲜度。
+//
+// 读不出日期（空串、语义化版本、构建号）时返回 ok=false——**不猜、不编造**：
+// 调用方据此写「未知」而不是「新鲜」。now 与发布日期都按 UTC 计，
+// 因此天数与本机时区无关。
+func FreshnessOf(version string, now time.Time) (VersionFreshness, bool) {
+	trimmed := strings.TrimSpace(version)
+	if trimmed == "" {
+		return VersionFreshness{}, false
+	}
+	released, err := time.Parse("2006.01.02", trimmed)
+	if err != nil {
+		return VersionFreshness{}, false
+	}
+	age := int(now.UTC().Sub(released).Hours() / 24)
+	if age < 0 {
+		// 版本日期在未来（时钟不准或版本号写错）：不判过期，也不报负天数。
+		return VersionFreshness{Released: released}, true
+	}
+	return VersionFreshness{
+		Released: released,
+		AgeDays:  age,
+		Stale:    age > ResolverStaleAfterDays,
+	}, true
 }

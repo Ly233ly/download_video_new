@@ -62,7 +62,7 @@
 
 ## 4. 目录结构规范
 
-顶层目录与文件是**白名单**：新增顶层条目必须同时更新 `README.md` 的「目录结构」树与 `tools/Check-Docs.ps1` 的白名单，否则文档检查 FAIL。
+顶层目录与文件按**白名单**管理：新增顶层条目必须同时更新 `README.md` 的「目录结构」树与下表。**门禁实际能力（2026-12-30 核实）**：`tools/Check-Docs.ps1` 的第 8 项只校「必需目录存在（`docs` `tools` `internal` `extension` `adapters` `frontend` `build` `tests` `design` `media-tools`）+ docs 顶层命名 + tools 脚本命名（WARN）」，**不校顶层白名单、也不校 README 目录树**——新增顶层目录不会被门禁拦下，只能靠本表与 README 人工同步。
 
 | 顶层 | 职责 | 入库 |
 | --- | --- | --- |
@@ -72,12 +72,16 @@
 | `adapters/` | 站点声明（唯一事实源） | 是 |
 | `tools/` | 门禁脚本（`Check-*.ps1`、`verify/`） | 是 |
 | `tests/js/` | 扩展测试（CommonJS，node 直跑） | 是 |
+| `cmd/` | 捕获子进程入口（`liudi-capture/`） | 是 |
+| `installer/` | Inno Setup 安装脚本（`setup.iss`、`ChineseSimplified.isl`） | 是 |
+| `licenses/` | 第三方许可证文本（GPL-3.0 / FFmpeg / yt-dlp / Deno） | 是 |
 | `media-tools/` | FFmpeg / FFprobe / yt-dlp / Deno 二进制 | 二进制否；3 个清单文本是 |
 | `docs/` | 规范 01–18 + `adr/` + baseline/handover | 是 |
-| `dist/` | 安装分发包说明（随 exe 分发） | 是 |
+| `dist/` | 分发与验证产物（`release/` · `verify-installer/` · `verify-shots/` · `使用说明.txt`） | **否**（实测 `git ls-files dist` = 0 条：`.gitignore` 第 6 行的 `dist/` 未锚定、整目录被忽略，与 §7 第 9 条的要求不符，见 [17 K69](17-VERIFICATION.md)） |
 | `design/` | 界面设计稿 | 是 |
 | `build/` | 构建脚本与产物目录（产物 `bin/` 不入库） | 脚本是；`bin/`、`secrets/` 否 |
 | `.dsh/skills/` | 项目级 skill | 是 |
+| `.tmp/` | 本地临时目录（当前为空） | 否 |
 | `.codegraph/` | CodeGraph 本地索引 | 否 |
 
 命名规则：
@@ -109,7 +113,7 @@
 | 7 | `gen-site-adapters.ps1 -Check` | `up to date with adapters/` |
 | 8 | `Check-Docs.ps1` | `RESULT: OK`（0 FAIL；当前 1 条既有 WARN：`Build-Installer.ps1` 命名） |
 | 9 | markdownlint（`frontend` 的 `markdownlint-cli2`） | 0 issues（当前 43 个 md） |
-| 10 | 前端 `pnpm test`（`frontend/`） | 338 tests 全过（18 个文件，`$env:CI='true'`） |
+| 10 | 前端 `pnpm test`（`frontend/`） | 340 tests 全过（18 个文件，`$env:CI='true'`；2026-12-30 实测） |
 | 11 | 扩展 `node tests\js\*.js` | 34 个文件全 PASS |
 
 **按改动类型的最小检查集**（先跑这些，收尾再跑 Check-All）：
@@ -131,7 +135,7 @@
 .\build\gen-site-adapters.ps1 -Check   # 适配器生成物最新
 ```
 
-`Check-Docs.ps1` 的 8 项检查（FAIL 必须修，WARN 需判断）：断链、孤儿文档、README 索引、`CONTEXT.md` 最后更新日期、重复 `##` 标题、docs 编号连续、API 一致性（`internal/api/routes.go` ↔ `docs/04`）、目录结构（顶层白名单 + README 目录树覆盖）。
+`Check-Docs.ps1` 的 8 项检查（FAIL 必须修，WARN 需判断）：断链、孤儿文档、README 索引、`CONTEXT.md` 最后更新日期、重复 `##` 标题、docs 编号连续、API 一致性（`internal/api/routes.go` ↔ `docs/04`）、目录结构（必需目录存在 + docs 顶层命名 + tools 脚本命名 WARN；**不校**顶层白名单与 README 目录树）。
 
 ### 5.3 退出码约定
 
@@ -159,7 +163,7 @@
 6. **删除文档的引用清理**：`git grep` 要覆盖 `.md`、`.go`、`.js`、`.ps1`；改代码注释也属于清理（否则 Check-Docs 断链会抓到，或者漏掉失效引用）。
 7. **不要用 PowerShell 读写 Go/中文源码**：会注入 BOM、把中文变乱码、粘连注释行（本项目毁过一次测试文件）。源码用编辑工具。
 8. **路径必须绝对**：.NET API 的 `[System.IO.File]` 用绝对路径（`[Environment]::CurrentDirectory` ≠ `$PWD`）。
-9. **`.gitignore` 精确到子目录**：根 `dist/` 与 `frontend/dist/` 是两回事；写 `dist/` 会误伤根目录的分发说明。忽略规则要用 `/前缀` 锚定。
+9. **`.gitignore` 精确到子目录**：根 `dist/` 与 `frontend/dist/` 是两回事；写 `dist/` 会误伤根目录的分发说明。忽略规则要用 `/前缀` 锚定。（**现状与本条不符**：`.gitignore` 第 6 行就是未锚定的 `dist/`，根 `dist/` 整目录未入库，见 [17 K69](17-VERIFICATION.md)；本轮未改 `.gitignore`。）
 10. **CodeGraph 不能替代验证**：改完代码要 `codegraph sync`，但结论只由 `go build` / `go test` / 门禁证明；索引过期时用 `codegraph query` 搜不到刚改的符号，先 sync 再判断。
 
 ## 8. Agent 自检清单（收尾逐项打勾）

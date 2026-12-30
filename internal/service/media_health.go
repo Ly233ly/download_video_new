@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/Ly233ly/download_video_new/internal/media"
 )
 
 // 媒体工具与取字节路径的现场（[04 §3.2] 的 `MediaHealth`、[09 §3.5] 的「媒体工具」与
@@ -20,6 +23,19 @@ type MediaToolHealth struct {
 	Version string `json:"version"`
 	// Ready 表示可执行文件是否解析到了。
 	Ready bool `json:"ready"`
+	// Freshness 是版本新鲜度（2026-12-26）；nil = 判断不了（版本号里没有日期），
+	// 界面既不写「新鲜」也不写「过期」。
+	Freshness *MediaToolFreshness `json:"freshness"`
+}
+
+// MediaToolFreshness 是一个工具版本的新鲜度判断（2026-12-26，[09 §3.5] 的「可能过期」）。
+type MediaToolFreshness struct {
+	// AgeDays 是版本发布日期距今天数。
+	AgeDays int `json:"ageDays"`
+	// Stale 表示已超过阈值天数。**只是提示，不阻断下载。**
+	Stale bool `json:"stale"`
+	// StaleAfterDays 是本次判断用的阈值；界面如实显示，不在前端写死。
+	StaleAfterDays int `json:"staleAfterDays"`
 }
 
 // MediaHealthView 是 `MediaHealth` 的返回类型（[04 §3.3]）。
@@ -96,13 +112,26 @@ func (s *Service) MediaHealth(ctx context.Context) (MediaHealthView, error) {
 // buildMediaHealth 组装一次现场：工具来自注入的 Toolset，代理来自注入的 FetchPath。
 func (s *Service) buildMediaHealth() MediaHealthView {
 	view := MediaHealthView{Tools: []MediaToolHealth{}}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
 	for _, tool := range s.tools.All() {
-		view.Tools = append(view.Tools, MediaToolHealth{
+		item := MediaToolHealth{
 			Name:    tool.Name,
 			Version: tool.Version,
 			// 只看「解析到没有」，**不把路径放进视图**（[09 §3.5]）。
 			Ready: strings.TrimSpace(tool.Path) != "",
-		})
+		}
+		// 版本号里读得出日期才判新鲜度；读不出就留 nil（[media.FreshnessOf]）。
+		if freshness, ok := media.FreshnessOf(tool.Version, now); ok {
+			item.Freshness = &MediaToolFreshness{
+				AgeDays:        freshness.AgeDays,
+				Stale:          freshness.Stale,
+				StaleAfterDays: media.ResolverStaleAfterDays,
+			}
+		}
+		view.Tools = append(view.Tools, item)
 	}
 	view.Ready = len(view.Tools) > 0
 	for _, tool := range view.Tools {

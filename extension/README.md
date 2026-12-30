@@ -103,7 +103,7 @@ Referer、Range…）、`document.cookie`、Web Storage、页面 HTML（≤256 K
 回归门禁在 [`../tests/js/`](../tests/js/)：
 
 ```powershell
-# 全部 33 个文件（CommonJS、无框架、不需装依赖；部分门禁依赖可选资产，缺失时自动 SKIP）
+# 全部 34 个文件（CommonJS、无框架、不需装依赖；部分门禁依赖可选资产，缺失时自动 SKIP）
 Get-ChildItem tests/js/*.js | ForEach-Object { node $_.FullName; "exit=$LASTEXITCODE  $($_.Name)" }
 
 # 只跑可直接判定的（`test_candidate_snapshot_channel` 用假 `chrome.*` 起真身 SW）

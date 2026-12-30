@@ -21,7 +21,7 @@ Windows 本机媒体下载与归档工具。**无登录、无账号、无配对�
 | 8 | **开发只在 `E:\AIWork\DSH\download_refactor`**（旧文档写的 `E:\DSH\download_refactor` 是迁移前路径，本机只剩空壳） | — |
 | 9 | **旧源码只读** | 规则 3 |
 | 10 | **要效率和准确性** | 11 · 13 |
-| 11 | **浏览器下载模式开关，默认关闭**（原因：YouTube 同样的链接下载不了） | 02 B-220~226 · 04 §2.5 · 05 §4.4 |
+| 11 | **浏览器下载模式开关，默认关闭**（原始原因：当时 YouTube 同样的链接下载不了；2026-12-26 起 YouTube 公开视频桌面端已可下载，该开关保留为「只认浏览器会话」场景的退路，登录会话下载 M10 仍未修复） | 02 B-220~226 · 04 §2.5 · 05 §4.4 |
 | 12 | **扩展列表必须重点优化**（旧版列表非常卡） | 07 P-101~P-110 · 11 T-EXT-15~19 |
 | 13 | **特定抓取方法要规范化**（文件命名好、文档记录好、放到特定地方） | 14 · `adapters/` |
 | 14 | **先出文档再开发** | 13 §3.1 |
@@ -120,13 +120,18 @@ download_refactor/
 │   └── site-adapters.json           由 adapters/*/adapter.json 生成（勿手改）
 ├── adapters/                        站点声明（behance / bilibili / ccv / douyin / generic / instagram / vimeo / wechat-channels / xinpianchang）
 ├── tools/                           门禁脚本（Check-All / Check-Docs / Check-ContractCoverage / Check-BrandVersion）+ verify/
-├── build/                           构建产物（bin/）、check-go.ps1、gen-site-adapters.ps1、installer/
+├── build/                           构建脚本与 Wails 平台资源（build-capture.ps1 / check-go.ps1 / gen-site-adapters.ps1 / windows/ / darwin/）；产物 bin/ 不入库
+├── cmd/                            liudi-capture/ 捕获子进程入口（唯一子进程）
+├── installer/                      Inno Setup 安装脚本（setup.iss + ChineseSimplified.isl）
+├── licenses/                       第三方许可证文本（GPL-3.0 / FFmpeg / yt-dlp / Deno）
+├── dist/                           分发与验证产物（release/ · verify-installer/ · verify-shots/ · 使用说明.txt）；当前整目录不入库
+├── .tmp/                           本地临时目录（当前为空，不入库）
 ├── tests/js/                        扩展 34 个 CommonJS 测试（不依赖 npm）
 ├── media-tools/                     FFmpeg / FFprobe / yt-dlp / Deno（不入库，随安装包分发）
 ├── design/                          界面设计稿（不参与构建）
 ├── docs/                            规范 01–18 + adr/ + baseline.md / handover.md
 ├── .dsh/skills/liudi-verification/  项目级 skill（验证协议 / 站点攻克 / 门禁 / 坑清单）
-└── CONTEXT.md / AGENTS.md / README.md
+└── CONTEXT.md / AGENTS.md / README.md / LICENSE / go.mod / go.sum
 ```
 
 | 目录 | 职责 | 不该放什么 |
@@ -139,6 +144,13 @@ download_refactor/
 | `tests/js/` | 扩展测试（CommonJS，node 直跑） | 产品代码 |
 | `media-tools/` | 外部二进制（不入库、随安装包分发） | 源码 |
 | `docs/` | 规范（编号）、ADR、交接/基线 | 过程报告（见 `AGENTS.md` §5） |
+| `build/` | 构建脚本与 Wails 平台资源（`windows/` `darwin/`）；产物 `bin/` 不入库 | 运行时代码 |
+| `cmd/` | 捕获子进程入口（`liudi-capture/`，只做装配） | 业务逻辑 |
+| `installer/` | Inno Setup 安装脚本（`setup.iss`、`ChineseSimplified.isl`） | 运行时代码 |
+| `licenses/` | 第三方许可证文本（随发行包分发） | 源码 |
+| `design/` | 界面设计稿与自检脚本（不参与构建） | 运行时资源 |
+| `dist/` | 分发与验证产物；**当前整目录不入库**（`.gitignore` 的 `dist/` 未锚定，见 [17 K69](docs/17-VERIFICATION.md)） | 需要入库的说明文档 |
+| `.tmp/` | 本地临时目录（当前为空） | 需要保留的东西 |
 
 ---
 
@@ -177,7 +189,7 @@ download_refactor/
 | 文档 | 内容 |
 | --- | --- |
 | [`docs/baseline.md`](docs/baseline.md) | **旧版** 1.6.3 冻结版冷启动与空闲常驻实测；未测项如实标注 |
-| [`docs/handover.md`](docs/handover.md) | **交接文档**（2026-12-02 更新）：本机安装事实、已修断点、未修问题、取证方法、重建/部署/门禁命令、坑、下一步顺序 |
+| [`docs/handover.md`](docs/handover.md) | **交接文档**（2026-12-30 更新）：本机安装事实、已修断点、未修问题、取证方法、重建/部署/门禁命令、坑、下一步顺序 |
 
 > 阶段 1–3 的过程报告（原 `phase1/2/3-report.md`）已按文档生命周期规则删除（任务过程文档不永久化，见 `AGENTS.md` §5）；需要历史证据时查 git：`git log -- docs/phase1-report.md`。
 

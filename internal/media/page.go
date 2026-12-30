@@ -60,7 +60,12 @@ type pageResolution struct {
 	url     string
 	headers http.Header
 	tracks  []Track
-	total   int64
+	// trackKinds 与 tracks 一一对应：每条轨是直链还是清单（2026-12-26 增补）。
+	//
+	// [Request.Tracks] 本身不带协议信息，而 [Downloader.executePage] 要靠它判断
+	// 双轨里有没有清单轨（那种形态不能走 P3，见 [splitManifestTracks]）。
+	trackKinds []Kind
+	total      int64
 	// subtitles 是页面里声明的文本轨（[05 §4.3]：字幕**独立下载、不并入主媒体**）。
 	// yt-dlp 给的每条 `subtitles.<语言>[].url` 就是一份完整字幕文件。
 	subtitles []subtitleTrack
@@ -103,12 +108,65 @@ func (d *Downloader) executePage(
 
 	switch {
 	case len(next.Tracks) >= 2:
+		// 双轨里只要有一条是清单，就改走 P2 双输入（2026-12-26，[05 §4.6.2]）：
+		// P3 的每条轨都按 P1 直链取字节，清单轨会把清单文本当字节下回来。
+		if primary, secondary, ok := splitManifestTracks(resolution.trackKinds, next.Tracks); ok {
+			return d.executeManifestInputs(ctx, next, primary, &secondary, dirs, onProgress)
+		}
 		return d.executeTracks(ctx, next, dirs, onProgress)
 	case next.kind() == KindHLS || next.kind() == KindDASH:
 		return d.executeManifest(ctx, next, dirs, onProgress)
 	default:
 		return d.execute(ctx, next, dirs, onProgress)
 	}
+}
+
+// splitManifestTracks 判断双轨里有没有清单轨，并把它们排成"主输入带视频、
+// 第二输入带音频"的形态（2026-12-26，[05 §4.6.2]）。
+//
+// 两条都是直链时返回 ok=false：那种形态维持 P3（每条轨按 P1 取字节再合并）。
+// 只要有一条是清单就必须改走 P2——[Downloader.downloadTrack] 是直链取字节，
+// 清单轨会被当成二进制流下回来，合并那一步必然失败。
+//
+// 主输入**固定是视频轨**：FFmpeg 的映射写死为 `0:v:0?` 与 `1:a:0?`
+// （[Downloader.runManifestFFmpeg]），所以主输入必须带视频、第二输入必须带音频。
+// 视频轨是直链时主输入不解析（[manifestInput.Parse] 为 false）。
+//
+// ⚠️ 第二输入自己也是清单时，音频只取它的第一条流（`1:a:0?`）：那份清单里有多条
+// 音频表示时不会按码率挑。这条边界记在 [17 §3.8]。视频那侧没有这个缺口——
+// [videoMapArg] 会保住解析阶段选中的视频序号。
+func splitManifestTracks(kinds []Kind, tracks []Track) (manifestInput, Track, bool) {
+	if len(tracks) != 2 || len(kinds) != len(tracks) {
+		return manifestInput{}, Track{}, false
+	}
+	videoIndex, audioIndex := -1, -1
+	for i, track := range tracks {
+		switch track.Kind {
+		case trackKindVideo:
+			videoIndex = i
+		case trackKindAudio:
+			audioIndex = i
+		}
+	}
+	if videoIndex < 0 || audioIndex < 0 {
+		return manifestInput{}, Track{}, false
+	}
+	videoIsManifest := isManifestKind(kinds[videoIndex])
+	if !videoIsManifest && !isManifestKind(kinds[audioIndex]) {
+		return manifestInput{}, Track{}, false
+	}
+	primary := manifestInput{
+		URL:     tracks[videoIndex].URL,
+		Headers: tracks[videoIndex].Headers,
+		Kind:    kinds[videoIndex],
+		Parse:   videoIsManifest,
+	}
+	return primary, tracks[audioIndex], true
+}
+
+// isManifestKind 判断这个协议形态是不是清单（HLS / DASH）。
+func isManifestKind(kind Kind) bool {
+	return kind == KindHLS || kind == KindDASH
 }
 
 // resolvePage 跑一次 yt-dlp 并把它的输出变成 [pageResolution]。
@@ -151,6 +209,7 @@ func (d *Downloader) resolvePage(
 
 	// 两条独立轨：地址各归各的，凭据也各归各的（[05 §4.6.2] 的 B-304）。
 	resolution.tracks = make([]Track, 0, len(choices))
+	resolution.trackKinds = make([]Kind, 0, len(choices))
 	for _, choice := range choices {
 		resolution.tracks = append(resolution.tracks, Track{
 			Kind:       choice.track,
@@ -158,6 +217,7 @@ func (d *Downloader) resolvePage(
 			Headers:    choice.headers,
 			TotalBytes: choice.total,
 		})
+		resolution.trackKinds = append(resolution.trackKinds, choice.kind)
 	}
 	return resolution, nil
 }
@@ -529,8 +589,9 @@ func pageFormats(info ytdlpInfo) []ytdlpFormat {
 
 // pickVideoFormat 选视频轨。
 //
-// 规则与 [05 §5.3] 完全一致：声明了档位就按档位匹配（多个取码率最高），
-// **匹配不到不退档**；没有声明就取分辨率最高、并列取码率最高。
+// 规则见 [05 §4.2] 的「选轨」行（与 §5.3 的清单选流同源，多一条"同分辨率直链优先"）：
+// 声明了档位就按档位匹配（多个取直链优先、再取码率最高），**匹配不到不退档**；
+// 没有声明就取分辨率最高、并列取直链优先、再取码率最高。
 func pickVideoFormat(formats []ytdlpFormat, qualityLabel string) (*ytdlpFormat, error) {
 	candidates := make([]ytdlpFormat, 0, len(formats))
 	for _, format := range formats {
@@ -560,23 +621,40 @@ func pickVideoFormat(formats []ytdlpFormat, qualityLabel string) (*ytdlpFormat, 
 	return &candidates[bestVideoIndex(candidates)], nil
 }
 
-// bestVideoIndex 返回"分辨率最高、并列时码率最高"的那条。
+// bestVideoIndex 返回"分辨率最高、并列时直链优先、再并列时码率最高"的那条。
 //
 // 判据是确定的，不是"取第一个"：清单与格式列表的顺序由站点决定，
 // 把顺序当默认就是把画质交给运气（[05 §5.3] 的同一理由）。
+//
+// **直链优先**（2026-12-26 增补，[05 §5.3]）：同分辨率下先取直链、再比码率。
+// 理由是两条路径的可靠性不同——直链走 P1（可续传、字节口径进度、失败按 §8 重试），
+// 清单走 P2（FFmpeg 一次性拉取、无续传、进度只有时长口径）。分辨率相同时码率差异
+// 来自编码而非档位，而 [05 §6] 的"不静默降级画质"以分辨率为准，所以这条排序
+// **不构成**降级。清单轨仍然可用：只有清单可选时照旧选清单。
 func bestVideoIndex(formats []ytdlpFormat) int {
 	best := 0
 	for i := 1; i < len(formats); i++ {
-		switch {
-		case formats[i].Height != formats[best].Height:
-			if formats[i].Height > formats[best].Height {
-				best = i
-			}
-		case formats[i].TBR > formats[best].TBR:
+		if betterVideoFormat(formats[i], formats[best]) {
 			best = i
 		}
 	}
 	return best
+}
+
+// betterVideoFormat 判断候选 a 是否**严格优于** b：分辨率 → 直链 → 码率。
+func betterVideoFormat(a, b ytdlpFormat) bool {
+	if a.Height != b.Height {
+		return a.Height > b.Height
+	}
+	if aDirect, bDirect := isDirectFormat(a), isDirectFormat(b); aDirect != bDirect {
+		return aDirect
+	}
+	return a.TBR > b.TBR
+}
+
+// isDirectFormat 判断这条格式是不是直链（protocol 不是清单）。
+func isDirectFormat(format ytdlpFormat) bool {
+	return formatKind(format.Protocol) == KindDirect
 }
 
 // pickAudioFormat 选音频轨：先看码率，再看文件大小。

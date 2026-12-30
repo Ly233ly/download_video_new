@@ -5,7 +5,7 @@
 
 ## 背景
 
-视频号是唯一**没有上游解析器**的站点：[15](../15-UPSTREAM.md) 记录的 yt-dlp 941 个提取器中没有任何 wechat / weixin / channels / finder / sph 提取器，因此捕获、身份绑定、解密与画质策略必须全链路自研，M5（高清命中）至今未通过。
+视频号是唯一**没有上游解析器**的站点：[15](../15-UPSTREAM.md) 记录的 yt-dlp `yt_dlp/extractor/` 下 942 个 `.py`（935 个站点提取器）中没有任何 wechat / weixin / channels / finder / sph 提取器，因此捕获、身份绑定、解密与画质策略必须全链路自研，M5（高清命中）至今未通过。
 
 三个事实迫使本文做决策：
 

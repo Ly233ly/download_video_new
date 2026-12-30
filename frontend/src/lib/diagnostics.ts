@@ -302,15 +302,29 @@ export interface MediaToolRow {
   version: string;
   /** `null` = 未接入（后端没给这一项），界面写「未接入」而不是「未就绪」。 */
   ready: boolean | null;
+  /** `true` = 可能过期；`false` = 在阈值内；`null` = 判断不了（后端没给，或版本号里没有日期）。 */
+  stale: boolean | null;
+  /** 版本发布至今的天数；`null` = 判断不了。 */
+  ageDays: number | null;
+  /** 后端给的阈值天数；`null` = 判断不了。界面不写死阈值。 */
+  staleAfterDays: number | null;
 }
 
 export function mediaToolRows(health: MediaHealth | null): MediaToolRow[] {
   return MEDIA_TOOL_NAMES.map((name) => {
     const found = health?.tools.find((tool) => tool.name.toLowerCase() === name.toLowerCase());
     if (found === undefined) {
-      return { name, version: '', ready: null };
+      return { name, version: '', ready: null, stale: null, ageDays: null, staleAfterDays: null };
     }
-    return { name, version: found.version, ready: found.ready };
+    const freshness = found.freshness ?? null;
+    return {
+      name,
+      version: found.version,
+      ready: found.ready,
+      stale: freshness === null ? null : freshness.stale,
+      ageDays: freshness === null ? null : freshness.ageDays,
+      staleAfterDays: freshness === null ? null : freshness.staleAfterDays,
+    };
   });
 }
 
@@ -433,7 +447,9 @@ export function summaryText(input: SummaryInput): string {
                 return tool.name + ' 未接入';
               }
               const version = tool.version === '' ? '' : ' ' + tool.version;
-              return tool.name + version + (tool.ready ? ' 就绪' : ' 未就绪');
+              const stale =
+                tool.stale === true ? ' 可能过期（已 ' + String(tool.ageDays) + ' 天）' : '';
+              return tool.name + version + (tool.ready ? ' 就绪' : ' 未就绪') + stale;
             })
             .join(' · ')),
   );

@@ -954,11 +954,23 @@ export interface DiagnosticsExportResult {
   truncations?: DiagnosticsTruncation[];
 }
 
+/** 工具版本的新鲜度（[04 §3.3.10]）。 */
+export interface MediaToolFreshness {
+  /** 版本发布日期距今天数。 */
+  ageDays: number;
+  /** 已超过阈值天数；**只是提示，不阻断下载**。 */
+  stale: boolean;
+  /** 本次判断用的阈值天数（后端给，界面不写死）。 */
+  staleAfterDays: number;
+}
+
 /** 媒体工具健康（MediaHealth，[04 §3.2]）。 */
 export interface MediaToolHealth {
   name: string;
   version: string;
   ready: boolean;
+  /** 版本新鲜度；缺失 = 判断不了（版本号里没有日期），界面既不写「新鲜」也不写「过期」。 */
+  freshness?: MediaToolFreshness | null;
 }
 
 /**

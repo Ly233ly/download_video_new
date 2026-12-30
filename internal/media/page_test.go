@@ -295,6 +295,127 @@ func TestPickVideoFormat_SameHeightPrefersBitrate(t *testing.T) {
 	}
 }
 
+// 同分辨率时直链优先于清单（2026-12-26，[05 §5.3]）：清单轨只在没有直链时才会被选中。
+func TestPickVideoFormat_SameHeightPrefersDirect(t *testing.T) {
+	manifest := ytdlpFormat{URL: "manifest", VCodec: "avc1", Height: 1080, TBR: 9000, Protocol: "m3u8_native"}
+	direct := ytdlpFormat{URL: "direct", VCodec: "avc1", Height: 1080, TBR: 4000, Protocol: "https"}
+	got, err := pickVideoFormat([]ytdlpFormat{manifest, direct}, "")
+	if err != nil {
+		t.Fatalf("选择失败: %v", err)
+	}
+	if got == nil || got.URL != "direct" {
+		t.Fatalf("选中 = %+v，期望直链那条", got)
+	}
+}
+
+// 只有清单可选时照旧选清单（不因为偏好直链而报"没有视频"）。
+func TestPickVideoFormat_FallsBackToManifest(t *testing.T) {
+	manifest := ytdlpFormat{URL: "manifest", VCodec: "avc1", Height: 1080, TBR: 9000, Protocol: "m3u8_native"}
+	got, err := pickVideoFormat([]ytdlpFormat{manifest}, "")
+	if err != nil {
+		t.Fatalf("选择失败: %v", err)
+	}
+	if got == nil || got.URL != "manifest" {
+		t.Fatalf("选中 = %+v，期望清单那条", got)
+	}
+}
+
+// 分辨率仍然压倒一切：更高分辨率的清单不被更低分辨率的直链换掉。
+func TestPickVideoFormat_ResolutionBeatsDirect(t *testing.T) {
+	manifestHigh := ytdlpFormat{URL: "manifest-high", VCodec: "avc1", Height: 2160, TBR: 9000, Protocol: "m3u8_native"}
+	directLow := ytdlpFormat{URL: "direct-low", VCodec: "avc1", Height: 1080, TBR: 4000, Protocol: "https"}
+	got, err := pickVideoFormat([]ytdlpFormat{directLow, manifestHigh}, "")
+	if err != nil {
+		t.Fatalf("选择失败: %v", err)
+	}
+	if got == nil || got.URL != "manifest-high" {
+		t.Fatalf("选中 = %+v，期望分辨率最高的那条", got)
+	}
+}
+
+// TestSplitManifestTracks 覆盖 [05 §4.6.2] 的 2026-12-26 增补：双轨里只要有一条是
+// 清单就必须改走 P2 双输入，且主输入固定是视频轨（FFmpeg 的映射写死 0 号带视频）。
+func TestSplitManifestTracks(t *testing.T) {
+	video := Track{Kind: trackKindVideo, URL: "https://cdn/v", Headers: http.Header{"Referer": {"https://site/v"}}}
+	audio := Track{Kind: trackKindAudio, URL: "https://cdn/a", Headers: http.Header{"Referer": {"https://site/a"}}}
+
+	cases := []struct {
+		name        string
+		kinds       []Kind
+		tracks      []Track
+		wantOK      bool
+		wantPrimary manifestInput
+		wantSecond  string
+	}{
+		{
+			name:   "两条都是直链时维持 P3",
+			kinds:  []Kind{KindDirect, KindDirect},
+			tracks: []Track{video, audio},
+		},
+		{
+			name:        "视频是清单时主输入解析清单",
+			kinds:       []Kind{KindHLS, KindDirect},
+			tracks:      []Track{video, audio},
+			wantOK:      true,
+			wantPrimary: manifestInput{URL: video.URL, Headers: video.Headers, Kind: KindHLS, Parse: true},
+			wantSecond:  audio.URL,
+		},
+		{
+			name:        "音频是清单时主输入不解析",
+			kinds:       []Kind{KindDirect, KindDASH},
+			tracks:      []Track{video, audio},
+			wantOK:      true,
+			wantPrimary: manifestInput{URL: video.URL, Headers: video.Headers, Kind: KindDirect, Parse: false},
+			wantSecond:  audio.URL,
+		},
+		{
+			name:        "顺序颠倒时主输入仍是视频轨",
+			kinds:       []Kind{KindDirect, KindHLS},
+			tracks:      []Track{audio, video},
+			wantOK:      true,
+			wantPrimary: manifestInput{URL: video.URL, Headers: video.Headers, Kind: KindHLS, Parse: true},
+			wantSecond:  audio.URL,
+		},
+		{
+			name:   "轨数与形态数不一致时不改路",
+			kinds:  []Kind{KindHLS},
+			tracks: []Track{video, audio},
+		},
+		{
+			name:   "只有一条轨时不改路",
+			kinds:  []Kind{KindHLS},
+			tracks: []Track{video},
+		},
+		{
+			name:   "缺角色时不改路",
+			kinds:  []Kind{KindHLS, KindHLS},
+			tracks: []Track{video, video},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			primary, secondary, ok := splitManifestTracks(tc.kinds, tc.tracks)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v，期望 %v", ok, tc.wantOK)
+			}
+			if !tc.wantOK {
+				return
+			}
+			if primary.URL != tc.wantPrimary.URL ||
+				primary.Kind != tc.wantPrimary.Kind ||
+				primary.Parse != tc.wantPrimary.Parse {
+				t.Fatalf("主输入 = %+v，期望 %+v", primary, tc.wantPrimary)
+			}
+			if primary.Headers.Get("Referer") != tc.wantPrimary.Headers.Get("Referer") {
+				t.Fatalf("主输入请求头 = %v，期望 %v", primary.Headers, tc.wantPrimary.Headers)
+			}
+			if secondary.URL != tc.wantSecond {
+				t.Fatalf("第二输入 = %q，期望 %q", secondary.URL, tc.wantSecond)
+			}
+		})
+	}
+}
+
 // [05 §4.0]：解析出的来源是清单还是直链，由 yt-dlp 的 protocol 决定。
 func TestFormatKind(t *testing.T) {
 	cases := map[string]Kind{

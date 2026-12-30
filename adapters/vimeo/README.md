@@ -91,7 +91,7 @@ Vimeo 把播放清单放在**播放器页**的内联全局量 `playerConfig` 里
 | 5 | 旧文档说"声明路径带前缀与 [14 §5.5](../../docs/14-SITE-ADAPTERS.md) 不一致、额外声明了去前缀的孪生流兜底"——**该描述作废**：pageData 根就是包装对象 `{playerConfig:{…}}`（采集侧按声明名包一层，见 §2 第 5 步），路径带前缀是正确且唯一的形态；仓库里从未保留孪生流，本次也没有加 | **已核对并修正文档**；`test_adapter_vimeo.js` 的 F/G 段回归（去掉前缀的输入不产出候选） |
 | 6 | `playerConfig` 在内联脚本里出现多次，只有第一个能配平成 JSON（2026-12-04：18 处命中，其余是别处的同名标识符）。引擎按"首个成功解析"取值 | **已核对，设计如此** |
 | 7 | 未列出视频（`/<id>/<hash>`、`?h=<hash>`）的 `h=` 哈希不参与身份规则：规范化地址会丢掉它，交给 yt-dlp 时可能失败 | **已解决**（2026-12-04）：身份规则改为纯文本规则，哈希折进 id，canonical 由 `https://vimeo.com/{id}` 替换成 `https://vimeo.com/<id>/<hash>`；`fixtures/identity.json` 15 例覆盖（含 `?embedded=true&h=…`、负例） |
-| 8 | yt-dlp 解析 Vimeo 当前不可用：2026-12-04 实测 `media-tools\yt-dlp.exe --simulate --dump-single-json https://vimeo.com/<id>` 返回 `ERROR: [vimeo] <id>: Failed to fetch macos OAuth token: HTTP Error 401: Unauthorized`。2026-12-05 起观看页有 HTML 二次请求通道，不再依赖 yt-dlp 兜底；但该通道真机未复测 | **上游故障 + 新通道待真机验证** |
+| 8 | yt-dlp 解析 Vimeo 不可用：2026-12-04 用**升级前**的随包解析器（`2026.06.09`）实测 `media-tools\yt-dlp.exe --simulate --dump-single-json https://vimeo.com/<id>` 返回 `ERROR: [vimeo] <id>: Failed to fetch macos OAuth token: HTTP Error 401: Unauthorized`。2026-12-05 起观看页有 HTML 二次请求通道，不再依赖 yt-dlp 兜底；但该通道真机未复测 | **上游故障 + 新通道待真机验证**（随包解析器已升 `2026.12.12`，未复测） |
 
 ---
 

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 用临时目录搭一个假的 media-tools（[12 §5.2] 的 T2：不污染用户目录）。
@@ -135,5 +136,49 @@ func TestResolveDefault_UsesEnvDirAndDoesNotSearchUpwards(t *testing.T) {
 	t.Setenv(ToolsDirEnv, "")
 	if _, err := ResolveDefault(exePath); err == nil {
 		t.Error("exe 同级的上级目录里有 media-tools，但不设环境变量时不应向上搜索")
+	}
+}
+
+// 版本号里的日期决定新鲜度；读不出日期时**不猜**（返回 ok=false）。
+//
+// 阈值与"过期"的判据都锁在这里：改 [ResolverStaleAfterDays] 会同时改掉
+// 下面这组边界用例，改之前先看它们。
+func TestFreshnessOf(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name      string
+		version   string
+		wantOK    bool
+		wantAge   int
+		wantStale bool
+	}{
+		{name: "随包旧版已过期", version: "2026.06.09", wantOK: true, wantAge: 200, wantStale: true},
+		{name: "当前版本在阈值内", version: "2026.12.12", wantOK: true, wantAge: 14},
+		{name: "刚好等于阈值不算过期", version: "2026.09.27", wantOK: true, wantAge: 90},
+		{name: "超过一天即过期", version: "2026.09.26", wantOK: true, wantAge: 91, wantStale: true},
+		{name: "版本日期在未来不判过期", version: "2027.01.01", wantOK: true, wantAge: 0},
+		{name: "语义化版本读不出日期", version: "2.8.1"},
+		{name: "FFmpeg 版本读不出日期", version: "8.1.2"},
+		{name: "带后缀读不出日期", version: "2026.12.12-1"},
+		{name: "空版本读不出日期", version: ""},
+		{name: "空白版本读不出日期", version: "   "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := FreshnessOf(tc.version, now)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v，期望 %v", ok, tc.wantOK)
+			}
+			if !tc.wantOK {
+				return
+			}
+			if got.AgeDays != tc.wantAge {
+				t.Errorf("AgeDays = %d，期望 %d", got.AgeDays, tc.wantAge)
+			}
+			if got.Stale != tc.wantStale {
+				t.Errorf("Stale = %v，期望 %v", got.Stale, tc.wantStale)
+			}
+		})
 	}
 }

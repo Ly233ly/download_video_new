@@ -9,7 +9,7 @@
 | 目录 | 职责 | 禁止 |
 | --- | --- | --- |
 | 仓库根 `main.go` / `app.go` | Wails 主程序入口，只做装配与依赖注入（**必须在仓库根**，理由见 [01 §3](01-ARCHITECTURE.md)） | 含业务逻辑 |
-| `cmd/` | 其余可执行入口（`liudi-capture`、`liudi-installer`），只做装配与依赖注入 | 含业务逻辑 |
+| `cmd/` | 其余可执行入口（当前只有 `liudi-capture`；Go 安装器已随 [17 K32](17-VERIFICATION.md) 移除），只做装配与依赖注入 | 含业务逻辑 |
 | `internal/` | 私有实现 | 被工作区外导入 |
 | `frontend/` | Web 前端 | 直接访问文件系统/进程/注册表 |
 | `extension/` | 浏览器扩展 | 引入构建步骤 |

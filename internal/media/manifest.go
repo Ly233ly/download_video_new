@@ -37,8 +37,9 @@ type manifestChoice struct {
 	// **必须显式**（[05 §4.6.1]）：不写时 FFmpeg 默认只取"第一个"，
 	// 而清单里变体的排列顺序不保证与画质有关。
 	//
-	// AudioInput 非空时本字段不生效：那时音频是第二个输入，
+	// AudioInput 非空时本字段里**音频那条**不生效：那时音频是第二个输入，
 	// 映射必须用 `1:a:0?`，由 [Downloader.runManifestFFmpeg] 按输入数给出。
+	// **视频那条仍然生效**——DASH 的档位就落在 `0:v:N` 的 N 上（见 [videoMapArg]）。
 	MapArgs []string
 	// AudioInput 是**独立音频**清单的绝对地址（HLS 的 `#EXT-X-MEDIA:TYPE=AUDIO`）。
 	//
@@ -47,6 +48,12 @@ type manifestChoice struct {
 	// 为空是常态：单流清单、DASH、以及音频本来就混在变体子清单里的 HLS
 	// 都维持单输入行为。
 	AudioInput string
+	// AudioHeaders 是**第二个输入自己**的请求头（2026-12-26 增补）。
+	//
+	// 非空时第二输入用它，为空时沿用主输入那份（增补前的行为）。两条轨的凭据
+	// 各归各的是 [05 §4.6.2] 的 B-304：解析器给视频清单与音频轨的 `http_headers`
+	// 可能不同，共用一份会让其中一条带错凭据（表现为 401/403）。
+	AudioHeaders http.Header
 	// TotalTime 是清单总时长（秒）；0 = 未知。
 	//
 	// 它只用于 [05 §4.6.3] 的**时长口径**进度。拿不到时进度退回阶段语义，
@@ -62,28 +69,86 @@ type manifestChoice struct {
 // executeManifest 是 [05 §4.6.1] 的 P2：FFmpeg 在**同一个子进程**里读清单、
 // 取分片、必要时合并、封装成文件。
 //
+// 它是 [Downloader.executeManifestInputs] 的单输入形态（主输入就是调用方给的清单）。
+func (d *Downloader) executeManifest(
+	ctx context.Context, req Request, dirs workDirs, onProgress func(Progress),
+) (Result, error) {
+	return d.executeManifestInputs(ctx, req, manifestInput{
+		URL:     req.URL,
+		Headers: req.Headers,
+		Kind:    req.kind(),
+		Parse:   true,
+	}, nil, dirs, onProgress)
+}
+
+// manifestInput 是 P2 双输入路径里的**主输入**。
+type manifestInput struct {
+	URL     string
+	Headers http.Header
+	Kind    Kind
+	// Parse 为 false 时主输入**原样**交给 FFmpeg（它是一条直链，不做清单解析与选流）。
+	//
+	// 只有 P4 解析出的"视频直链 + 音频清单"才用得上：那时主输入是直链，
+	// 不能按清单去解析它（[05 §4.6.2] 的 2026-12-26 增补）。
+	Parse bool
+}
+
+// executeManifestInputs 是 P2 的通用形态：主输入 + 可选的**外部第二输入**。
+//
+// 第二输入是 P4 解析出的独立音视频轨（2026-12-26 增补，[05 §4.6.2]）：
+// 解析器给出的两条轨里只要有一条是清单，P3 的"每条轨按 P1 直链取字节"就会把
+// 清单文本当字节下回来，所以那种形态改走这里——FFmpeg 用两个 `-i`，
+// 主输入带视频、第二输入带音频（映射固定为 `0:v:0?` 与 `1:a:0?`）。
+//
 // 因此这里**没有** `merging` 这一步：清单内部的合并不产生新阶段（[05 §2.1]）。
 // 末尾那次 `merging` 与 P1 同义——"把已校验的字节原子搬进「已完成」"。
 //
 // 阶段顺序沿用 P1 的 downloading → validating → merging（理由见 [Downloader.execute]）。
-func (d *Downloader) executeManifest(
-	ctx context.Context, req Request, dirs workDirs, onProgress func(Progress),
+func (d *Downloader) executeManifestInputs(
+	ctx context.Context, req Request, primary manifestInput, secondary *Track,
+	dirs workDirs, onProgress func(Progress),
 ) (Result, error) {
 	if strings.TrimSpace(d.ffmpegPath) == "" {
 		return Result{}, d.fail(req, CodeManifestInvalid, errors.New("未找到 FFmpeg，无法下载清单"))
 	}
 	// [05 §4.2] 的请求头预算：超限立即拒绝，**一个字节都不写**。
-	if headerBudgetExceeded(req.Headers) {
+	// 两个输入的请求头都会进命令行，所以**各自**都要过预算。
+	if headerBudgetExceeded(primary.Headers) {
 		return Result{}, d.fail(req, CodeHeadersTooLarge, errors.New("请求头超出 6 KB 预算"))
 	}
-
-	choice, mismatch, err := d.resolveManifest(ctx, req)
-	if err != nil {
-		return Result{}, err
+	if secondary != nil && headerBudgetExceeded(secondary.Headers) {
+		return Result{}, d.fail(req, CodeHeadersTooLarge, errors.New("第二输入的请求头超出 6 KB 预算"))
 	}
-	if mismatch != nil {
-		// 改路信号：尚未写入任何字节（[05 §4.0] 第二步）。
-		return Result{}, mismatch
+
+	// 主输入是清单时走"取回 → 解析 → 选流"；是直链时原样交给 FFmpeg。
+	sub := req
+	sub.URL = primary.URL
+	sub.Headers = primary.Headers
+	sub.Kind = primary.Kind
+	sub.Tracks = nil
+	sub.sniffDisabled = true
+
+	var choice manifestChoice
+	if primary.Parse {
+		resolved, mismatch, err := d.resolveManifest(ctx, sub)
+		if err != nil {
+			return Result{}, err
+		}
+		if mismatch != nil {
+			// 改路信号：尚未写入任何字节（[05 §4.0] 第二步）。
+			return Result{}, mismatch
+		}
+		choice = resolved
+	} else {
+		choice = manifestChoice{
+			Input:     primary.URL,
+			MapArgs:   []string{"-map", "0:v:0?", "-map", "0:a:0?"},
+			TotalTime: d.probeManifestDuration(ctx, sub, primary.URL),
+		}
+	}
+	if secondary != nil {
+		choice.AudioInput = secondary.URL
+		choice.AudioHeaders = secondary.Headers
 	}
 
 	target := dirs
@@ -108,7 +173,9 @@ func (d *Downloader) executeManifest(
 	// （与 P1 的 [Downloader.acquire] 同一条理由）。
 	reportProgress(onProgress, Progress{Phase: PhaseDownloading})
 
-	if err := d.runManifestFFmpeg(ctx, req, choice, target, onProgress); err != nil {
+	// 主输入的请求头跟着 [sub] 走：P4 双轨时 [req.Headers] 是**第一条轨**的凭据，
+	// 而主输入未必是第一条轨（见 [splitManifestTracks]）。
+	if err := d.runManifestFFmpeg(ctx, sub, choice, target, onProgress); err != nil {
 		return Result{}, err
 	}
 
@@ -831,6 +898,21 @@ func ffmpegHeaders(headers http.Header) string {
 	return builder.String()
 }
 
+// videoMapArg 从 [manifestChoice.MapArgs] 里取出**视频**那条映射。
+//
+// 有第二输入时音频必须来自 1 号输入（见 [Downloader.runManifestFFmpeg]），
+// 但视频那条**不能**丢：DASH 的档位就落在 `0:v:N` 的 N 上（[parseDASHManifest]），
+// 写死 `0:v:0?` 等于静默取第一个表示——那正是 [05 §6] 禁止的"静默降级画质"。
+// HLS 与直链的 MapArgs 本来就是 `0:v:0?`，所以这条修正不改变它们的命令行。
+func videoMapArg(mapArgs []string) string {
+	for _, arg := range mapArgs {
+		if strings.HasPrefix(arg, "0:v:") {
+			return arg
+		}
+	}
+	return "0:v:0?"
+}
+
 // runManifestFFmpeg 调 FFmpeg 完成 P2 的取字节与封装。
 func (d *Downloader) runManifestFFmpeg(
 	ctx context.Context, req Request, choice manifestChoice, dirs workDirs, onProgress func(Progress),
@@ -851,19 +933,30 @@ func (d *Downloader) runManifestFFmpeg(
 	args = d.appendProxyForInput(args, choice.Input)
 	args = append(args, "-i", choice.Input)
 	if choice.AudioInput != "" {
-		// 音频是独立 rendition（HLS 的 `#EXT-X-MEDIA:TYPE=AUDIO`）：选中变体的
-		// 子清单里只有视频分片，音频在**另一份清单**上，必须作为第二个 `-i` 输入。
+		// 音频是独立 rendition（HLS 的 `#EXT-X-MEDIA:TYPE=AUDIO`）或 P4 解析出的
+		// **独立音频轨**（2026-12-26 增补，见 [Downloader.executeManifestInputs]）：
+		// 选中变体的子清单里只有视频分片，音频在**另一份来源**上，必须作为第二个 `-i` 输入。
 		//
 		// 为什么不能只 map `1:a` 而省掉这个输入：没有输入就没有流；
 		// 为什么不能保留 `0:a:0?`：0 号输入根本没有音频轨（就算有，也会和
 		// 1 号输入的同一段音频重复，成品里出现两条音轨）。
-		if headers != "" {
-			args = append(args, "-headers", headers)
+		//
+		// 第二输入优先用 [manifestChoice.AudioHeaders]（两条轨凭据各归各的，B-304）；
+		// 它为空时沿用主输入那份，行为与增补前完全一致。
+		audioHeaders := ffmpegHeaders(choice.AudioHeaders)
+		if audioHeaders == "" {
+			audioHeaders = headers
+		}
+		if audioHeaders != "" {
+			args = append(args, "-headers", audioHeaders)
 		}
 		args = d.appendProxyForInput(args, choice.AudioInput)
 		args = append(args, "-i", choice.AudioInput)
 		// 映射必须跟着输入序号走：视频来自 0 号输入，音频来自 1 号输入。
-		args = append(args, "-map", "0:v:0?", "-map", "1:a:0?")
+		//
+		// 视频那条从 [manifestChoice.MapArgs] 里取（[videoMapArg]）：DASH 的档位
+		// 落在 `0:v:N` 的 N 上，写死 `0:v:0?` 会静默取第一个表示。
+		args = append(args, "-map", videoMapArg(choice.MapArgs), "-map", "1:a:0?")
 	} else {
 		args = append(args, choice.MapArgs...)
 	}

@@ -94,17 +94,18 @@ download_refactor/
 ├── main.go / app.go / wails.json    Wails 入口（**main.go 必须在仓库根**）、装配接线、项目配置
 ├── docs/（含 adr/）· design/        规范文档 · 界面设计稿（静态 HTML，不参与构建）
 ├── adapters/                       站点适配器（唯一事实源，见 docs/14）
-├── cmd/                            liudi-capture/ 捕获代理子进程 · liudi-installer/ 安装器
+├── cmd/                            liudi-capture/ 捕获代理子进程（唯一子进程入口；Go 安装器已随 [17 K32](17-VERIFICATION.md) 移除）
 ├── internal/
 │   ├── app/ 装配、生命周期、优雅关闭 · ui/ Wails 绑定层 · service/ 业务入口（Wails 与 HTTP 共用，唯一业务逻辑所在）
 │   ├── api/ 本地回环 API · store/ SQLite、查询、指纹 · media/ 下载引擎（计划、下载、合并、校验）
 │   ├── adapter/ 适配器加载与内置处理器 · capture/ 视频号捕获（含代理与 bridge）· cert/ 证书签发、安装、移除
 │   ├── proxy/ 系统代理改写与恢复 · logging/ 结构化日志（按大小轮转、敏感值兜底过滤，[12 §4]）
-│   ├── eagle/ Eagle 官方 API 客户端 · cache/ 缓存统计与清理
-│   └── updater/ GitHub Release 检查与安装 · platform/ Windows 封装（路径、单实例、事件、提权）
+│   ├── eagle/ Eagle 官方 API 客户端 · debug/ 调试采集落盘 · diagnostics/ 诊断信息收集与导出
+│   └── platform/ Windows 平台封装（路径、单实例、命名事件、通知、开机自启）· wechat/ 视频号捕获的跨进程协议与共享资产
 ├── frontend/ · extension/          Web 前端 · 浏览器扩展（复用旧项目，做适配）
 ├── media-tools/ · licenses/        FFmpeg / FFprobe / yt-dlp / Deno · 许可证文本（均复用）
-├── build/                          构建脚本
+├── build/                          构建脚本与 Wails 平台资源（windows/ · darwin/）
+├── installer/ · tools/ · tests/   Inno Setup 安装脚本 · 门禁与验证脚本 · 扩展测试
 └── go.mod
 ```
 

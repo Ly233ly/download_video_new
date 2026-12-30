@@ -96,11 +96,23 @@ type MediaToolsInfo struct {
 	Tools     []ToolItem `json:"tools"`
 }
 
-// ToolItem 是单个工具的投影：名称、版本、是否就绪。
+// ToolItem 是单个工具的投影：名称、版本、是否就绪、版本新鲜度。
 type ToolItem struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Ready   bool   `json:"ready"`
+	// Freshness 是版本新鲜度；nil = 判断不了（版本号里没有日期）。
+	Freshness *ToolFreshness `json:"freshness"`
+}
+
+// ToolFreshness 是单个工具的版本新鲜度（2026-12-26，[09 §3.5] 的「可能过期」）。
+//
+// 导出它是为了让"为什么这个站点突然下不动"能被回答：随包解析器过期时，
+// 解析仍然成功、失败发生在取字节那一步（[17 §3.8] 的 K66）。
+type ToolFreshness struct {
+	AgeDays        int  `json:"ageDays"`
+	Stale          bool `json:"stale"`
+	StaleAfterDays int  `json:"staleAfterDays"`
 }
 
 // AdaptersInfo 是 D 组：站点适配器。
