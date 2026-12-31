@@ -299,7 +299,7 @@ HTML 模式（`html: true`）的响应上限是 **3 MiB**（`PAGE_API_HTML_BYTE_
 
 **扩展侧页面 hook 通道（2026-12-02 增补）**：有些站点的媒体接口由页面自己请求、且带浏览器生成的签名参数（抖音：`aweme/v1/web/aweme/detail` 带 `a_bogus` 等，纯 HTTP 复现 403）——声明式「主动请求」拿不到，只能拦截页面自己的响应。`pageData.hooks[]` 声明扩展要 hook 的接口：① `urlPattern`：页面接口响应地址里必须出现的子串（如 `aweme/v1/web/aweme/detail`）；② 扩展在 MAIN world、`document_start` 注入 hook（`extension/js/page-hook.js`），按 patterns 拦截页面自身的 XHR/fetch JSON 响应，把 `{url, payload}` 通过 postMessage 交给内容脚本；③ 内容脚本用 `hooks[]` 的响应侧路径（`titlePaths`/`coverPaths`/`groupKeyPaths`/`durationPaths`/`durationDivisor` 与 `streams[]`）解析出候选；`streams[]` **可声明多条**——DASH 分轨站点必须把视频轨与音频轨都声明（抖音的 `play_addr` 只有视频轨、声音在 `bit_rate_audio[]`，只声明视频轨会让产物无声，见 [17 §3.8 K10](17-VERIFICATION.md)）。
 
-约束：hook 只读**已经发生**的响应（不重发请求、不执行页面代码；A-121 边界不变）、响应体上限 1 MiB、命中后按 `dedupeKey` 去重；`hooks` 最多 8 条，`streams[].idPath` 仍只接受单值点路径。产品端只容忍并校验结构、**不执行 hook**（页面自己发请求，扩展只读拦截）。
+约束：hook 只读**已经发生**的响应（不重发请求、不执行页面代码；A-121 边界不变）、响应体上限 8 MiB（`page-hook.js` 的 `MAX_RESPONSE_CHARS`，2026-12-09 由 1 MiB 放宽）、命中后按 `dedupeKey` 去重；`hooks` 最多 8 条，`streams[].idPath` 仍只接受单值点路径。产品端只容忍并校验结构、**不执行 hook**（页面自己发请求，扩展只读拦截）。
 
 **两个通道的 DRM 路径（`drmPaths`，2026-12-19 增补）**：`pageData.request` 与 `pageData.hooks[]` 各自可选 `drmPaths`，语义与 `pageData.drmPaths` **完全一致**：对**响应 JSON**（hook 通道是 `itemsPath` 拆出的每个元素）按路径方言求值，路径命中即视为 DRM——扩展不下载、不绕过（DRM 的拒收规则不变，见 [05 §4.2](05-DOWNLOAD.md)）。桌面端加载期按同一套路径方言校验（空项、落单括号、非法下标、空的段一律拒绝，A-119）；声明是两端共享的事实源（A-105），扩展侧按 `pageData.request.drmPaths` 与 `pageData.hooks[i].drmPaths` 读取。**不声明时两个通道的行为与旧声明完全一致**，生成物 `extension/site-adapters.json` 也不会多出这个键。
 
@@ -381,7 +381,7 @@ q 码来自流文件名（`<avid>_<stream>-<qn>.m4s`）：`302xx` 是音频档�
 
 **详情页回退（2026-12-05 实测补丁）**：`catalog` 是**页面形态**而不是站点属性。抖音的 `/video/<id>` 详情页没有卡片容器，如果照搬"只收容器内播放器"，正在看的那个视频会整条消失（用户实测："我正在看的这个视频没显示出来"）。采集侧的规则是：先在 `catalogContainer` 里找播放器，**一个都没找到就回退普通模式**（`catalogEffective = false`，传进 `planAdapterDiscovery` 的 `catalog` 字段覆盖声明），于是详情页按 `primarySelection: "current-player"` 上报当前播放器。配套：`background.js` 的 `applyTabLocationChange` 只在 **pathname 变化**（列表 ↔ 详情）时清空该标签页候选；同一列表里切 `?modal_id=` 只换 query，候选继续累积。
 
-**候选发送时机（2026-12-05 增补）**：`catalog` 逐卡上报必须区分"卡片已就绪"与"卡片还在渲染"——**未就绪的卡片不入列**：既没有取到封面、标题也仍等于 `document.title` 时，采集侧不发送、也不写去重表（`_pageResolverSent`），避免占位候选先占住 URL/`groupKey`。已入列的卡片随后补到封面时，允许一次 `update: true` 补发（同一 `groupKey`/页面地址），背景侧 `addMedia` 把它**合并**进已有候选、再推 `popupAddData` 刷新界面——这是合并语义而不是重复上报，弹窗里不得因此出现第二张卡；补发成功后不再重复发送。注意"拿到一张地址"不等于"拿到封面"：空封面经 URL 解析可能退化成页面地址（`absoluteImageUrl` 的坑见 [17 §3.8 K27](17-VERIFICATION.md)），这类值不应当作已就绪。
+**候选发送时机（2026-12-05 增补）**：`catalog` 逐卡上报必须区分"卡片已就绪"与"卡片还在渲染"——**未就绪的卡片不入列**：既没有取到封面、标题也仍等于 `document.title` 时，采集侧不发送、也不写去重表（`_pageResolverSent`），避免占位候选先占住 URL/`groupKey`。已入列的卡片随后补到封面时，允许一次 `update: true` 补发（同一 `groupKey`/页面地址），背景侧 `addMedia` 把它**合并**进已有候选、再推 `popupAddData` 刷新界面——这是合并语义而不是重复上报，弹窗里不得因此出现第二张卡；补发成功后不再重复发送。注意"拿到一张地址"不等于"拿到封面"：空封面经 URL 解析可能退化成页面地址，这类值不应当作已就绪。
 
 **不要往"放宽直链"的方向解决**：本轮曾试过把 generic 的 `capture.allowDirectStream` / `requireBlobSource` 翻成放宽直链，**已回滚**。两条测试钉住了现状：`tests/js/test_adapter_douyin.js` 第 **178** 行断言"通用路径必须没有直连源"，`tests/js/test_adapter_runtime.js` 第 **41** 行断言"生成物里应有一份 `requireId` 不为真、只认 blob 源的兜底声明"。generic 现在是 `allowDirectStream: false` + `requireBlobSource: true`；bilibili 是 `allowDirectStream: false` + `requireBlobSource: false` + `allowUnboundStream: true`——三个字段各管一件事。**验证**：把真实播放页存成 `fixtures/`，按 §8 写离线测试——B 站侧见 `tests/js/test_adapter_bilibili.js`（DASH 流目录 → 候选的逐条断言、`durl` 兜底走同一声明）。
 
@@ -534,7 +534,7 @@ L2 代码**如何进入扩展包**目前**尚未定义**：§4.1 的生成步骤
 
 **迁移状态：已移植并真机验证（2026-12-01/02）。** 旧实现已按新架构核对：候选发现走声明（`identity`/`capture`/`primarySelection`），页面解析走 `pageData.hooks`（2026-12-01 落地）与 yt-dlp（`requiresFreshCookies`），分轨默认合并 2026-12-02 修复并真机 PASS（证据见 [17 §3.7/§3.8 K10](17-VERIFICATION.md)）。M12 已执行通过（[11 §5](11-ACCEPTANCE.md)）。
 
-**信息流分页（2026-12-05 增补）**：只声明详情接口时，用户在推荐/关注流里往下滑不会产生新候选——信息流走的是分页接口，条目在 `aweme_list[]` 里（搜索在 `data[].aweme_info`）。`adapter.json` 的 `pageData.hooks` 现声明六条（详情、`web/module/feed` 两条、`tab/feed`、`aweme/post`、`general/search/single`），**取值以 json 为准**（A-104）；回归见 `tests/js/test_adapter_douyin.js` I 段、`tests/js/test_page_hook.js` A 段与 `internal/adapter` 的 `TestLoad_RealAdapters`。（2026-12-09 实测一屏可达 60 条候选、28 个不同视频 ID；**直链下载仍受 `*.douyinvod.com` 子域 302 阻断**，见 [17 K36](17-VERIFICATION.md)）
+**信息流分页（2026-12-05 增补）**：只声明详情接口时，用户在推荐/关注流里往下滑不会产生新候选——信息流走的是分页接口，条目在 `aweme_list[]` 里（搜索在 `data[].aweme_info`）。`adapter.json` 的 `pageData.hooks` 现声明七条（`aweme/v1/web/multi/aweme/detail` 批量详情、详情、`web/module/feed` 两条、`tab/feed`、`aweme/post`、`general/search/single`），**取值以 json 为准**（A-104）；2026-12-31 新增的批量详情那条服务于聊天界面上下滑动（条目在 `aweme_details` 里、`itemsPath` 用 wildcard），见 [17 K70](17-VERIFICATION.md)；回归见 `tests/js/test_adapter_douyin.js` I 段、`tests/js/test_page_hook.js` A 段与 `internal/adapter` 的 `TestLoad_RealAdapters`。（2026-12-09 实测一屏可达 60 条候选、28 个不同视频 ID）
 
 ### 10.1 阶段 3 后续落地的适配器（2026-10-08 起）
 

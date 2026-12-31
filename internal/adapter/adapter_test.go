@@ -71,14 +71,24 @@ func TestLoad_RealAdapters(t *testing.T) {
 	// 2026-12-01：抖音视频页的直链只出现在页面自己的 `aweme/v1/web/aweme/detail`
 	// 响应里（带 a_bogus 签名，纯 HTTP 复现 403），因此新增「页面 hook 通道」声明
 	// （[14 §5.5] 的扩展；A-119：写了就起作用）。
-	// 2026-12-09（K36）：新增两条 `module/feed` hook（v1/v2 两种容器形态），
+	// 2026-12-09：新增两条 `module/feed` hook（v1/v2 两种容器形态），
 	// 与详情 + tab/feed + 主页 + 搜索合计 6 条。
-	if douyin.PageData == nil || len(douyin.PageData.Hooks) != 6 {
-		t.Fatalf("douyin.pageData.hooks 期望 6 条（详情 + module/feed ×2 + 信息流/主页/搜索）：%+v", douyin.PageData)
+	// 2026-12-31：新增 `multi/aweme/detail` hook（聊天界面上下滑动时页面只发这个批量
+	// 接口，条目在 `aweme_details` 里），合计 7 条（上限 8，见 pageDataHookMaxCount）。
+	if douyin.PageData == nil || len(douyin.PageData.Hooks) != 7 {
+		t.Fatalf("douyin.pageData.hooks 期望 7 条（multi 批量详情 + 详情 + module/feed ×2 + 信息流/主页/搜索）：%+v", douyin.PageData)
 	}
-	hook := douyin.PageData.Hooks[0]
-	if !strings.Contains(hook.URLPattern, "aweme/v1/web/aweme/detail") {
-		t.Errorf("douyin.pageData.hooks[0].urlPattern = %q，期望匹配视频详情接口", hook.URLPattern)
+	// 详情 hook 按 URLPattern **精确**查找，不靠下标：hooks[0] 现在是 multi 批量接口，
+	// 两者互不包含（`aweme/v1/web/multi/aweme/detail` 比详情接口多一段 `multi/`）。
+	var hook *PageDataHook
+	for i := range douyin.PageData.Hooks {
+		if douyin.PageData.Hooks[i].URLPattern == "aweme/v1/web/aweme/detail" {
+			hook = &douyin.PageData.Hooks[i]
+			break
+		}
+	}
+	if hook == nil {
+		t.Fatal("douyin.pageData.hooks 里找不到视频详情接口 aweme/v1/web/aweme/detail")
 	}
 	// 2026-12-05：信息流（推荐/关注/主页/搜索）用的是分页 JSON，条目在 `aweme_list[]`
 	// （搜索在 `data[].aweme_info`）里；只声明详情接口时，用户往下滑一次都不会有新候选
@@ -102,18 +112,18 @@ func TestLoad_RealAdapters(t *testing.T) {
 		t.Errorf("tab/feed hook.groupKeyPaths = %v，期望首项 aweme_id（每条独立成组）", feedHook.GroupKeyPaths)
 	}
 	if hook.DurationDivisor != 1000 {
-		t.Errorf("douyin.pageData.hooks[0].durationDivisor = %v，期望 1000（响应里的时长是毫秒）", hook.DurationDivisor)
+		t.Errorf("详情 hook.durationDivisor = %v，期望 1000（响应里的时长是毫秒）", hook.DurationDivisor)
 	}
 	if len(hook.Streams) != 2 {
-		t.Fatalf("douyin.pageData.hooks[0].streams 期望 2 条（视频轨 + 音频轨）：%+v", hook.Streams)
+		t.Fatalf("详情 hook.streams 期望 2 条（视频轨 + 音频轨）：%+v", hook.Streams)
 	}
 	hookStream := hook.Streams[0]
 	if hookStream.Role != "video" || hookStream.SizePath != "play_addr.data_size" ||
 		len(hookStream.URLPaths) != 1 || hookStream.URLPaths[0] != "play_addr.url_list[0]" {
-		t.Errorf("douyin.pageData.hooks[0].streams 的声明不合期望：%+v", hookStream)
+		t.Errorf("详情 hook.streams 的声明不合期望：%+v", hookStream)
 	}
 	if got := hookStream.QualityMap["1080"]; got != "1080P" {
-		t.Errorf("douyin.pageData.hooks[0].streams[0].qualityMap[1080] = %q，期望 1080P", got)
+		t.Errorf("详情 hook.streams[0].qualityMap[1080] = %q，期望 1080P", got)
 	}
 	// 2026-12-02（T14）：抖音的 `play_addr` 只有视频轨，声音在 `bit_rate_audio` 里。
 	// 只声明视频轨会让扩展提交单轨计划、产物无声，所以音频轨是「完整媒体」的一部分。
@@ -121,7 +131,40 @@ func TestLoad_RealAdapters(t *testing.T) {
 	if audioStream.Role != "audio" || audioStream.Path != "aweme_detail.video.bit_rate_audio[]" ||
 		audioStream.IDPath != "audio_meta.bitrate" || audioStream.SizePath != "audio_meta.size" ||
 		len(audioStream.URLPaths) == 0 || audioStream.URLPaths[0] != "audio_meta.url_list.main_url" {
-		t.Errorf("douyin.pageData.hooks[0].streams[1]（音频轨）的声明不合期望：%+v", audioStream)
+		t.Errorf("详情 hook.streams[1]（音频轨）的声明不合期望：%+v", audioStream)
+	}
+
+	// 2026-12-31：聊天界面上下滑动时页面只请求 `multi/aweme/detail`（一次返回多条）。
+	var multiHook *PageDataHook
+	for i := range douyin.PageData.Hooks {
+		if douyin.PageData.Hooks[i].URLPattern == "aweme/v1/web/multi/aweme/detail" {
+			multiHook = &douyin.PageData.Hooks[i]
+			break
+		}
+	}
+	if multiHook == nil {
+		t.Fatal("douyin.pageData.hooks 里找不到批量详情接口 aweme/v1/web/multi/aweme/detail")
+	}
+	// `itemsPath` 必须是 wildcard（`*`）而不是 `[]`：`[]` 会让扩展把轮播序号并进
+	// streamId，与既有 feed hook 的 streamId 不同形 → 同一视频出两张卡片。
+	if multiHook.ItemsPath != "aweme_details.*" {
+		t.Errorf("multi hook.itemsPath = %q，期望 aweme_details.*（wildcard：不带轮播序号）", multiHook.ItemsPath)
+	}
+	if len(multiHook.GroupKeyPaths) == 0 || multiHook.GroupKeyPaths[0] != "aweme_id" {
+		t.Errorf("multi hook.groupKeyPaths = %v，期望首项 aweme_id（每条独立成组）", multiHook.GroupKeyPaths)
+	}
+	if len(multiHook.Streams) != 2 {
+		t.Fatalf("multi hook.streams 期望 2 条（视频轨 + 音频轨）：%+v", multiHook.Streams)
+	}
+	// 视频轨取 `play_addr_h264`：图文作品（aweme_type 68）没有这个字段，它们的
+	// `play_addr` 指向背景音乐 mp3——按 `play_addr` 声明会把 mp3 当成视频候选。
+	if multiHook.Streams[0].Role != "video" || multiHook.Streams[0].Path != "video.play_addr_h264" ||
+		multiHook.Streams[0].IDPath != "height" || multiHook.Streams[0].SizePath != "data_size" {
+		t.Errorf("multi hook.streams[0] 期望视频轨取 video.play_addr_h264（idPath=height、sizePath=data_size）：%+v", multiHook.Streams[0])
+	}
+	if multiHook.Streams[1].Role != "audio" || multiHook.Streams[1].Path != "video.bit_rate_audio[]" ||
+		multiHook.Streams[1].IDPath != "audio_meta.bitrate" {
+		t.Errorf("multi hook.streams[1] 期望音频轨取 video.bit_rate_audio[]（idPath=audio_meta.bitrate）：%+v", multiHook.Streams[1])
 	}
 
 	generic, ok := set.ByID(GenericID)

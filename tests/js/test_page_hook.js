@@ -150,8 +150,11 @@ function settle() {
     // ------------------------------- A 配置整形（纯函数）
 
     {
+        // 2026-12-31：新增 `multi/aweme/detail`（聊天界面上下滑动时的批量接口），
+        // 声明排在数组头部；`web/module/feed` 两条形态去重后只留一条。
         assert.deepStrictEqual(logic.pageDataHookConfig(douyin), {
             patterns: [
+                "aweme/v1/web/multi/aweme/detail",
                 "aweme/v1/web/aweme/detail",
                 "web/module/feed",
                 "aweme/v1/web/tab/feed",
@@ -220,8 +223,11 @@ function settle() {
         assert.deepStrictEqual(logic.pageDataHookCandidates(douyin, "not-json", context), []);
 
         // 同一响应里重复声明同一个档位：按 dedupeKey 去重，只产出 1 视频 + 2 音频。
+        // 按 URLPattern 取详情 hook，不靠下标（hooks[0] 现在是 multi 批量接口）。
+        const detailHook = douyin.pageData.hooks.find(hook => hook.urlPattern === "aweme/v1/web/aweme/detail");
+        assert.ok(detailHook, "抖音声明里必须有 aweme/v1/web/aweme/detail 这条 hook");
         assert.strictEqual(logic.pageDataHookCandidates({
-            pageData: { hooks: [douyin.pageData.hooks[0], douyin.pageData.hooks[0]] }
+            pageData: { hooks: [detailHook, detailHook] }
         }, fixture, context).length, 3);
 
         // 缺省单位/缺省画质：durationDivisor 不写按秒算；idPath 不写时 streamId 用位置。
@@ -244,6 +250,86 @@ function settle() {
         assert.strictEqual(customCandidates[0].streamId, "video:1", "没有组归属时 streamId 不留前导冒号");
         assert.deepStrictEqual(customCandidates[0].requestHeaders, { referer: "https://example.com/watch" });
         console.log("B pageDataHookCandidates OK");
+    }
+
+    // ------------------------------- B2 multi/aweme/detail（聊天界面批量接口）
+
+    {
+        // 2026-12-31：聊天界面上下滑动时页面只发 `multi/aweme/detail`，一次返回多条，
+        // 条目在 `aweme_details` 里。夹具是**合成**的最小形状（只保留声明用到的键，
+        // 地址用 example.com——真实响应里的地址都带签名，不进仓库）。
+        const multiPayload = {
+            aweme_details: [
+                {
+                    aweme_id: "7000000000000000001",
+                    desc: "真视频",
+                    video: {
+                        duration: 43000,
+                        cover: { url_list: ["https://example.com/cover-1.jpg"] },
+                        play_addr_h264: {
+                            height: 1080,
+                            data_size: 12345678,
+                            url_list: ["https://example.com/h264-1.mp4", "https://example.com/h264-1-backup.mp4"]
+                        },
+                        bit_rate_audio: [
+                            {
+                                audio_meta: {
+                                    bitrate: 128000,
+                                    size: 987654,
+                                    url_list: {
+                                        main_url: "https://example.com/audio-1.m4a",
+                                        backup_url: "https://example.com/audio-1-backup.m4a"
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    // 图文作品（aweme_type 68）：没有 `play_addr_h264`，`play_addr` 指向
+                    // 背景音乐 mp3 —— 声明按 `play_addr` 写就会把 mp3 当成视频候选。
+                    aweme_id: "7000000000000000002",
+                    aweme_type: 68,
+                    desc: "图文作品",
+                    video: {
+                        duration: 0,
+                        play_addr: { height: 720, data_size: 111, url_list: ["https://example.com/music.mp3"] }
+                    }
+                }
+            ]
+        };
+        const multiContext = {
+            url: "https://www.douyin.com/aweme/v1/web/multi/aweme/detail/?aweme_ids=7000000000000000001",
+            pageUrl: "https://www.douyin.com/chat"
+        };
+        const multiCandidates = logic.pageDataHookCandidates(douyin, multiPayload, multiContext);
+        assert.strictEqual(multiCandidates.length, 2,
+            "真视频出 1 条视频 + 1 条音频；图文作品不产出任何候选（声明取 play_addr_h264 的原因）");
+
+        const video = multiCandidates.find(item => item.role === "video");
+        assert.strictEqual(video.url, "https://example.com/h264-1.mp4");
+        assert.strictEqual(video.extraExt, "mp4");
+        assert.strictEqual(video.label, "1080P", "height 1080 按 qualityMap 映射成 1080P");
+        assert.strictEqual(video.streamId, "7000000000000000001:video:1080",
+            "wildcard（*）声明不带轮播序号：streamId 与既有 feed hook 同形，同一视频不会出两张卡");
+        assert.strictEqual(video.groupKey, "7000000000000000001");
+        assert.strictEqual(video.title, "真视频");
+        assert.strictEqual(video.duration, 43, "毫秒按 durationDivisor=1000 换算成秒");
+        assert.strictEqual(video.mediaCount, 1, "wildcard 不是轮播：mediaCount 恒为 1");
+        assert.strictEqual(video.qualitySource, "page_hook");
+        assert.deepStrictEqual(video.requestHeaders, { referer: "https://www.douyin.com/chat" },
+            "hook 直链下载必须带页面 Referer");
+
+        const audio = multiCandidates.find(item => item.role === "audio");
+        assert.strictEqual(audio.url, "https://example.com/audio-1.m4a");
+        assert.strictEqual(audio.extraExt, "m4a");
+        assert.strictEqual(audio.label, "音频", "音频轨没有画质映射时用固定标签");
+        assert.strictEqual(audio.streamId, "7000000000000000001:audio:128000", "音频按码率区分档位");
+
+        // 两个接口互不误伤：详情地址不命中 multi 声明，multi 地址不命中详情声明。
+        assert.deepStrictEqual(logic.pageDataHookCandidates(douyin, multiPayload, { url: RESPONSE_URL, pageUrl: PAGE_URL }), [],
+            "详情接口地址不得命中 multi 声明（响应里也没有 aweme_detail）");
+        console.log("B2 multi/aweme/detail OK");
     }
 
     // ------------------------------- C page-hook.js 浏览器行为

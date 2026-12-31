@@ -40,7 +40,7 @@ Instagram 的媒体直链可以在 **webRequest 层**看到（`scontent*.cdninst
    - 标题用 `request.titleTemplate: "@{…items[0].user.username} · {…items[0].caption.text}"`，其余 `groupKeyPaths`/`coverPaths`/`durationPaths`/`streams` 与 hook 同形状（`dashPath` 优先、`video_versions[]` 兜底 + 独立音频轨）。
    - HTML 模式的响应上限是 **3 MiB**（`PAGE_API_HTML_BYTE_LIMIT`）：帖子页首屏 HTML 实测约 1.9 MB，旧的 1 MiB 统一上限会直接判 `too_large`。
    - 失败（未登录、改版、超过上限）同样按 A-122 静默降级，只留 webRequest/DOM 通道。
-8. **降级**——hook 拦截失败、页面未登录、接口改版或响应超过 hook 上限（1 MiB）时，按 A-122 视为没有这段声明，只剩第 4 条的 webRequest/DOM 通道。
+8. **降级**——hook 拦截失败、页面未登录、接口改版时，按 A-122 视为没有这段声明，只剩第 4 条的 webRequest/DOM 通道。
 
 ---
 
@@ -81,7 +81,7 @@ Instagram 的媒体直链可以在 **webRequest 层**看到（`scontent*.cdninst
 | 5 | 快照（`/stories/…`）与主页不产生 ID：这类页面的候选没有归组键，分类与命名依赖通用引擎 | 设计如此 |
 | 6 | 不声明 `errors`：没有可靠的上游错误原文样本（匿名拿不到页面、hook 只读响应体不读错误），按 A-112 只放真实用到的声明 | 设计如此 |
 | 7 | 声明路径前缀问题对本适配器不适用：`pageData.hooks` 的路径都相对响应根（`itemsPath` 再相对每条 media），不涉及页面全局路径前缀 | 记录 |
-| 8 | 首页/Reels 响应体积实测约 368 KB / 631 KB，hook 响应体上限是 1 MiB：目前均在限内，若站点继续加字段可能超限而被整体丢弃（A-122，不截断半个 JSON） | 待观察 |
+| 8 | 首页/Reels 响应体积实测约 368 KB / 631 KB，目前均在限内，若站点继续加字段可能超限而被整体丢弃（A-122，不截断半个 JSON） | 待观察 |
 | 9 | 候选依赖页面自己发起 feed 请求：登录态 + 页面实际滚动加载前，hook 拿不到响应，只有 webRequest/DOM 兜底通道 | 设计如此 |
 | 10 | 轮播内层元素的 `code`/`caption`/`user` 为 `null`（2026-12-05 实测 41/41）：标题与组键只能继承父 media。若站点今后给内层补上这些键，现有声明仍然成立（内层有值时优先用内层），无需改引擎 | 记录 |
 

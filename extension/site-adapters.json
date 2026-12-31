@@ -357,6 +357,52 @@
       "pageData": {
         "hooks": [
           {
+            "urlPattern": "aweme/v1/web/multi/aweme/detail",
+            "itemsPath": "aweme_details.*",
+            "titlePaths": [
+              "desc"
+            ],
+            "coverPaths": [
+              "video.cover.url_list[0]"
+            ],
+            "groupKeyPaths": [
+              "aweme_id"
+            ],
+            "durationPaths": [
+              "video.duration"
+            ],
+            "durationDivisor": 1000,
+            "streams": [
+              {
+                "role": "video",
+                "path": "video.play_addr_h264",
+                "urlPaths": [
+                  "url_list[0]",
+                  "url_list[1]"
+                ],
+                "idPath": "height",
+                "sizePath": "data_size",
+                "qualityMap": {
+                  "1080": "1080P",
+                  "720": "720P",
+                  "540": "540P"
+                },
+                "ext": "mp4"
+              },
+              {
+                "role": "audio",
+                "path": "video.bit_rate_audio[]",
+                "urlPaths": [
+                  "audio_meta.url_list.main_url",
+                  "audio_meta.url_list.backup_url"
+                ],
+                "idPath": "audio_meta.bitrate",
+                "sizePath": "audio_meta.size",
+                "ext": "m4a"
+              }
+            ]
+          },
+          {
             "urlPattern": "aweme/v1/web/aweme/detail",
             "titlePaths": [
               "aweme_detail.desc"

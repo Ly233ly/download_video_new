@@ -85,7 +85,7 @@ with StealthySession(headless=True, record_requests=True) as s:
 **步骤 4 · 交产品下载**
 
 - 用 `/api/plan`（同 §2），`mediaKind:"direct"`、`headers` 带 Referer/UA、`mergeMode:"single"`。
-- 失败查 `errorCode`：`douyin_session_expired`（适配器把 yt-dlp 的 `Fresh cookies` 映射而来；**2026-12-25 定论：抖音精选页的页面占位失败是 `aweme/detail` 签名墙，带齐 Cookie / Origin / Referer 仍 `site_error`，补 Cookie 或刷新页面都无效**——签名墙这一条来自外部资料、本机未复核，见 [17 K61](../../../docs/17-VERIFICATION.md)）、`download_redirect_cross_origin`（跨注册域 / 换 scheme / 换端口的重定向被安全中止；同注册域（eTLD+1）内的跨主机跳转自 2026-12-24 起剥离 `Cookie` / `Authorization` / `Proxy-Authorization` 后跟随，IP 字面量主机仍要求主机完全相同，见 [ADR-007](../../../docs/adr/ADR-007-redirect-same-registrable-domain.md)）、`blocked_local_target`（本机/内网地址）、`output_no_video`（只有音频）。
+- 失败查 `errorCode`：`douyin_session_expired`（适配器把 yt-dlp 的 `Fresh cookies` 映射而来；抖音页面占位走 yt-dlp 时恒报这个码，补 Cookie 或刷新页面都无效）、`download_redirect_cross_origin`（跨注册域 / 换 scheme / 换端口的重定向被安全中止；同注册域（eTLD+1）内的跨主机跳转自 2026-12-24 起剥离 `Cookie` / `Authorization` / `Proxy-Authorization` 后跟随，IP 字面量主机仍要求主机完全相同，见 [ADR-007](../../../docs/adr/ADR-007-redirect-same-registrable-domain.md)）、`blocked_local_target`（本机/内网地址）、`output_no_video`（只有音频）。
 
 **步骤 5 · 沉淀为声明式适配器**（产品要正式支持时）
 
@@ -108,7 +108,7 @@ with StealthySession(headless=True, record_requests=True) as s:
 - `GET /api/plans` 漏 `X-Liudi-Client: 1` → `forbidden_origin`；响应是 `data.items`（不是数组）。
 - 产品拒绝本机/内网直链（`blocked_local_target`）：e2e 用公网素材，如 `https://media.w3.org/2010/05/sintel/trailer.mp4`（4,372,373 B）。
 - 跨**注册域**重定向（换注册域 / 换 scheme / 换端口）被 `download_redirect_cross_origin` 安全中止（B-304 设计），不是 bug；同注册域（eTLD+1）内的跨主机 302 自 2026-12-24 起剥离 `Cookie` / `Authorization` / `Proxy-Authorization` 后跟随（[ADR-007](../../../docs/adr/ADR-007-redirect-same-registrable-domain.md)）。
-- 抖音：纯 HTTP 必被 JSVM 挑战页拦（yt-dlp 报 `Fresh cookies`），必须浏览器；`aweme detail` 需 `a_bogus` 签名，扩展用 `pageData.hooks` 拦页面自身响应；**分轨必须同时声明视频与音频**（`play_addr` + `bit_rate_audio[]`），默认选择同组有音频即合并、同分辨率优先 H.264。
+- 抖音：纯 HTTP 必被 JSVM 挑战页拦（yt-dlp 报 `Fresh cookies`），必须浏览器；`aweme detail` 需 `a_bogus` 签名，扩展用 `pageData.hooks` 拦页面自身响应；**分轨必须同时声明视频与音频**（`play_addr` + `bit_rate_audio[]`），默认选择同组有音频即合并、同分辨率优先 H.264。**2026-12-31 教训**：抖音聊天界面上下滑动只发 `aweme/v1/web/multi/aweme/detail`（条目在 `aweme_details`），要单独声明 hook；`itemsPath` 用 wildcard `aweme_details.*` 而不是 `[]`（`[]` 会把轮播序号并进 `streamId`，同一视频出两张卡）；视频轨取 `video.play_addr_h264`（图文作品的 `play_addr` 是背景音乐 mp3）。见 [17 K70](../../../docs/17-VERIFICATION.md)。
 - hooks 的数组字段 `path` 要写 `[]`（如 `aweme_detail.video.bit_rate_audio[]`），否则拿到的是整个数组而不是元素。
 - 改 `extension/` 代码后必须重载扩展 + F5；只 F5 跑的还是旧代码。**重载还会清空已捕获候选**：`chrome.runtime.onInstalled`（`reason=update`）会 `chrome.storage.session.clear()`，所以重载 + F5 之后必须**重新播放页面**才会有候选（2026-12-24 实测）。
 - 系统代理开着时产品下载可能被限速（实测 84 KB/s vs 直连 7.8 MB/s）——测速前确认代理状态。

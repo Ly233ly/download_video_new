@@ -62,7 +62,7 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2KfHArZr5gmCNknE98sDpRBmOscV5ObEsBF9
 
 **站点专用逻辑不在扩展包内维护**：注入脚本与站点判定一律放 `adapters/<site>/`，构建时抽取。扩展源码里**禁止**出现站点名判断。
 
-**页面 hook 通道**（2026-12-01 增补）：`page-hook.js` 以 `world: "MAIN"`、`run_at: "document_start"` 注入所有帧，本身**不含站点名**——它只按 `site-adapters.json` 里 `pageData.hooks[].urlPattern` 匹配已发生的页面请求响应，`postMessage({type:"liudi-page-hook-data"})` 回 content-script；声明为空时 hook 完全静默（零额外网络行为）。只读、不重发请求、不执行页面字符串、响应超 1 MiB 整体放弃（[14 §5.5](14-SITE-ADAPTERS.md)、[17 §3.8 K10](17-VERIFICATION.md)）。
+**页面 hook 通道**（2026-12-01 增补）：`page-hook.js` 以 `world: "MAIN"`、`run_at: "document_start"` 注入所有帧，本身**不含站点名**——它只按 `site-adapters.json` 里 `pageData.hooks[].urlPattern` 匹配已发生的页面请求响应，`postMessage({type:"liudi-page-hook-data"})` 回 content-script；声明为空时 hook 完全静默（零额外网络行为）。只读、不重发请求、不执行页面字符串（[14 §5.5](14-SITE-ADAPTERS.md)、[17 §3.8 K10](17-VERIFICATION.md)）。
 
 **页面数据通道**（2026-11-30 起，2026-12-05 增补）：`pageData` 是声明式的「页面内联数据」通道，按 `site-adapters.json` 的四条来源取 JSON，再按 `streams[]` 产出候选——`globals`（只读全局量）、`scriptMarkers`（内联脚本标记 + 括号配平）、`jsonScripts`（带 id 的 `type="application/json"` 脚本）、`request`（由背景代为发一次只读 GET，不受页面 CORS 限制）。`request` 在 2026-12-05 增加三个字段：`html`（响应是 HTML 而非 JSON）、`scriptMarkers`（要从 HTML 里抽的内联标记）、`credentials`（`omit` 默认 / `include` 带该站会话 Cookie，供登录态才返回配置的播放器页）；URL 模板可用内建占位 `{videoId}`（由 `identity.urlRules` 从页面地址解析）。取不到、解析失败、超限一律静默降级，不产出候选也不改下载行为（[14 §5.5](14-SITE-ADAPTERS.md)、[17 §3.8 K14](17-VERIFICATION.md)）。
 

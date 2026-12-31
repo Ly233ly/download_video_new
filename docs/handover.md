@@ -1,6 +1,6 @@
 # 交接文档：留底下载器 2.0
 
-> **写于**：2026-10-18（2026-12-30 更新：全仓文档普查与同步——§4.5 改写为 YouTube 已修复（K66）、B 站回退记入 K68、§1 / §6 / §7 / §9 / §10 的状态与计数对齐，并新增 K69（根 `dist/` 未入库 + 三份载荷文档不在仓库）与全仓目录结构表（README / docs/01 / docs/12 / docs/18）；2026-12-25 更新：抖音精选直链真机通过、页面占位未通过（K61–K65）、§4.4 / §8 / §10；2026-12-24 更新：P6 失败上报与真机验收 K60、§3 / §4.4 / §9 / §10；2026-12-13 更新：阶段 5 视频号捕获与「导出诊断信息」的部署 / 门禁 / git 状态与 §10 下一步；此前为 2026-12-13、2026-12-02）。本文件记**现场状态与动作**；规范见 `docs/01`~`docs/18`（[CONTEXT.md](../CONTEXT.md) 是入口），与规范冲突以规范为准。
+> **写于**：2026-10-18（2026-12-30 更新：全仓文档普查与同步——§4.5 改写为 YouTube 已修复（K66）、B 站回退记入 K68、§1 / §6 / §7 / §9 / §10 的状态与计数对齐，并新增 K69（根 `dist/` 未入库 + 三份载荷文档不在仓库）与全仓目录结构表（README / docs/01 / docs/12 / docs/18）；2026-12-31 更新：抖音聊天界面 `multi/aweme/detail` 第 7 条 hook 落地并真机通过（K70）、§4.4 / §8 / §10；2026-12-25 更新：抖音精选直链真机通过、页面占位未通过、§4.4 / §8 / §10；2026-12-24 更新：P6 失败上报与真机验收 K60、§3 / §4.4 / §9 / §10；2026-12-13 更新：阶段 5 视频号捕获与「导出诊断信息」的部署 / 门禁 / git 状态与 §10 下一步；此前为 2026-12-13、2026-12-02）。本文件记**现场状态与动作**；规范见 `docs/01`~`docs/18`（[CONTEXT.md](../CONTEXT.md) 是入口），与规范冲突以规范为准。
 > **当前状态**：A+B 验证协议、新片场/抖音扩展支持、扩展 UI 16 项、抖音分轨合并等均已完成（证据见 [17-VERIFICATION.md](17-VERIFICATION.md)）；**2026-12-13 新增 §11：视频号「不会捕获」的根因、已定契约与实现清单——接手先看 §11（规范 + 后端 + 前端已实现，自动门禁全绿，**真机未验**）**；其余从 §10 的下一步开始。
 
 ## 1. 三十秒上手
@@ -45,8 +45,8 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 | 弹窗每次出 3 个候选（占位+背景音+直链） | 默认不选 resolver 占位（`createDefaultSelection`/`defaultActiveGroupId`）、冗余组隐藏（`partitionGroups`）；用例 `tests/js/test_popup_logic.js` |
 | 点 mp3 背景音下载报「缺少视频内容」 | 单音频流按音频容器落地（`internal/api/data.go` `effectiveContainer`/`withContainerExtension`） |
 | 新片场只有页面占位候选、拿页面地址当直链 → 403 | `adapters/xinpianchang/` 专用声明（`allowDirectStream`+`allowUnboundStream`，**不要 `unboundStreamRoles`**：单文件 MP4 拆轨会丢音轨）+ 默认选择修复 |
-| 抖音扩展出不了候选（hook 无输入 / 裸流被隐藏） | `extension/js/page-hook.js`（MAIN world 拦截 `aweme/v1/web/aweme/detail`）+ `adapters/douyin/adapter.json` 的 `pageData.hooks` + `capture.allowUnboundStream`/`unboundStreamRoles`（jingxuan 推荐流页裸流兜底）；测试 `test_page_hook.js`、`test_adapter_douyin.js` |
-| 抖音下载产物**无声**（分轨只提交单条视频轨） | `eagle-bridge-ui-logic.js` `createDefaultSelection`（同组有音频即合并）+ `qualityScore` 编码偏好（avc1>av01>hevc）；产品端合并链路本就支持（`internal/media/merge.go`）；2026-12-02 真机 PASS（219,927,039 B，h264 1920×1080 + aac 192 kbps；[17 §3.7 K10](17-VERIFICATION.md)） |
+| 抖音扩展出不了候选（hook 无输入 / 裸流被隐藏） | `extension/js/page-hook.js`（MAIN world 拦截 `aweme/v1/web/aweme/detail`）+ `adapters/douyin/adapter.json` 的 `pageData.hooks` + `capture.ignoreUnboundStream`（裸流一律不产候选）+ 7 条 `pageData.hooks`（2026-12-31 增 `aweme/v1/web/multi/aweme/detail`：聊天界面上下滑动只发这个批量接口，K70）；测试 `test_page_hook.js`、`test_adapter_douyin.js` |
+| 抖音下载产物**无声**（分轨只提交单条视频轨） | `eagle-bridge-ui-logic.js` `createDefaultSelection`（同组有音频即合并）+ `qualityScore` 编码偏好（avc1>av01>hevc）；产品端合并链路本就支持（`internal/media/merge.go`）；2026-12-02 真机 PASS（[17 K10](17-VERIFICATION.md)） |
 | 扩展侧边栏 16 个 UI 问题 | `eagle-bridge.css` + `eagle-bridge-ui.js` + `eagle-bridge-ui-logic.js`（U1–U16，CDP 396×574/320×420 实测） |
 | 长等待无自唤醒、站点采集靠人肉排查 | 项目级 skill [`liudi-verification`](../.dsh/skills/liudi-verification/SKILL.md)（Cookie 解密 + Scrapling 全自动 / 调试采集半人工）；长等待用后台 job + `schedule_create` 自唤醒 |
 | B 站 `output_no_video`（生产路径丢 `Tracks`） | `internal/app/downloader.go` 的 `planRunner.Run` 复用 `service.EngineRequest` 映射（2026-10-17 修，用户真机复验） |
@@ -70,7 +70,7 @@ Invoke-WebRequest 'http://127.0.0.1:47652/health' -UseBasicParsing
 
 - **P6 浏览器下载模式**：**2026-12-24 真机通过**（通用视频页：弹窗点「下载到电脑」→ 上传 → 合并 → `completed`，产物 ffprobe h264 1920×1080 + aac）；关掉浏览器下载模式后的直链兜底同轮通过。**403 快失败已验**（2026-12-24 21:09）：抖音视频轨 403 时计划 **0.10 秒**转 `failed`（`upload_aborted`），日志带脱敏原因 `媒体地址返回 403`，不再静默挂 5 分钟；见 [17 K60](17-VERIFICATION.md)。**局限仍在**：源站只认页面上下文发起的请求时（抖音视频轨就是这种），扩展上下文取源恒 403、加请求头修不了，**下载本身仍然失败**——现在只是失败得又快又可诊断；要真能下需新增「页面上下文取字节」传输（架构级，本轮未做）。
 - **Instagram 扩展侧**：有专用适配器，后端 DASH 双轨合并已 E2E 通过；**扩展侧已于 2026-12-05 真机通过**——首页无限流多帖出「@作者 · 文案」帖子级标题（hook 级 `titleTemplate`），轮播帖详情按「视频 1/N」拆分并支持「全部下载」，清单档位可选。**Vimeo 观看页、Behance（内嵌 Vimeo + Adobe CCV）同日真机通过。**
-- **抖音精选（信息流卡片，2026-12-25 真机）**：**直链路径通过**——同一精选页连下 5 条 `direct/direct` 计划（`mergeMode=av`；第 5 条是第 3 条的重复提交，落盘 `… (1).mp4`）全部 `completed`，`ffprobe` 全部 h264 1920×1080 + aac（证据见 [17 §3.7](17-VERIFICATION.md)）。**页面占位路径未通过**：正在播放的那条视频在采集里没有任何直链候选（52 条直链属于 feed 里另外 26 条视频），点占位建的计划 2 秒内 `failed`、`errorCode=douyin_session_expired`；日志 `page_resolve_attempt attempt=1 with_runtime_headers=true header_names=Cookie,Origin,Referer exit_code=1 outcome=site_error`——**Cookie / Origin / Referer 都带上了仍然失败，且 `site_error` 不重试**。本机可确认的只有「带齐会话头仍失败」；「缺的是 `aweme/detail` 的请求签名、不是 Cookie」来自外部资料（两份独立实测 + 提取器源码片段），本机按 B-722 不记录 yt-dlp stderr、未本地复核；上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 经 GitHub API 核实仍 `open` 未合并（[17 K61](17-VERIFICATION.md)）。三条候选修法都不成立，**本轮零代码改动**。可用替代路径（**文档记载，本次未验**）：打开 `douyin.com/video/<id>` 详情页再提交（hook 只在详情页有 `aweme_detail`，见 §8 第 13 条）。**K55 / K36 仍未被真实抖音验证**：这批地址探测为 `206` 直出、无 `Location`（[17 K62](17-VERIFICATION.md)）。
+- **抖音精选（信息流卡片）**：**直链路径通过**——精选页的信息流卡片直链可下载，产物有视频轨与音轨。**页面占位路径不可用**：页面占位走桌面端 yt-dlp 解析，纯 HTTP 拿不到 `aweme/detail`，适配器把 yt-dlp 的 `Fresh cookies` 映射成 `douyin_session_expired`，带齐 `Cookie` / `Origin` / `Referer` 或刷新页面都不解决；请走信息流卡片的直链。**聊天界面**上下滑动只发 `multi/aweme/detail`，已补第 7 条 hook 并**真机通过**（[17 K70](17-VERIFICATION.md)）——那条路不走 yt-dlp。
 - **两条关键根因（别再猜错方向）**：
   1. **B 站 `output_no_video`**：不在发现层，在生产路径 `internal/app/downloader.go` 的 `planRunner.Run` 曾自己拼 `media.Request`、**没传 `Tracks`** ⇒ 只下视频。已改成复用 `service.EngineRequest` 映射。
   2. **新片场 403**：CDN（`xpccdn`）**只认带 `Range` 的请求**（浏览器 `<video>` 总带 Range；无 Range → 403）。**不是签名时效/WAF/防盗链**。通用修复在 `openMedia`（日志 `direct_range_retry`）。
@@ -174,7 +174,7 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 340/340（18 个测试文�
 10. **端点是否 501 永远以 `internal/api/routes.go` 的 `routeTable()` 为准**（文档曾过时）。
 11. **排错先看日志里的 `event=` 字段**：直链被拒 `direct_rejected`（带 status/target_host/target_path，不带 query）、Range 重试 `direct_range_retry`、交付 `delivered`；没有对应事件说明请求根本没发出（扩展侧/适配器问题）。
 12. **DASH 分轨站点（B 站/抖音）默认选择必须合并**：单轨产物**无声但不报错**，验收必须 `ffprobe` 确认 audio 流。`pageData.hooks[].streams` 必须同时声明视频轨与音频轨（抖音 `play_addr` 只有视频轨，声音在 `bit_rate_audio[]`）。
-13. **抖音 hook 只在 `/video/<id>` 详情页有 `aweme_detail` 响应**；`jingxuan?modal_id=` 推荐流页不发该接口（靠裸流通道 `unboundStreamRoles`）。改 `adapters/*`/`extension/*` 后必须重跑 `gen-site-adapters.ps1` + 重载扩展 + F5，三者缺一不生效。**2026-12-25 补充**：精选页的「页面占位」候选走桌面端 yt-dlp 解析时恒 `douyin_session_expired`——适配器把 yt-dlp 的 `Fresh cookies (not necessarily logged in) are needed` 映射成这个码；**带齐 Cookie / Origin / Referer 仍然 `site_error`，别再去试「补 Cookie / 换 UA / 加 Referer / 刷新页面」**（本机已确认带齐会话头仍失败；「缺的是请求签名」来自外部资料，见 [17 K61](17-VERIFICATION.md)）。
+13. **抖音 hook 的三种页面形态**：`/video/<id>` 详情页发 `aweme/v1/web/aweme/detail`；推荐流页发 `aweme/v2/web/module/feed`（裸流按 `ignoreUnboundStream` 一律不产候选）；**聊天界面上下滑动只发 `aweme/v1/web/multi/aweme/detail`（条目在 `aweme_details` 里；已补第 7 条 hook 并真机通过，K70）**。改 `adapters/*`/`extension/*` 后必须重跑 `gen-site-adapters.ps1` + 重载扩展 + F5，三者缺一不生效。精选页的「页面占位」候选走桌面端 yt-dlp 解析时恒 `douyin_session_expired`——适配器把 yt-dlp 的 `Fresh cookies (not necessarily logged in) are needed` 映射成这个码，**别再去试「补 Cookie / 换 UA / 加 Referer / 刷新页面」**。
 14. **`pageData.hooks` 的 `streams[].path` 用 `[]` 才是逐元素展开**（如 `bit_rate_audio[]`）；不写 `[]` 取到整个数组、产不出候选。
 15. **扩展 `page-hook.js` 的注入在 document_start**（MAIN world）；若 hook 不生效先确认扩展已重载、页面已刷新、`window.__liudiPageHook === true`。
 16. **观看页的播放器可能不在页面里**：Vimeo 独立观看页（`vimeo.com/<id>`）是顶层 `<video src="blob:…">` + MSE，HTML 里既没有 `playerConfig` 也没有播放器 iframe（只剩 `player.vimeo.com/static/proxy.html`），`pageData` 永远取不到；配置只在 `https://player.vimeo.com/video/<id>` 播放器页（部分视频匿名 401、带会话 Cookie 200）。修法是声明式 `pageData.request` 的 `html`/`scriptMarkers`/`credentials`（[17 §3.8 K14](17-VERIFICATION.md)），不是站点代码。判据：采集里 `pageData.reason=not_found` 且候选只有 `vod-adaptive-*.vimeocdn.com` 裸分片。
@@ -186,7 +186,7 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 340/340（18 个测试文�
 
 ## 10. 下一步（按优先级）
 
-> **最高优先的阻断项已裁决并实施**：抖音直链跨源重定向（K36）已于 2026-12-24 裁决为「scheme 相同 + 端口相同 + 可注册域（eTLD+1）相同即跟随，主机名不同时剥离 `Cookie` / `Authorization` / `Proxy-Authorization`，IP 字面量主机仍要求主机完全相同」并实施（[ADR-007](adr/ADR-007-redirect-same-registrable-domain.md)、[05 §4.1](05-DOWNLOAD.md)、[17 K55](17-VERIFICATION.md)），**真机待验**。**2026-12-25 复核：仍未被真实抖音验证**——当日 5 条抖音直链计划全部 `completed`，但对真正下载的 4 个 `groupKey` 各发一次不跟随重定向的 `Range: bytes=0-0` 探测，4 条全部 `206`、无 `Location`（这批地址本身不重定向）；且成功路径本来就不打重定向日志，「日志里没有重定向事件」既不能证明走了、也不能证明没走（[17 K62](17-VERIFICATION.md)）。本节只列不依赖规范变更的现场动作。
+> **最高优先的阻断项已裁决并实施**：媒体取字节的重定向边界已于 2026-12-24 裁决为「scheme 相同 + 端口相同 + 可注册域（eTLD+1）相同即跟随，主机名不同时剥离 `Cookie` / `Authorization` / `Proxy-Authorization`，IP 字面量主机仍要求主机完全相同」并实施（[ADR-007](adr/ADR-007-redirect-same-registrable-domain.md)、[05 §4.1](05-DOWNLOAD.md)、[17 K55](17-VERIFICATION.md)），**「跟随」一侧真机待验**（[17 K62](17-VERIFICATION.md)）。本节只列不依赖规范变更的现场动作。
 
 1. **真机验证视频号捕获与诊断导出**（[17 §3.8 K39–K41](17-VERIFICATION.md)）：部署带 `liudi-capture.exe` 的构建 → 装证书 → 开始捕获 → 微信播放 → 页内与桌面下载 → 停止后确认系统代理恢复；诊断页导出一次并「打开导出目录」。**M5 高清仍未通过**，不要宣称视频号高清可用。
 2. ~~真机验证 P6 浏览器下载模式~~：**2026-12-24 已通过**（正常链路 + 直链兜底，见 [17 K60](17-VERIFICATION.md)）；**403 快失败也已验**（0.10 秒失败 + 脱敏原因）。
@@ -194,7 +194,7 @@ cd frontend ; $env:CI='true' ; pnpm test     # vitest 340/340（18 个测试文�
 4. **弹窗皮肤剩余项**（§4.2）。
 5. 有余力：`docs/14` 的 ZCOOL 站点声明（目前 generic 能下，未补专用声明）。
 6. **YouTube 会话头修法已裁决并实施**（[17 K53 / K56](17-VERIFICATION.md)）：桌面端 P4「带运行时请求头解析失败 → 去掉全部运行时请求头再试一次」，只重试 yt-dlp 非零退出且适配器未翻译出站点错误码、解析输出无法理解两类；调用方取消、工具超时或启动失败、输出超限被截断、适配器已翻译出站点错误、本来就没有请求头**不重试**；扩展侧不改（抖音依赖会话 Cookie）。**判据仍待验**（2026-12-26 的端到端验证用的是不带 `runtimeHeaders` 的公开视频计划），**不构成 M10 的修复**。
-7. **抖音页面占位路径（等上游，别自己造轮子）**：等 yt-dlp [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 合并后升级 `media-tools` 的 yt-dlp 再复验；复验判据 = 同一精选页提交页面占位后计划不再 `douyin_session_expired`。**不要**为此改公共发现代码或自建抖音解析器（[14](14-SITE-ADAPTERS.md) 八步流程、A-105 / A-118）。要补「正在播放的那条没有直链候选」的声明只差一次登录态页面观察（调大采集的 `network` / `performance` 上限后重采，或在已登录页面读一次 `__INLINE_PLAYER_DATA__` 的结构），拿到结构后改动只在 `adapters/douyin/adapter.json`、下载路径一行不动（[17 K61 / K63](17-VERIFICATION.md)）。另：适配器给用户看的文案是「抖音需要当前浏览器的新鲜会话，请刷新抖音页面后重试」，对这条路径无效——**是否改文案待用户裁决，本轮未动 `adapters/`**。YouTube 公开视频已端到端验证（[17 K66](17-VERIFICATION.md)），**M10 登录会话下载仍未修复**。
+7. **抖音页面占位路径（等上游，别自己造轮子）**：页面占位走 yt-dlp 需要 `a_bogus` 签名，等上游 [PR #17826](https://github.com/yt-dlp/yt-dlp/pull/17826) 合并后升级 `media-tools` 的 yt-dlp 再复验；复验判据 = 同一精选页提交页面占位后计划不再 `douyin_session_expired`。**不要**为此改公共发现代码或自建抖音解析器（[14](14-SITE-ADAPTERS.md) 八步流程、A-105 / A-118）。聊天界面已由第 7 条 hook 出直链（[17 K70](17-VERIFICATION.md)），不依赖这条路径。YouTube 公开视频已端到端验证（[17 K66](17-VERIFICATION.md)），**M10 登录会话下载仍未修复**。
 
 **2026-11-30 ~ 12-02 已做完**（已提交）：A+B 验证协议与 B 站 `mark_completed_failed` 修复（T5）、docs/17 验证协议（T1–T4）、新片场声明式页面 API（T10）、扩展 UI 16 项（T11）、抖音页面 hook 通道（T12）、采集攻克流程沉淀为项目级 skill `liudi-verification`（T13）、抖音分轨默认合并（T14，真机 PASS）。证据全部在 [17](17-VERIFICATION.md)。
 

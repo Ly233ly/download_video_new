@@ -371,7 +371,7 @@ func stripCredentialHeaders(header http.Header) {
 //
 // 为什么不是"同源（scheme + host + port 全等）"：抖音直链的 CDN 会从
 // v11-weba.douyinvod.com 302 到 v26-web.douyinvod.com，同源口径会把详情页 /
-// 精选页下载整体判成 download_redirect_cross_origin（docs/17 的 K36）。
+// 精选页下载整体判成 download_redirect_cross_origin。
 // 这两个主机同属 douyinvod.com 这个注册域，与"跳到别的站点"不是一回事；
 // 页面凭据本来也不会转发给媒体 CDN（[scopedMediaHeaders] 只在媒体地址与页面
 // 地址**同主机**时才带会话头），放宽到 eTLD+1 不涉及凭据泄漏。

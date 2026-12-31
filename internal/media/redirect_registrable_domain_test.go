@@ -13,7 +13,7 @@ import (
 // 全部直接构造 *http.Request 调 [sameHostRedirectOnly]，不依赖外网
 // （[12 §5.2] 的 T2）：策略是纯函数，不需要真起服务。
 
-// 同一个注册域内的换主机必须放行（docs/17 的 K36：抖音 CDN 跨主机 302）。
+// 同一个注册域内的换主机必须放行（抖音 CDN 跨主机 302）。
 func TestSameHostRedirectOnly_RegistrableDomainFollows(t *testing.T) {
 	cases := []struct {
 		name        string
